@@ -1,0 +1,60 @@
+# -*- coding: utf-8 -*-
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import poche_naming as N
+
+SYS = {
+ "poche_system": 1, "pattern": "{CODE} {KIND} - {ITEM}", "pad": 3, "stage_parameter": "Stage",
+ "codes": [
+  {"code": "ER", "name": "Elevator Removal", "stages": ["CENTRALIZED PBS - ELEVATOR REMOVAL"], "keywords": ["ER", "ELEVATOR"]},
+  {"code": "FIDS", "name": "FIDS/GIDS", "stages": ["FIDS/GIDS MODERNIZATION"], "keywords": ["FIDS", "GIDS"]},
+  {"code": "NPS", "name": "NPS-C", "stages": ["CENTRALIZED PBS - NPS-C"], "keywords": ["NPS-C"]},
+  {"code": "CR1", "name": "Ceiling Replacement Ph1", "stages": ["CENTRALIZED PBS - CEILING REPLACEMENT"], "keywords": ["CEILING - P1"]},
+  {"code": "CR2", "name": "Ceiling Replacement Ph2", "stages": ["CENTRALIZED PBS - CEILING REPLACEMENT - PHASE 02"], "keywords": []},
+  {"code": "FP", "name": "Fire Protection", "stages": ["ZONE - WT10A", "ZONE - WT16C", "ZONE - WT16D", "ZONE - WT17C"], "keywords": []},
+  {"code": "CPBS", "name": "Centralized PBS", "stages": ["CENTRALIZED PBS"], "keywords": []},
+ ],
+ "fallback_code": "CPBS",
+ "kinds": N.DEFAULT_KINDS,
+ "default_kind": "ISS",
+}
+CPBS = {"CENTRALIZED PBS": 5}
+cases = [
+ ("PCN-133", CPBS, "CPBS PCN - 133"),
+ ("PCN 158", CPBS, "CPBS PCN - 158"),
+ ("PCN 155.1", CPBS, "CPBS PCN - 155.1"),
+ ("PCN 1.1 _ ER", CPBS, "ER PCN - 1.1"),
+ ("SI-52", CPBS, "CPBS SI - 052"),
+ ("RECORD -  PHASE 01", CPBS, "CPBS REC - Phase 01"),
+ ("CONFORMANCE (IFC) - ELEVATOR", {"CENTRALIZED PBS": 7}, "ER IFC - Conformance (IFC)"),
+ ("BID - AMENDEMENT 01 - FIDS", {"FIDS/GIDS MODERNIZATION": 6}, "FIDS BID - Amendement 01"),
+ ("ISSUED FOR TENDER", CPBS, "CPBS BID - Issued For Tender"),
+ ("90% REVIEW - WT9C", {"ZONE - WT16C": 3}, "FP ISS - 90% Review - WT9C"),
+ ("BUILDING PERMIT AMENDMENT 2", {"CENTRALIZED PBS - CEILING REPLACEMENT - PHASE 02": 11}, "CR2 ISS - Building Permit Amendment 2"),
+ ("ISSUED FOR PRICING", {"Unknown stage": 3}, "CPBS ISS - Issued For Pricing"),
+ ("SI48 (AV-5 ACM)", CPBS, "CPBS SI - 048 (AV-5 ACM)"),
+]
+bad = 0
+for desc, stages, want in cases:
+    got, notes = N.suggest_name(SYS, desc, stages)
+    flag = "ok " if got == want else "XX "
+    if got != want: bad += 1
+    print(flag, repr(desc), "->", repr(got), "" if got == want else "(want %r)" % want)
+# no system: plain tidy description
+assert N.suggest_name(None, "PCN-133", {})[0] == "PCN-133"
+# suggest a system from stages
+s = N.suggest_system({"CENTRALIZED PBS": 101, "CENTRALIZED PBS - NPS-C": 12, "ZONE - WT16C": 17, "NOT USED": 7})
+print("suggested codes:", [(c["code"], c["stages"][0]) for c in s["codes"]])
+assert "NOT USED" not in [c["stages"][0] for c in s["codes"]]
+# Excel round trip of a system
+rows = N.system_rows(SYS); s2 = N.system_from_rows(rows, SYS)
+assert [c["code"] for c in s2["codes"]] == [c["code"] for c in SYS["codes"]] and s2["codes"][0]["keywords"] == ["ER", "ELEVATOR"]
+print("FAILED", bad) if bad else print("ALL NAMING TESTS PASSED")
+# wildcard stages + parts/join
+SYS2 = dict(SYS); SYS2["codes"] = SYS["codes"] + [{"code": "FPX", "name": "x", "stages": ["ZONE - *"], "keywords": []}]
+assert N.suggest_name(SYS2, "PCN 02", {"ZONE - WT99Z": 4})[0] == "FPX PCN - 002"
+pre, item, _ = N.suggest_parts(SYS, "PCN-105", CPBS)
+assert (pre, item) == ("CPBS PCN", "105"), (pre, item)
+assert N.join_name("CPBS PCN", "105", "Arrivals Elevator Renovation") == "CPBS PCN - 105 Arrivals Elevator Renovation"
+assert N.join_name("", "PCN-133", "") == "PCN-133"
+print("PARTS/WILDCARD PASSED")

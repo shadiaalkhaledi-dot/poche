@@ -33,3 +33,10 @@ Rules Organize enforces (so plans should respect them):
 2. Propose one naming pattern per group, e.g. `[ISSUE] - [PURPOSE] - [ZONE]`, and show it before
    writing the CSV.
 3. Mark sets for `delete` only when they are empty or clearly superseded, and say why.
+
+## Project naming system (stored in the model)
+`{CODE} {KIND} - {ITEM}`. CODE per workstream, found from keywords in the revision description first,
+then the sheets' Stage (wildcards like `ZONE - *` allowed). KIND: PCN and SI take a number (padded to
+3 digits); BID, IFC and REC are word kinds (tender/bid, IFC/conformance, record); anything else ISS.
+Each project has its own system: Print Sets > Naming System. A prepared file
+`poche_system_<model>.json` in the exchange folder can be imported once.
