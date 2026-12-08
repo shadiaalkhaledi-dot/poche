@@ -240,9 +240,19 @@ if missing:
     if not choice:
         script.exit()
     if choice == u"pick":
-        for it in missing:
+        for n, it in enumerate(missing, 1):
+            label = u"%s \u00b7 %s" % (it[u"number"], it[u"name"] or u"room")
+            nxt = D.choose(u"Next: %s" % label, [(u"click", u"Click inside it", u"In the plan view, one click"),
+                                                (u"skip", u"Skip this one", None)],
+                           message=u"Room %d of %d to place by hand." % (n, len(missing)),
+                           eyebrow=u"Rooms", section=SEC, width=460)
+            if nxt is None:
+                break
+            if nxt == u"skip":
+                it[u"how"] = u"skipped"
+                continue
             try:
-                p = uidoc.Selection.PickPoint(u"Click inside %s %s (Esc skips it)" % (it[u"number"], it[u"name"]))
+                p = uidoc.Selection.PickPoint(u"Click inside %s (%d of %d) \u00b7 Esc skips it" % (label, n, len(missing)))
                 it[u"xy"], it[u"how"] = (p.X, p.Y), u"picked"
             except Exception:
                 it[u"how"] = u"skipped"
