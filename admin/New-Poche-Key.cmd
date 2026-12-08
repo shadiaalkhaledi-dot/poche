@@ -15,7 +15,9 @@ $Owner = 'shadiaalkhaledi-dot'
 $RepoName = 'poche'
 $CfgDir = Join-Path $env:APPDATA 'Poche'
 $CfgFile = Join-Path $CfgDir 'admin.json'
-$Register = Join-Path $CfgDir 'keys-register.csv'
+$RegDir = if ($env:OneDriveCommercial) { Join-Path $env:OneDriveCommercial 'Poche-admin' } else { $CfgDir }
+if (-not (Test-Path $RegDir)) { New-Item -ItemType Directory -Path $RegDir | Out-Null }
+$Register = Join-Path $RegDir 'keys-register.csv'   # backed up by OneDrive, never in GitHub (it holds names)
 if (-not (Test-Path $CfgDir)) { New-Item -ItemType Directory -Path $CfgDir | Out-Null }
 $cfg = @{ installer_link = '' }
 if (Test-Path $CfgFile) { try { $j = Get-Content $CfgFile -Raw | ConvertFrom-Json; $cfg.installer_link = $j.installer_link } catch {} }

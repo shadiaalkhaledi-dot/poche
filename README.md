@@ -13,20 +13,25 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Print Sets ▼ Survey | Read-only list of every print set and its sheets (collapsible). Saves a snapshot for planning. |
 | Sheets | Print Sets ▼ Organize | Rename, prefix, suffix, find & replace, tidy or delete print sets, by hand or from a plan CSV. Preview first; one undo step; all-or-nothing. |
 
-## Install (Windows, pyRevit already installed)
+## Install (Windows, pyRevit already installed, no admin rights)
 
-1. Shadi sends you a link to **Install-Poche.cmd** and a **key**.
-2. Run the installer. A small Poché window asks for the key: paste it, click **Install**.
+Poché is shared like the DIALOG DT Crash Kit: a synced folder plus a one-click registration.
+
+1. Open the shared **Poche** OneDrive folder and click **Add shortcut to My files**.
+2. In the synced folder, double-click **Add-Poche-to-Revit.bat**.
 3. In Revit: **pyRevit → Reload**. The **Poché** tab appears.
 
-Making keys (owner only): run `admin/New-Poche-Key.cmd`. It asks who the key is for, opens
-GitHub's token page pre-filled (read-only, expiry), tests the new key, and copies a
-ready-to-send message. It logs name, date and the key's last 4 characters, never the key.
+Owner: `admin/Publish-Poche.bat` copies the working copy into the shared folder
+(never `exchange`, `sources` or `.git`). Colleagues get it on their next Reload.
+
+Optional, for people who should install from GitHub instead: `install/Install-Poche.cmd`
+with a read key made by `admin/New-Poche-Key.cmd`. The key register lives in the owner's
+OneDrive (`Poche-admin`), never in this repository, because it holds names.
 
 ## Update
 
-- **Poché → Help → Update**, then **pyRevit → Reload**, or
-- run `Install-Poche.bat` again, or `pyrevit extensions update Poche`.
+- Shared-folder installs: nothing to do. When the folder syncs, **pyRevit → Reload**.
+- GitHub installs: **Poché → Help → Update**, then Reload.
 
 Poché does not check for updates when Revit starts: pyRevit's guidance is that extensions make no network calls on load, so Revit starts fast.
 
