@@ -68,3 +68,13 @@ t = N.system_from_rows(rows, N.empty_system())
 assert [c["code"] for c in t["codes"]] == ["CPBS"] and t["fallback_code"] == "CPBS"
 assert N.suggest_name(t, "PCN-133", {"CENTRALIZED PBS": 2})[0] == "CPBS PCN - 133"
 print("TEMPLATE PASSED")
+
+# ---- sheet collections (Revit 2025+) match before Stage --------------------------
+SYS3 = N.system_from_rows([
+    ["code", "AAA", "Alpha", "ALPHA SET", "", ""],
+    ["code", "BBB", "Bravo", "STAGE B", "", ""],
+], N.empty_system())
+assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9}, {"ALPHA SET": 2})[0] == "AAA PCN - 007"
+assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9}, {"UNKNOWN": 5})[0] == "BBB PCN - 007"
+assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9})[0] == "BBB PCN - 007"
+print("COLLECTIONS PASSED")

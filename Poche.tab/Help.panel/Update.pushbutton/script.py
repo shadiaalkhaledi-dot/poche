@@ -10,7 +10,8 @@ __title__ = "Update"
 __doc__ = "Get the latest Poché from GitHub, then Reload."
 
 import os
-from pyrevit import forms
+import poche_dialogs as D
+from pyrevit import forms, script
 import poche_ui as ui
 
 EXT_NAME = "Poche"
@@ -25,9 +26,9 @@ while ext_dir and not ext_dir.lower().endswith(".extension"):
     ext_dir = up
 
 if not ext_dir or not os.path.isdir(os.path.join(ext_dir, ".git")):
-    forms.alert(u"This Poché was installed from a folder, not from GitHub.",
-                sub_msg=u"It updates when the files in that folder change. Use pyRevit > Reload to pick them up.",
-                warn_icon=False, exitscript=True)
+    D.notice(u"Updates come from the shared folder", u"This Poch\u00e9 was installed from a folder. It updates when "
+             u"that folder changes: click pyRevit > Reload to pick up the latest.", eyebrow=u"Help", section="help")
+    script.exit()
 
 
 def find_cli():
@@ -45,8 +46,9 @@ def find_cli():
 
 cli = find_cli()
 if not cli:
-    forms.alert(u"pyRevit's command-line tool was not found.",
-                sub_msg=u"Run Install-Poche.bat again to update.", exitscript=True)
+    D.notice(u"pyRevit's command line was not found", u"Run Add-Poche-to-Revit.bat again to update.",
+             eyebrow=u"Help", section="help")
+    script.exit()
 
 from System.Diagnostics import Process, ProcessStartInfo
 psi = ProcessStartInfo(cli, u"extensions update %s" % EXT_NAME)
@@ -59,7 +61,8 @@ text = proc.StandardOutput.ReadToEnd() + proc.StandardError.ReadToEnd()
 proc.WaitForExit()
 
 if proc.ExitCode == 0:
-    forms.alert(u"Poché is up to date.", sub_msg=u"Click pyRevit > Reload to load the new version.",
-                warn_icon=False)
+    D.notice(u"Poch\u00e9 is up to date", u"Click pyRevit > Reload to load the new version.",
+             eyebrow=u"Help", section="help")
 else:
-    forms.alert(u"The update did not finish.", sub_msg=text.strip()[-800:] or u"No details from pyRevit.")
+    D.notice(u"The update did not finish", u"Nothing changed.", detail=text.strip()[-800:] or u"No details from pyRevit.",
+             eyebrow=u"Help", section="help")

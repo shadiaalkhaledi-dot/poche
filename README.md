@@ -10,10 +10,10 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 |---|---|---|
 | Help | About | Sources, versions and the tool trace |
 | Help | Update | Pulls the latest Poché from GitHub, then Reload |
-| Sheets | Print Sets ▼ Survey | Read-only list of every print set and its sheets (collapsible). Saves a snapshot for planning. |
+| Sheets | Print Sets ▼ Survey | Read-only list of every print set and its sheets (collapsible), with revisions and sheet collections. Saves a snapshot for planning. |
 | Sheets | Print Sets ▼ Organize | Rename, prefix, suffix, find & replace, tidy or delete print sets, by hand or from an Excel plan. Preview, progress bar, one undo step, all-or-nothing. |
-| Sheets | Print Sets ▼ Create from Revision | Pick a revision; one window with Prefix · Name · Description, suggested from the revision and the project's naming system. |
-| Sheets | Print Sets ▼ Naming System | This project's naming system, defined by a person in Excel (never guessed), stored in the model. |
+| Sheets | Print Sets ▼ Create from Revision | Pick a revision (searchable); one window with Prefix · Name · Description, suggested from the revision, its sheets' collection or Stage, and the project's naming system. Codes and kinds are one-click chips; typing anything also works. |
+| Sheets | Print Sets ▼ Naming System | This project's naming system, defined by a person (never guessed): in Excel, or in a key schedule `POCHÉ - NAMING SYSTEM` edited in Revit. Its codes and kinds become chips wherever print sets are named. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 
@@ -39,6 +39,8 @@ OneDrive (`Poche-admin`), never in this repository, because it holds names.
 Poché does not check for updates when Revit starts: pyRevit's guidance is that extensions make no network calls on load, so Revit starts fast.
 
 ## Where files go
+
+All Poché windows share one design (`lib/poche_dialogs.py`): option cards, a searchable list, text fields with naming chips. Esc closes, Enter accepts.
 
 Survey also copies a ready-made request for Claude to your clipboard; the plan format is in `docs/PLAN_FORMAT.md`.
 

@@ -28,6 +28,7 @@ import datetime
 
 from pyrevit import revit, DB, script
 import poche_ui as ui
+import poche_sheets as SH
 import poche_claude
 
 # ---- settings -------------------------------------------------------------
@@ -38,8 +39,8 @@ INCLUDE_SHEET_PARAMS = True  # sheet parameter values in the snapshot
 
 doc = revit.doc
 try:
-    import poche_store
-    project_system = poche_store.load_system(doc)
+    import poche_schedule
+    project_system = poche_schedule.current_system(doc)[0]
 except Exception:
     project_system = None
 out = script.get_output()
@@ -115,6 +116,8 @@ for i, s in enumerate(sets):
         "sheets": [key(sh.Id) for sh in sheets],
         "revisions": dict(__import__("collections").Counter(
             rid for sh in sheets for rid in sheet_revs.get(key(sh.Id), []))),
+        "collections": dict(__import__("collections").Counter(
+            c for c in (SH.collection_name(doc, sh) for sh in sheets) if c)),
         "other_views": [{"id": key(v.Id), "name": v.Name,
                          "type": str(v.ViewType)} for v in others],
     })
@@ -124,6 +127,9 @@ for i, s in enumerate(sets):
         meta.append(u"%d sheet%s" % (len(sheets), u"" if len(sheets) == 1 else u"s"))
         meta.append(u"%s to %s" % (sheets[0].SheetNumber, sheets[-1].SheetNumber)
                     if len(sheets) > 1 else sheets[0].SheetNumber)
+        cols = snap_sets[-1]["collections"]
+        if cols:
+            meta.append(u"collection " + u", ".join(sorted(cols, key=lambda c: -cols[c])[:2]))
     if others:
         meta.append(u"%d view%s" % (len(others), u"" if len(others) == 1 else u"s"))
     if order:
@@ -173,6 +179,7 @@ if SAVE_SNAPSHOT:
                 "id": key(sh.Id), "number": sh.SheetNumber, "name": sh.Name,
                 "in_sets": sheet_sets.get(key(sh.Id), []),
                 "revisions": sheet_revs.get(key(sh.Id), []),
+                "collection": SH.collection_name(doc, sh),
                 "params": param_values(sh) if INCLUDE_SHEET_PARAMS else {},
             } for sh in all_sheets],
         }

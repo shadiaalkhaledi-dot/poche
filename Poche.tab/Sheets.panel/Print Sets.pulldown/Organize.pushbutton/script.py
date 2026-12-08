@@ -22,6 +22,8 @@ import os
 from pyrevit import revit, DB, script, forms
 import poche_ui as ui
 import poche_printsets as P
+import poche_dialogs as D
+import poche_schedule as SCH
 
 # ---- settings -------------------------------------------------------------
 OPEN_PLAN_AFTER_SAVE = True   # open a saved plan CSV in Excel
@@ -56,12 +58,15 @@ def open_file(path):
 
 sets = dict((key(s.Id), s) for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet))
 if not sets:
-    forms.alert(u"This model has no saved print sets.", title=u"Poché · Organize", exitscript=True)
+    D.notice(u"No print sets yet", u"This model has no saved print sets to organize.", ok=u"Close")
+    script.exit()
 
 names = dict((k, s.Name) for k, s in sets.items())
 changes = sorted([P.Change(k, n) for k, n in names.items()], key=lambda c: c.current.lower())
 by_id = dict((c.id, c) for c in changes)
 warnings = []
+system = SCH.current_system(doc)[0]
+CHIPS = D.system_chips(system)
 
 
 def proposed(c):
@@ -69,13 +74,13 @@ def proposed(c):
 
 
 def pick_sets(prompt):
-    labels = sorted(names.values(), key=lambda n: n.lower())
-    picked = forms.SelectFromList.show(labels, multiselect=True, title=prompt,
-                                       button_name=u"Use these sets")
+    rows = [(c.id, None, c.current, (u"\u2192 " + c.new) if c.action == u"rename" and c.new != c.current
+             else (u"delete" if c.action == u"delete" else None)) for c in changes]
+    picked = D.pick(rows, prompt, multiselect=True, button=u"Use these sets", noun=u"print sets")
     if not picked:
         return []
     picked = set(picked)
-    return [c for c in changes if c.current in picked]
+    return [c for c in changes if c.id in picked]
 
 
 def apply_op(targets, op, a=u"", b=u""):
@@ -208,16 +213,6 @@ def apply_all():
 
 
 # ---- main flow: Revit dialogs (always in front) ----------------------------------
-EDITS = [
-    u"Add a prefix",
-    u"Add a suffix",
-    u"Find and replace",
-    u"UPPERCASE",
-    u"Tidy spaces",
-    u"Rename one set",
-    u"Delete sets",
-    u"Undo my edits on some sets",
-]
 
 
 def load_plan(path):
@@ -225,10 +220,12 @@ def load_plan(path):
     try:
         new_changes, warnings = P.read_plan(path, names)
     except Exception as e:
-        forms.alert(u"Could not read that plan.", sub_msg=u"%s\nTry saving it as CSV from Excel." % e)
+        D.notice(u"Could not read that plan", u"Try saving it again from Excel, or as CSV.", detail=u"%s" % e,
+                 ok=u"Close")
         return False
     if not new_changes:
-        forms.alert(u"Could not use that plan.", sub_msg=u"\n".join(warnings))
+        D.notice(u"Could not use that plan", u"None of its rows match this model's print sets.",
+                 detail=u"\n".join(warnings), ok=u"Close")
         return False
     changes[:] = new_changes
     by_id = dict((c.id, c) for c in changes)
@@ -238,30 +235,33 @@ def load_plan(path):
 def do_edit(choice):
     if choice in (u"Add a prefix", u"Add a suffix"):
         targets = pick_sets(u"Which sets get the %s?" % (u"prefix" if choice == u"Add a prefix" else u"suffix"))
-        text = targets and forms.ask_for_string(prompt=u"Text to add", title=choice)
+        text = targets and D.ask_text(choice, u"Text to add", button=u"Add", chips=CHIPS,
+                                      message=u"%d set%s selected." % (len(targets), u"" if len(targets) == 1 else u"s"))
         if text:
             apply_op(targets, u"prefix" if choice == u"Add a prefix" else u"suffix", text)
     elif choice == u"Find and replace":
         targets = pick_sets(u"Which sets? (pick all for everywhere)")
-        find = targets and forms.ask_for_string(prompt=u"Find", title=choice)
+        find = targets and D.ask_text(choice, u"Find", button=u"Next")
         if find:
-            repl = forms.ask_for_string(default=u"", prompt=u"Replace with (empty removes it)", title=choice)
-            apply_op(targets, u"replace", find, repl or u"")
+            repl = D.ask_text(choice, u"Replace \u201c%s\u201d with (leave empty to remove it)" % find,
+                              button=u"Replace", allow_empty=True, chips=CHIPS)
+            if repl is not None:
+                apply_op(targets, u"replace", find, repl.strip())
     elif choice in (u"UPPERCASE", u"Tidy spaces"):
         targets = pick_sets(u"Which sets?")
         if targets:
             apply_op(targets, u"upper" if choice == u"UPPERCASE" else u"strip")
     elif choice == u"Rename one set":
-        picked = forms.SelectFromList.show(sorted(names.values(), key=lambda n: n.lower()),
-                                           multiselect=False, title=u"Which set?",
-                                           button_name=u"Rename this set")
+        picked = D.pick([(c.id, None, c.current, None) for c in changes], u"Which set?",
+                        button=u"Rename this set", noun=u"print sets")
         if picked:
-            c = [x for x in changes if x.current == picked][0]
-            new = forms.ask_for_string(default=proposed(c), prompt=u"New name", title=choice)
+            c = by_id[picked]
+            new = D.ask_text(u"Rename print set", u"New name", default=proposed(c), button=u"Rename",
+                             message=u"Was: " + c.current, chips=CHIPS, width=540)
             if new:
                 c.new, c.action = new, u"rename"
     elif choice == u"Delete sets":
-        for c in pick_sets(u"Which sets to DELETE?"):
+        for c in pick_sets(u"Which sets to delete?"):
             c.action, c.new = u"delete", c.current
     elif choice == u"Undo my edits on some sets":
         for c in pick_sets(u"Which sets go back to no change?"):
@@ -277,7 +277,8 @@ def save_plan():
     except Exception:
         path = path[:-5] + u".csv"
         P.write_plan(path, changes)
-    forms.alert(u"Plan saved. Fill it in, save, then Organize > Load.", sub_msg=path, warn_icon=False)
+    D.notice(u"Plan saved", u"Fill it in and save it. Then run Organize again and load it: every change "
+             u"you make in it is pushed back into this model.", detail=path, ok=u"Open it" if OPEN_PLAN_AFTER_SAVE else u"Done")
     if OPEN_PLAN_AFTER_SAVE:
         open_file(path)
 
@@ -291,27 +292,47 @@ for ext in (u".xlsx", u".csv"):
         break
 
 render(u"Organize", u"Nothing changes in the model until you apply.")
+EDIT_CARDS = [
+    (u"Add a prefix", u"Add a prefix", u"Put text in front of the names you pick."),
+    (u"Add a suffix", u"Add a suffix", u"Put text at the end."),
+    (u"Find and replace", u"Find and replace", u"Change or remove text in many names at once."),
+    (u"Rename one set", u"Rename one set", u"Type a new name, or build it from the project's codes and kinds."),
+    (u"Delete sets", u"Delete sets", u"Mark sets to delete; nothing goes until you apply."),
+    (u"UPPERCASE", u"UPPERCASE", None),
+    (u"Tidy spaces", u"Tidy spaces", u"Remove doubled and trailing spaces."),
+    (u"Undo my edits on some sets", u"Undo my edits on some sets", u"Put picked sets back to no change."),
+]
+
+
+def pick_edit():
+    return D.choose(u"Edit print set names", EDIT_CARDS, message=u"Pick an edit. You will see every change "
+                    u"before anything happens in the model.", width=560)
+
+
 START = []
 if own_plan:
-    START.append(u"Load this model's plan (%s)" % os.path.basename(own_plan))
-START += [u"Pick a plan file", u"Edit names here", u"Save as an Excel plan to fill in"]
-first = forms.alert(u"Organize print sets", sub_msg=u"%d print sets in this model." % len(changes),
-                    options=START, warn_icon=False)
+    START.append((u"own", u"Load this model's plan", os.path.basename(own_plan)))
+START += [(u"pick", u"Pick a plan file", u"An Excel or CSV plan, filled in by anyone."),
+          (u"edit", u"Edit names here", u"Prefix, suffix, find and replace, rename, delete."),
+          (u"save", u"Save an Excel plan to fill in", u"Every set on one row. Edit in Excel, then load it back.")]
+first = D.choose(u"Organize print sets", START, width=560,
+                 message=u"%d print sets in this model. Pick a plan, or edit here." % len(changes),
+                 foot=u"Nothing changes until you apply")
 if not first:
     script.exit()
-if first.startswith(u"Load this model"):
+if first == u"own":
     if not load_plan(own_plan):
         script.exit()
-elif first == u"Pick a plan file":
+elif first == u"pick":
     path = forms.pick_file(files_filter=u"Poché plan (*.xlsx;*.csv)|*.xlsx;*.csv",
                            init_dir=ex, title=u"Pick a print set plan")
     if not path or not load_plan(path):
         script.exit()
-elif first == u"Save as an Excel plan to fill in":
+elif first == u"save":
     save_plan()
     script.exit()
 else:
-    choice = forms.CommandSwitchWindow.show(EDITS, message=u"Poché · edit print set names")
+    choice = pick_edit()
     if not choice:
         script.exit()
     do_edit(choice)
@@ -321,26 +342,35 @@ while True:
     s = render(u"Check before anything changes",
                u"Nothing changes in the model until you apply. Blocked rows are skipped.")
     if not (s[u"rename"] or s[u"delete"]):
-        forms.alert(u"Nothing to change yet.", warn_icon=False)
+        again = D.choose(u"Nothing to change yet", [(u"edit", u"Make a change", None), (u"close", u"Close", None)],
+                         message=u"No renames or deletes are set up.", width=460)
+        if again == u"edit":
+            choice = pick_edit()
+            if choice:
+                do_edit(choice)
+                continue
         break
-    ans = forms.alert(u"Apply %d rename(s) and %d delete(s)?" % (s[u"rename"], s[u"delete"]),
-                      sub_msg=u"The preview is in the Poché window. Blocked rows are skipped. "
-                              u"A progress bar shows at the top of Revit; Cancel undoes everything.",
-                      options=[u"Apply these changes", u"Make another change", u"Save as an Excel plan instead", u"Cancel"],
-                      warn_icon=False)
-    if ans == u"Apply these changes":
+    blocked = u"  \u00b7  %d blocked, skipped" % s[u"blocked"] if s[u"blocked"] else u""
+    ans = D.choose(u"Push these changes into the model?",
+                   [(u"apply", u"Apply %d rename%s and %d delete%s" % (s[u"rename"], u"" if s[u"rename"] == 1 else u"s",
+                                                                    s[u"delete"], u"" if s[u"delete"] == 1 else u"s"),
+                     u"One undo step. A progress bar shows at the top of Revit; Cancel there undoes everything."),
+                    (u"more", u"Make another change", None),
+                    (u"save", u"Save as an Excel plan instead", u"Nothing changes in the model.")],
+                   message=u"The full preview is in the Poch\u00e9 window behind this one." + blocked, width=560)
+    if ans == u"apply":
         result = apply_all()
         break
-    if ans == u"Make another change":
-        choice = forms.CommandSwitchWindow.show(EDITS, message=u"Poché · edit print set names")
+    if ans == u"more":
+        choice = pick_edit()
         if choice:
             do_edit(choice)
         continue
-    if ans == u"Save as an Excel plan instead":
+    if ans == u"save":
         save_plan()
     break
 
 if result:
     render(u"Organize", result)
-    forms.alert(result, warn_icon=result.startswith(u"Nothing was changed"))
-
+    failed = result.startswith(u"Nothing was changed") or result.startswith(u"Cancelled")
+    D.notice(u"Nothing was changed" if failed else u"Print sets updated", result, ok=u"Done")

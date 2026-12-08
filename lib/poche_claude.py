@@ -17,11 +17,14 @@ will load your plan, preview it, and apply it as one undo step. Nothing you
 write changes the model until the person reviews and applies it.
 
 ## What the snapshot holds (JSON)
-- sets[]: id, name, order (auto/manual), sheets[] (sheet ids), revisions {{revision id: sheets}}, other_views[]
-- sheets[]: id, number, name, in_sets[], revisions[] (revision ids), params{{}} (every sheet parameter
+- sets[]: id, name, order (auto/manual), sheets[] (sheet ids), revisions {{revision id: sheets}},
+  collections {{sheet collection name: sheets}}, other_views[]
+- sheets[]: id, number, name, in_sets[], revisions[] (revision ids), collection (Revit 2025 sheet
+  collection name, or null), params{{}} (every sheet parameter
   with a value: Stage, Series, Current Revision Description, issue dates...)
 - revisions[]: id, sequence, number, date, description, issued, issued_to, issued_by
-- naming_system: this project's naming system (from the model), or null
+- naming_system: this project's naming system (its naming schedule, else stored in the model), or null.
+  A code's stages list matches sheet collection names first, then Stage values.
 - counts
 
 ## How to work

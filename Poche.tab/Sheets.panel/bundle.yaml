@@ -2,7 +2,7 @@
 # Source: pyRevit docs, build-extensions/bundles/ui-bundles.md "Panel Background"
 background:
   panel: '#fbefe9'
-  title: '#c4552d'
+  title: '#e9aa92'   # lighter terracotta: same visual weight as the brass bar
   slideout: '#fbefe9'
 background_dark:
   panel: '#3a2a24'

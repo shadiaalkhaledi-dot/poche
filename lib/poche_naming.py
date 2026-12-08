@@ -57,13 +57,29 @@ def _kw_regex(kw):
     return re.compile(r"(?<![A-Za-z0-9])" + kw + r"(?![A-Za-z0-9])", re.I)
 
 
-def resolve_code(system, description, stage_counts):
-    """Keyword in the description wins; otherwise the most common sheet Stage."""
+def _match_counts(system, counts, label):
+    for value, _n in sorted((counts or {}).items(), key=lambda kv: -kv[1]):
+        st = _u(value).strip().upper()
+        for c in system.get("codes", []):
+            for pat in c.get("stages", []):
+                pat = pat.strip().upper()
+                if st == pat or (pat.endswith(u"*") and st.startswith(pat[:-1])):
+                    return c, u"%s '%s'" % (label, value)
+    return None, None
+
+
+def resolve_code(system, description, stage_counts, collection_counts=None):
+    """Keyword in the description wins; then the sheets' Sheet Collection (Revit 2025+),
+    then the most common sheet Stage; then the fallback code.
+    A code's Matches list can hold Stage values and/or collection names."""
     for c in system.get("codes", []):
         for kw in c.get("keywords", []):
             if _kw_regex(kw).search(description or u""):
                 return c, u"keyword '%s'" % kw
-    for stage, _n in sorted(stage_counts.items(), key=lambda kv: -kv[1]):
+    c, why = _match_counts(system, collection_counts, u"sheet collection")
+    if c:
+        return c, why
+    for stage, _n in sorted((stage_counts or {}).items(), key=lambda kv: -kv[1]):
         st = _u(stage).strip().upper()
         for c in system.get("codes", []):
             for pat in c.get("stages", []):
@@ -77,9 +93,9 @@ def resolve_code(system, description, stage_counts):
     return None, u"no code"
 
 
-def suggest_parts(system, description, stage_counts=None):
+def suggest_parts(system, description, stage_counts=None, collection_counts=None):
     """(prefix, item, notes): prefix is "CODE KIND" (empty with no system)."""
-    name, notes = suggest_name(system, description, stage_counts)
+    name, notes = suggest_name(system, description, stage_counts, collection_counts)
     if not system:
         return u"", name, notes
     if u" - " in name:
@@ -97,13 +113,13 @@ def join_name(prefix, item, description=u""):
     return re.sub(r"\s+", u" ", name).strip()
 
 
-def suggest_name(system, description, stage_counts=None):
+def suggest_name(system, description, stage_counts=None, collection_counts=None):
     stage_counts = stage_counts or {}
     desc = _u(description).strip()
     notes = []
     if not system:
         return re.sub(r"\s+", u" ", desc).strip(), [u"no naming system for this project: plain description"]
-    code, why = resolve_code(system, desc, stage_counts)
+    code, why = resolve_code(system, desc, stage_counts, collection_counts)
     notes.append(u"code %s (%s)" % (code["code"] if code else u"-", why))
 
     item = desc
@@ -211,7 +227,7 @@ def system_from_rows(rows, base=None):
 def template_rows():
     """Blank system for a person to fill in: kinds pre-listed (edit freely), one example code row."""
     rows = [[u"code", u"CODE", u"Workstream name (e.g. Centralized Pre-Board Screening)",
-             u"Stage value(s) its sheets carry; ZONE - * matches every ZONE - ...", u"words in a revision "
+             u"Sheet collection name(s) or Stage value(s) its sheets carry; ZONE - * matches every ZONE - ...", u"words in a revision "
              u"description that mean this code", u""]]
     for k in DEFAULT_KINDS:
         rows.append([u"kind", k[u"kind"], u"", u"; ".join(k[u"match"].split(u"|")), u"",
