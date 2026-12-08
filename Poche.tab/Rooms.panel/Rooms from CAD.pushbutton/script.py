@@ -61,7 +61,49 @@ meta, cad_rows = R.read_rooms_file(src)
 if not cad_rows:
     note(u"No rooms in that file", u"It has no room rows.", detail=src)
     script.exit()
-# ---- 2. line up CAD with Revit ------------------------------------------------------
+# ---- 2. level -----------------------------------------------------------------------
+levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
+by_name = dict((l.Name.strip().upper(), l) for l in levels)
+level = by_name.get((meta[u"level"] or u"").strip().upper())
+if level is None:
+    lid = D.pick([(l.Id.ToString(), None, l.Name, None) for l in levels], u"Which level?",
+                 message=u"Rooms from %s" % (meta[u"source"] or os.path.basename(src)),
+                 eyebrow=u"Rooms", section=SEC, button=u"Use this level", noun=u"levels")
+    if not lid:
+        script.exit()
+    level = [l for l in levels if l.Id.ToString() == lid][0]
+
+# ---- 3. which rooms ---------------------------------------------------------------------
+cad_by_num = {}
+for r in cad_rows:
+    cad_by_num.setdefault(norm(r[u"number"]), r)
+how = D.choose(u"Which rooms?", [
+    (u"list", u"Load a room list", u"Excel or CSV with number and name (and level): place exactly those"),
+    (u"pick", u"Pick from the CAD rooms", u"%d room numbers found in %s" % (len(cad_by_num), meta[u"source"] or u"the file")),
+], eyebrow=u"Rooms", section=SEC, width=560,
+    message=u"Level: %s" % level.Name)
+if not how:
+    script.exit()
+wanted = []    # (number, name)
+if how == u"list":
+    lp = forms.pick_file(files_filter=u"Room list (*.xlsx;*.csv)|*.xlsx;*.csv", init_dir=ex or u"")
+    if not lp:
+        script.exit()
+    for num, name, lvl in R.read_room_list(lp):
+        if not lvl or lvl.strip().upper() == level.Name.strip().upper() or norm(lvl) in norm(level.Name):
+            wanted.append((num, name))
+else:
+    keys = D.pick([(k, None, r[u"number"], r[u"name"] or None) for k, r in sorted(cad_by_num.items())],
+                  u"Which rooms?", multiselect=True, button=u"Use these rooms", noun=u"rooms",
+                  eyebrow=u"Rooms", section=SEC)
+    if not keys:
+        script.exit()
+    wanted = [(cad_by_num[k][u"number"], cad_by_num[k][u"name"]) for k in keys]
+if not wanted:
+    note(u"No rooms for this level", u"The list has no rooms on %s." % level.Name)
+    script.exit()
+
+# ---- 4. line up CAD with Revit ------------------------------------------------------
 #   a) two named grid intersections from POCHEROOMS (shift + rotation + units), or
 #   b) a linked DWG: its placement in Revit (ImportInstance.GetTotalTransform) + drawing units
 grids = dict((g.Name.strip().upper(), g) for g in DB.FilteredElementCollector(doc).OfClass(DB.Grid))
@@ -122,7 +164,8 @@ if len(meta[u"refs"]) >= 2:
                                 section=SEC):
         script.exit()
 else:
-    ways = [(u"link", u"Click the linked CAD in this view", u"Its position in Revit lines everything up, rotation included"),
+    ways = [(u"rooms", u"Click 3 room numbers on the CAD", u"Most reliable: works with any link position, rotation or mirroring"),
+            (u"link", u"Click the linked CAD in this view", u"Its position in Revit lines everything up, rotation included"),
             (u"origin", u"Click where the CAD's 0,0 is", u"In this plan view; then the CAD's rotation (usually 0)")]
     way = D.choose(u"Line up the CAD with Revit", ways, eyebrow=u"Rooms", section=SEC, width=540,
                    message=u"Link the DWG in this view first (Insert > Link CAD, units Millimeter) and line it up "
@@ -130,7 +173,36 @@ else:
     if not way:
         script.exit()
     k = R.UNIT_FT.get(meta[u"units"], 1.0 / 304.8)
-    if way == u"origin":
+    if way == u"rooms":
+        cand = [(r[u"number"], r[u"x"], r[u"y"]) for r in (cad_by_num.get(norm(n)) for n, _ in wanted) if r]
+        if len(cand) < 3:
+            cand = [(r[u"number"], r[u"x"], r[u"y"]) for r in cad_rows]
+        three = R.spread_three(cand)
+        pairs = []
+        for n, (num, cx, cy) in enumerate(three, 1):
+            go_ = D.choose(u"Click %s on the CAD" % num,
+                           [(u"click", u"Click on the room number %s" % num, u"Right on the text, in the linked CAD")],
+                           message=u"Point %d of 3. Poch\u00e9 lines up the CAD from three room numbers far apart." % n,
+                           eyebrow=u"Rooms", section=SEC, width=460)
+            if go_ != u"click":
+                script.exit()
+            try:
+                q = uidoc.Selection.PickPoint(u"Click on the room number %s (%d of 3) \u00b7 Esc cancels" % (num, n))
+            except Exception:
+                script.exit()
+            pairs.append(((cx, cy), (q.X, q.Y)))
+        try:
+            sim = R.fit_affine(pairs)
+        except ValueError as e:
+            note(u"Pick rooms spread apart", u"%s" % e)
+            script.exit()
+        err = abs(sim.scale - k) / k
+        scale_msg = u"Lined up from 3 room numbers: rotation %.2f\u00b0%s, scale off by %.1f%%." % (
+            sim.rotation_deg, u", mirrored" if sim.mirrored else u"", err * 100)
+        if err > 0.05 and not D.confirm(u"The clicks don't fit", scale_msg + u" A click may have landed on the "
+                                        u"wrong number.", yes=u"Place anyway", eyebrow=u"Rooms", section=SEC):
+            script.exit()
+    elif way == u"origin":
         try:
             o = uidoc.Selection.PickPoint(u"Click where the CAD drawing's 0,0 is (Esc cancels)")
         except Exception:
@@ -175,48 +247,6 @@ else:
                 u"The positions don't fit the link", scale_msg + u" The file may belong to another drawing, "
                 u"or its units differ.", yes=u"Place anyway", eyebrow=u"Rooms", section=SEC):
             script.exit()
-
-# ---- 3. level -----------------------------------------------------------------------
-levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
-by_name = dict((l.Name.strip().upper(), l) for l in levels)
-level = by_name.get((meta[u"level"] or u"").strip().upper())
-if level is None:
-    lid = D.pick([(l.Id.ToString(), None, l.Name, None) for l in levels], u"Which level?",
-                 message=u"Rooms from %s" % (meta[u"source"] or os.path.basename(src)),
-                 eyebrow=u"Rooms", section=SEC, button=u"Use this level", noun=u"levels")
-    if not lid:
-        script.exit()
-    level = [l for l in levels if l.Id.ToString() == lid][0]
-
-# ---- 4. which rooms ---------------------------------------------------------------------
-cad_by_num = {}
-for r in cad_rows:
-    cad_by_num.setdefault(norm(r[u"number"]), r)
-how = D.choose(u"Which rooms?", [
-    (u"list", u"Load a room list", u"Excel or CSV with number and name (and level): place exactly those"),
-    (u"pick", u"Pick from the CAD rooms", u"%d room numbers found in %s" % (len(cad_by_num), meta[u"source"] or u"the file")),
-], eyebrow=u"Rooms", section=SEC, width=560,
-    message=u"Level: %s  ·  %s" % (level.Name, scale_msg))
-if not how:
-    script.exit()
-wanted = []    # (number, name)
-if how == u"list":
-    lp = forms.pick_file(files_filter=u"Room list (*.xlsx;*.csv)|*.xlsx;*.csv", init_dir=ex or u"")
-    if not lp:
-        script.exit()
-    for num, name, lvl in R.read_room_list(lp):
-        if not lvl or lvl.strip().upper() == level.Name.strip().upper() or norm(lvl) in norm(level.Name):
-            wanted.append((num, name))
-else:
-    keys = D.pick([(k, None, r[u"number"], r[u"name"] or None) for k, r in sorted(cad_by_num.items())],
-                  u"Which rooms?", multiselect=True, button=u"Use these rooms", noun=u"rooms",
-                  eyebrow=u"Rooms", section=SEC)
-    if not keys:
-        script.exit()
-    wanted = [(cad_by_num[k][u"number"], cad_by_num[k][u"name"]) for k in keys]
-if not wanted:
-    note(u"No rooms for this level", u"The list has no rooms on %s." % level.Name)
-    script.exit()
 
 # ---- 5. positions: from CAD, or picked ----------------------------------------------------
 items = []
@@ -270,6 +300,13 @@ for it in items:
     else:
         it[u"status"] = u"new"
 new = [it for it in items if it[u"status"] == u"new"]
+# rooms from an earlier run with the same number that are not enclosed (or not placed) get replaced
+by_number = {}
+for r_ in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+    by_number.setdefault(norm(r_.Number), []).append(r_)
+for it in new:
+    it[u"old"] = [r_ for r_ in by_number.get(norm(it[u"number"]), []) if r_.Location is None or r_.Area <= 0]
+replaced = sum(len(it[u"old"]) for it in new)
 exists = [it for it in items if it[u"status"] == u"exists"]
 
 
@@ -309,8 +346,10 @@ if not new:
     script.exit()
 go = D.choose(u"Place %d room%s on %s?" % (len(new), u"" if len(new) == 1 else u"s", level.Name), [
     (u"go", u"Place them", u"Named and numbered. One undo step."),
-], message=u"%d already have a room at their spot and are skipped. The full list is in the Poché window."
-           % len(exists), eyebrow=u"Rooms", section=SEC, width=520)
+], message=u"%d already have a room at their spot and are skipped.%s The full list is in the Poché window."
+           % (len(exists), (u" %d unenclosed room%s from an earlier run with the same number will be replaced."
+                            % (replaced, u"" if replaced == 1 else u"s")) if replaced else u""),
+           eyebrow=u"Rooms", section=SEC, width=520)
 if go != u"go":
     script.exit()
 
@@ -336,6 +375,13 @@ opts_.SetFailuresPreprocessor(quiet)
 t.SetFailureHandlingOptions(opts_)
 t.Start()
 try:
+    from System.Collections.Generic import List
+    olds = List[DB.ElementId]()
+    for it in new:
+        for r_ in it[u"old"]:
+            olds.Add(r_.Id)
+    if olds.Count:
+        doc.Delete(olds)
     for it in new:
         room = doc.Create.NewRoom(level, DB.UV(it[u"xy"][0], it[u"xy"][1]))
         if room is None:

@@ -223,3 +223,80 @@ def split_grid_names(text):
             if a.strip() and b.strip():
                 return a.strip(), b.strip()
     return None
+
+
+class Affine(object):
+    """x' = a x + b y + c ; y' = d x + e y + f  (any rotation, scale, mirror)."""
+
+    def __init__(self, m):
+        self.m = m
+
+    def apply(self, x, y):
+        a, b, c, d, e, f = self.m
+        return a * x + b * y + c, d * x + e * y + f
+
+    @property
+    def scale(self):
+        a, b, c, d, e, f = self.m
+        return math.sqrt(abs(a * e - b * d))
+
+    @property
+    def mirrored(self):
+        a, b, c, d, e, f = self.m
+        return (a * e - b * d) < 0
+
+    @property
+    def rotation_deg(self):
+        a, b, c, d, e, f = self.m
+        return math.degrees(math.atan2(d, a))
+
+
+def _solve3(M, v):
+    """3x3 linear solve (Cramer)."""
+    def det(m):
+        return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+    D = det(M)
+    if abs(D) < 1e-12:
+        raise ValueError(u"The three points are in a line; pick rooms spread apart.")
+    out = []
+    for i in range(3):
+        Mi = [row[:] for row in M]
+        for r in range(3):
+            Mi[r][i] = v[r]
+        out.append(det(Mi) / D)
+    return out
+
+
+def fit_affine(pairs):
+    """pairs: [((cad_x, cad_y), (revit_x, revit_y)) x3+] -> Affine (least squares when more than 3)."""
+    # normal equations on [x y 1]
+    S = [[0.0] * 3 for _ in range(3)]
+    bx, by = [0.0] * 3, [0.0] * 3
+    for (x, y), (X, Y) in pairs:
+        r = (x, y, 1.0)
+        for i in range(3):
+            for j in range(3):
+                S[i][j] += r[i] * r[j]
+            bx[i] += r[i] * X
+            by[i] += r[i] * Y
+    a, b, c = _solve3(S, bx)
+    d, e, f = _solve3(S, by)
+    return Affine((a, b, c, d, e, f))
+
+
+def spread_three(points):
+    """Pick 3 of [(key, x, y)] far apart: the farthest pair, then the one farthest from their line."""
+    if len(points) < 3:
+        return points
+    best, pair = -1, None
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            d = math.hypot(points[i][1] - points[j][1], points[i][2] - points[j][2])
+            if d > best:
+                best, pair = d, (points[i], points[j])
+    p, q = pair
+    dx, dy = q[1] - p[1], q[2] - p[2]
+    L = math.hypot(dx, dy) or 1.0
+    third = max((t for t in points if t not in pair), key=lambda t: abs((t[1] - p[1]) * dy - (t[2] - p[2]) * dx) / L)
+    return [p, third, q]

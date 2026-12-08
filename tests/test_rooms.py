@@ -55,3 +55,20 @@ lp = os.path.join(tempfile.gettempdir(), "t_list.csv")
 io.open(lp, "w", encoding="utf-8").write(u"Number,Name,Level\nM74C07,Data Room,Mezzanine\nD80D01,Data Room,Departures\n")
 assert R.read_room_list(lp)[1] == ("D80D01", "Data Room", "Departures")
 print("FILES PASSED")
+
+# ---- three clicked room numbers: affine fit, mirror detected ----------------------------
+def mirror_revit(x, y):
+    X, Y = to_revit(x, y)
+    return (-X + 500.0, Y)
+cad_pts = [("M81F02", -278049.0, 13406.0), ("M70D03", -241987.0, -97105.0), ("M77D01", -255839.0, -23142.0),
+           ("M74C01", -242788.0, -47744.0), ("M71C01", -235624.0, -85532.0)]
+three = R.spread_three(cad_pts)
+assert set(t[0] for t in three) >= {"M81F02", "M70D03"}
+aff = R.fit_affine([((x, y), mirror_revit(x, y)) for key, x, y in three])
+for key, x, y in cad_pts:
+    got, want = aff.apply(x, y), mirror_revit(x, y)
+    assert math.hypot(got[0] - want[0], got[1] - want[1]) < 1e-6
+assert aff.mirrored and abs(aff.scale - 1 / 304.8) < 1e-9
+aff2 = R.fit_affine([((x, y), to_revit(x, y)) for key, x, y in three])
+assert not aff2.mirrored and abs(aff2.rotation_deg - 37.0) < 1e-6
+print("THREE-POINT FIT PASSED")
