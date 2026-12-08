@@ -158,20 +158,26 @@ def _q(v):
 
 
 def write_plan(path, changes):
-    """UTF-8 with BOM so Excel shows accents correctly."""
+    """.xlsx (dropdowns, locked id columns) or .csv (UTF-8 with BOM), by extension."""
+    rows = [(c.id, c.current, c.new, c.action, c.group, c.reason) for c in changes]
+    if path.lower().endswith(".xlsx"):
+        import poche_xlsx
+        poche_xlsx.write_table(path, PLAN_COLUMNS, rows,
+                               widths={0: 11, 1: 44, 2: 52, 3: 11, 4: 18, 5: 48},
+                               dropdowns={3: list(ACTIONS)}, locked_cols={0, 1})
+        return
     lines = [u",".join(PLAN_COLUMNS)]
-    for c in changes:
-        lines.append(u",".join(_q(x) for x in (c.id, c.current, c.new, c.action, c.group, c.reason)))
+    for r in rows:
+        lines.append(u",".join(_q(x) for x in r))
     with io.open(path, "w", encoding="utf-8-sig", newline=u"") as f:
         f.write(u"\r\n".join(lines) + u"\r\n")
 
 
-def read_plan(path, sets_by_id):
-    """Read a plan CSV. sets_by_id: {id: current name in the model}.
-    Returns (changes, warnings). Rows are matched by id; the model's current
-    name wins over the CSV's current_name column. Sets missing from the CSV
-    are kept.
-    """
+def _read_rows(path):
+    if path.lower().endswith(".xlsx"):
+        import poche_xlsx
+        headers, body = poche_xlsx.read_table(path)
+        return [headers] + body
     try:
         with io.open(path, "r", encoding="utf-8-sig") as f:
             text = f.read()
@@ -179,7 +185,16 @@ def read_plan(path, sets_by_id):
         # Excel's plain "CSV" save uses the Windows code page, not UTF-8
         with io.open(path, "r", encoding="cp1252") as f:
             text = f.read()
-    rows = list(csv.reader(text.splitlines()))
+    return list(csv.reader(text.splitlines()))
+
+
+def read_plan(path, sets_by_id):
+    """Read a plan (.xlsx or .csv). sets_by_id: {id: current name in the model}.
+    Returns (changes, warnings). Rows are matched by id; the model's current
+    name wins over the CSV's current_name column. Sets missing from the CSV
+    are kept.
+    """
+    rows = _read_rows(path)
     warnings = []
     if not rows:
         return [], [u"the plan file is empty"]

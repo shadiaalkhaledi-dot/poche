@@ -1,7 +1,7 @@
 # Poché print-set plan format (for Claude or anyone)
 
 **Print Sets ▼ Survey** saves `printsets_<model>.json` in the exchange folder.
-**Print Sets ▼ Organize → Load a plan** reads `printsets_<model>_plan.csv`.
+**Print Sets ▼ Organize → Load a plan** reads `printsets_<model>_plan.xlsx` (or `.csv`).
 
 ## Snapshot (JSON), what Claude reads
 - `sets[]`: `id`, `name`, `order` (auto/manual), `sheets[]` (sheet ids), `other_views[]`
@@ -9,7 +9,7 @@
   revision, issue date, package fields…)
 - `counts`: sets, sheets, sheets_in_no_set, empty_sets
 
-## Plan (CSV, UTF-8, opens in Excel), what Claude writes back
+## Plan (.xlsx, or CSV), what Claude writes back
 One row per set. Columns, in this order:
 
 | column | meaning |

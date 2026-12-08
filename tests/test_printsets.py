@@ -96,3 +96,28 @@ io.open(p, "w", encoding="cp1252").write(u"id,current_name,new_name,action\n101,
 ch, w = P.read_plan(p, {"101": u"A"})
 assert ch[0].new == u"Café set", ch
 print("TEST 16 PASSED (cp1252 fallback)")
+
+# ---- Excel plans ----------------------------------------------------------
+import poche_xlsx as X
+xp = os.path.join(d, "plan.xlsx")
+src = [C("201", u"Old, set é", u'NEW "q" & <tag>', "rename", "PCN", "why, because"), C("202", "Keep")]
+P.write_plan(xp, src)
+ch, w = P.read_plan(xp, {"201": u"Old, set é", "202": "Keep"})
+b = dict((c.id, c) for c in ch)
+assert w == [] and b["201"].new == u'NEW "q" & <tag>' and b["201"].group == "PCN" and b["202"].action == "keep", (w, ch)
+print("TEST 17 PASSED (xlsx round trip)")
+try:
+    import openpyxl
+    wb = openpyxl.load_workbook(xp)          # a real library opens our file
+    ws = wb.active
+    assert ws["A1"].value == "id" and ws["C2"].value == u'NEW "q" & <tag>'
+    assert ws.protection.sheet and len(ws.data_validations.dataValidation) == 1
+    assert ws["A2"].protection.locked and not ws["C2"].protection.locked
+    ws["C3"] = u"Edited in Excel"; ws["D3"] = "rename"   # someone edits and saves
+    wb.save(xp)                                          # openpyxl saves with sharedStrings
+    ch, w = P.read_plan(xp, {"201": u"Old, set é", "202": "Keep"})
+    b = dict((c.id, c) for c in ch)
+    assert b["202"].action == "rename" and b["202"].new == "Edited in Excel", ch
+    print("TEST 18 PASSED (opened, edited and saved by openpyxl, read back)")
+except ImportError:
+    print("TEST 18 SKIPPED (no openpyxl)")

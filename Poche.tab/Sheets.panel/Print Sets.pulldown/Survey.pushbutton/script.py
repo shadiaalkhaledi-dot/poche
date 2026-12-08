@@ -182,7 +182,7 @@ if snap_path:
            u"Sort the print sets into groups and propose one naming scheme, following "
            u"https://github.com/shadiaalkhaledi-dot/poche/blob/main/docs/PLAN_FORMAT.md . "
            u"Show me the scheme first, then write the plan CSV next to the snapshot as "
-           u"printsets_%s_plan.csv so I can load it in Poché > Print Sets > Organize."
+           u"printsets_%s_plan.xlsx so I can load it in Poché > Print Sets > Organize."
            % (snap_path, os.path.splitext(os.path.basename(snap_path))[0][len(u"printsets_"):]))
     copied = False
     try:

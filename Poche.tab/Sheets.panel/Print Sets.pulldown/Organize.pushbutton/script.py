@@ -2,7 +2,7 @@
 """Print Sets > Organize.
 
 Rename, prefix, suffix, find & replace, tidy or delete print sets: by hand,
-or by loading a plan CSV (Claude's, or one edited in Excel). Every change is
+or by loading a plan (Excel or CSV: Claude's, or one filled in by anyone). Every change is
 previewed first, checked for clashes and forbidden characters, then applied
 as ONE undo step. If any single operation fails, nothing is changed.
 
@@ -13,7 +13,7 @@ Revit 2025 help + SDK ViewPrinter sample:
   TransactionGroup.Assimilate, Transaction .......... db-t.md
 """
 __title__ = "Organize"
-__doc__ = ("Rename, prefix, find & replace or delete print sets, by hand or from a plan CSV. "
+__doc__ = ("Rename, prefix, find & replace or delete print sets, by hand or from an Excel plan. "
            "Preview first; applied as one undo step.")
 
 import os
@@ -184,7 +184,7 @@ def apply_all():
 
 # ---- main loop ------------------------------------------------------------------
 MENU = [
-    u"Load a plan (CSV from Claude or Excel)",
+    u"Load a plan (Excel from Claude or a colleague)",
     u"Add a prefix",
     u"Add a suffix",
     u"Find and replace",
@@ -193,7 +193,7 @@ MENU = [
     u"Rename one set",
     u"Delete sets",
     u"Undo my edits on some sets",
-    u"Save current names as a plan (edit in Excel)",
+    u"Save as an Excel plan (fill in, then load)",
 ]
 
 render(u"Organize", u"Choose what to do in the menu. Nothing changes in the model until you apply.")
@@ -203,10 +203,15 @@ while True:
     if not choice:
         break
     if choice == MENU[0]:
-        path = forms.pick_file(file_ext="csv", init_dir=exchange_dir() or u"",
-                               title=u"Pick a print set plan (CSV)")
+        path = forms.pick_file(files_filter=u"Poché plan (*.xlsx;*.csv)|*.xlsx;*.csv",
+                               init_dir=exchange_dir() or u"",
+                               title=u"Pick a print set plan")
         if path:
-            new_changes, warnings = P.read_plan(path, names)
+            try:
+                new_changes, warnings = P.read_plan(path, names)
+            except Exception as e:
+                forms.alert(u"Could not read that plan.", sub_msg=u"%s\nTry saving it as CSV from Excel." % e)
+                continue
             if new_changes:
                 changes[:] = new_changes
                 by_id = dict((c.id, c) for c in changes)
@@ -252,9 +257,14 @@ while True:
     elif choice == MENU[9]:
         ex = exchange_dir()
         if ex:
-            path = os.path.join(ex, u"printsets_%s_plan.csv" % model_slug())
+            path = os.path.join(ex, u"printsets_%s_plan.xlsx" % model_slug())
             P.validate(changes)
-            P.write_plan(path, changes)
+            try:
+                P.write_plan(path, changes)
+            except Exception:
+                # no Excel support in this Python engine: fall back to CSV (also opens in Excel)
+                path = path[:-5] + u".csv"
+                P.write_plan(path, changes)
             forms.alert(u"Plan saved", sub_msg=path, warn_icon=False)
             if OPEN_PLAN_AFTER_SAVE:
                 open_file(path)
