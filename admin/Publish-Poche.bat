@@ -67,6 +67,7 @@ if errorlevel 8 (
 )
 copy /y "%EXT%\install\Add-Poche-to-Revit.bat" "%DEST%\Add-Poche-to-Revit.bat" >nul
 copy /y "%EXT%\install\Add-Poche-to-AutoCAD.bat" "%DEST%\Add-Poche-to-AutoCAD.bat" >nul
+copy /y "%EXT%\install\Add-Claude-to-Poche.bat" "%DEST%\Add-Claude-to-Poche.bat" >nul
 copy /y "%EXT%\install\README-Poche.txt" "%DEST%\README-Poche.txt" >nul
 >"%DEST%\Poche.extension\VERSION.txt" echo Published %DATE% %TIME%: %MSG%
 echo    [Shared] published to %DEST%
