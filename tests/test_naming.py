@@ -78,3 +78,14 @@ assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9}, {"ALPHA SET": 2})[0] == "AA
 assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9}, {"UNKNOWN": 5})[0] == "BBB PCN - 007"
 assert N.suggest_name(SYS3, "PCN 7", {"STAGE B": 9})[0] == "BBB PCN - 007"
 print("COLLECTIONS PASSED")
+
+# ---- keep_keywords survives Excel (and the schedule's row format) -----------------
+import os, tempfile, poche_xlsx as X
+FPS = N.system_from_rows([["code", "FPX", "Fire", "ZONE - *", r"WT\d+[A-Z]?", "yes"]], N.empty_system())
+assert FPS["codes"][0].get("keep_keywords") is True
+tmp = os.path.join(tempfile.gettempdir(), "poche_sys_rt.xlsx")
+X.write_table(tmp, N.SYSTEM_HEADERS, N.system_rows(FPS))
+back = N.system_from_rows(X.read_table(tmp)[1], N.empty_system())
+assert back["codes"][0].get("keep_keywords") is True
+assert N.suggest_name(back, "90% REVIEW - WT9C", {}, {"ZONE - WT9C": 3})[0] == "FPX ISS - 90% Review - WT9C"
+print("KEEP KEYWORD ROUND TRIP PASSED")

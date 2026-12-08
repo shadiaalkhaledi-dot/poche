@@ -179,7 +179,8 @@ def loads(text):
 
 
 # ---- system <-> Excel: codes and kinds in one table ------------------------------
-SYSTEM_HEADERS = [u"type", u"label", u"name", u"matches (; separated)", u"keywords (; separated)", u"numbered"]
+SYSTEM_HEADERS = [u"type", u"label", u"name", u"matches (; separated)", u"keywords (; separated)",
+                  u"numbered (kinds) / keep keyword in name (codes)"]
 TYPE_CHOICES = [u"code", u"kind", u"default kind"]
 
 
@@ -187,7 +188,7 @@ def system_rows(system):
     rows = []
     for c in system.get(u"codes", []):
         rows.append([u"code", c.get(u"code", u""), c.get(u"name", u""), u"; ".join(c.get(u"stages", [])),
-                     u"; ".join(c.get(u"keywords", [])), u""])
+                     u"; ".join(c.get(u"keywords", [])), u"yes" if c.get(u"keep_keywords") else u""])
     for k in system.get(u"kinds", []):
         rows.append([u"kind", k.get(u"kind", u""), u"", u"; ".join(k.get(u"match", u"").split(u"|")), u"",
                      u"yes" if k.get(u"numbered", True) else u"no"])
@@ -207,7 +208,8 @@ def system_from_rows(rows, base=None):
             continue
         if typ == u"code":
             c = {u"code": label, u"name": r[2].strip(), u"stages": split(r[3]), u"keywords": split(r[4])}
-            if old_codes.get(label, {}).get(u"keep_keywords"):
+            keep = r[5].strip().lower()
+            if keep in (u"yes", u"y", u"true", u"1") or (not keep and old_codes.get(label, {}).get(u"keep_keywords")):
                 c[u"keep_keywords"] = True
             codes.append(c)
         elif typ == u"kind":
@@ -228,7 +230,7 @@ def template_rows():
     """Blank system for a person to fill in: kinds pre-listed (edit freely), one example code row."""
     rows = [[u"code", u"CODE", u"Workstream name (e.g. Centralized Pre-Board Screening)",
              u"Sheet collection name(s) or Stage value(s) its sheets carry; ZONE - * matches every ZONE - ...", u"words in a revision "
-             u"description that mean this code", u""]]
+             u"description that mean this code", u"yes = keep the matched word (e.g. a zone) in the name"]]
     for k in DEFAULT_KINDS:
         rows.append([u"kind", k[u"kind"], u"", u"; ".join(k[u"match"].split(u"|")), u"",
                      u"yes" if k.get(u"numbered", True) else u"no"])

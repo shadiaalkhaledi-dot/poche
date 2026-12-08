@@ -4,7 +4,7 @@
 The team edits it in Revit like any schedule; Poché tools read it live.
 One row per code / kind:
   Key Name        the label (CPBS, PCN, IFT...)
-  Poché Type      code | kind | kind (numbered) | default kind
+  Poché Type      code | code (keep keyword) | kind | kind (numbered) | default kind
   Poché Name      the workstream's full name (codes)
   Poché Matches   Stage values for codes (ZONE - * allowed); words for kinds   (; separated)
   Poché Keywords  words in a revision description that mean this code          (; separated)
@@ -129,8 +129,11 @@ def write_rows(doc, vs, rows):
     for r in rows:
         r = list(r) + [u""] * 6
         typ = r[0].strip().lower()
-        if typ == u"kind" and r[5].strip().lower() in (u"yes", u"y", u"true", u"1"):
+        flag = r[5].strip().lower() in (u"yes", u"y", u"true", u"1")
+        if typ == u"kind" and flag:
             typ = u"kind (numbered)"
+        elif typ == u"code" and flag:
+            typ = u"code (keep keyword)"
         before = set(e.Id.ToString() for e in _key_elements(doc, vs))
         # column headings live in the body section, so try after them first
         spot = None
@@ -195,9 +198,15 @@ def read_rows(doc):
             return (p.AsString() or u"") if p is not None else u""
         label = el.get_Parameter(DB.BuiltInParameter.REF_TABLE_ELEM_NAME).AsString() or u""
         typ = txt(PARAMS[0][0]).strip().lower()
-        numbered = u"yes" if u"numbered" in typ else u"no"
-        typ = u"kind" if typ.startswith(u"kind") else typ
-        rows.append([typ, label, txt(PARAMS[1][0]), txt(PARAMS[2][0]), txt(PARAMS[3][0]), numbered])
+        if typ.startswith(u"kind"):
+            flag = u"yes" if u"numbered" in typ else u"no"
+            typ = u"kind"
+        elif typ.startswith(u"code"):
+            flag = u"yes" if u"keep" in typ else u""
+            typ = u"code"
+        else:
+            flag = u""
+        rows.append([typ, label, txt(PARAMS[1][0]), txt(PARAMS[2][0]), txt(PARAMS[3][0]), flag])
     return rows
 
 
