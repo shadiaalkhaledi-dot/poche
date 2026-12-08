@@ -4,6 +4,7 @@ rem Poché for AutoCAD: copies Poche.bundle into your AutoCAD plug-ins folder. N
 rem Run it from the shared Poché folder. Run it again any time to update.
 set "SRC=%~dp0..\cad\Poche.bundle"
 if not exist "%SRC%\PackageContents.xml" set "SRC=%~dp0cad\Poche.bundle"
+if not exist "%SRC%\PackageContents.xml" set "SRC=%~dp0Poche.extension\cad\Poche.bundle"
 set "DEST=%APPDATA%\Autodesk\ApplicationPlugins\Poche.bundle"
 if not exist "%SRC%\PackageContents.xml" (
   echo Could not find Poche.bundle next to this file.

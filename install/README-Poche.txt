@@ -1,23 +1,32 @@
-POCHE - small Revit tools for pyRevit
+POCHE - small Revit and AutoCAD tools
 =====================================
 
 Setup (once, no admin rights needed)
   1. This folder is shared with you in OneDrive. In OneDrive on the web,
      click "Add shortcut to My files" so it syncs to your computer.
-  2. Open the synced Poche folder and double-click  Add-Poche-to-Revit.bat
-  3. In Revit: pyRevit tab > Reload (or start Revit). The Poche tab appears.
+  2. Revit: open the synced Poche folder and double-click  Add-Poche-to-Revit.bat
+     then in Revit: pyRevit tab > Reload (or start Revit). The Poche tab appears.
+     (Needs pyRevit. No pyRevit tab in Revit? Ask DT.)
+  3. AutoCAD (optional): close AutoCAD, double-click  Add-Poche-to-AutoCAD.bat
+     then start AutoCAD. A Poche ribbon tab appears.
 
 Updates
-  Nothing to do. When this folder syncs, click pyRevit > Reload.
+  Revit: nothing to do. When this folder syncs, click pyRevit > Reload.
+  AutoCAD: run Add-Poche-to-AutoCAD.bat again (AutoCAD closed).
 
 Keep this folder where it is: pyRevit loads Poche from here.
 
-Your print-set snapshots and plans are saved in  C:\Users\<you>\Poche\exchange
+Your snapshots, plans and rooms files are saved in  C:\Users\<you>\Poche\exchange
 (never in this shared folder).
 
-Tools
-  Help > About ........... where each tool's knowledge came from
-  Help > Update .......... check how this copy gets updates
-  Print Sets > Survey .... read-only list of every print set and its sheets
-  Print Sets > Organize .. rename, prefix, find & replace or delete print sets,
-                           previewed first, applied as one undo step
+Tools (hover any button in Revit for what it does and what it changes)
+  Help > About ................... where each tool's knowledge came from
+  Help > Update .................. how this copy gets updates
+  Print Sets > Survey ............ every print set, sheet, revision and sheet collection; exports Excel
+  Print Sets > Organize .......... rename, prefix, find & replace or delete print sets; preview, one undo
+  Print Sets > Create from Revision  a print set from a revision's sheets, named by the project system
+  Print Sets > Naming System ..... the project's codes and kinds (Excel or a key schedule)
+  Rooms > Rooms from CAD ......... rooms placed where the CAD has room numbers; preview, one undo
+  Rooms > Tag Rooms .............. tags untagged rooms in the plan view
+  Rooms > Check Rooms ............ rooms not enclosed or not placed, and why
+  AutoCAD: Poche > Rooms to Revit  (POCHEROOMS) writes the rooms file for Rooms from CAD
