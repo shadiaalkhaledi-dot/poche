@@ -359,9 +359,11 @@ except Exception as e:
 
 placed = len([it for it in new if it.get(u"result") == u"placed"])
 loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
-render(u"Rooms placed", u"%d placed on %s. Ctrl+Z undoes all of them." % (placed, level.Name))
-D.notice(u"%d room%s placed" % (placed, u"" if placed == 1 else u"s"),
-         (u"Not enclosed (add walls or room separation lines): %s." % u", ".join(loose)) if loose
-         else u"Every room is enclosed. Ctrl+Z undoes them all.",
+made = placed + len(loose)
+render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, level.Name, placed))
+D.notice(u"%d room%s placed%s" % (made, u"" if made == 1 else u"s",
+                                  u", %d not enclosed yet" % len(loose) if loose else u""),
+         (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms > Check Rooms to see why."
+          % u", ".join(loose)) if loose else u"Every room is enclosed. Ctrl+Z undoes them all.",
          detail=u"\n".join(sorted(set(quiet.seen)))[:900] if quiet.seen else None,
          eyebrow=u"Rooms", section=SEC, ok=u"Done")
