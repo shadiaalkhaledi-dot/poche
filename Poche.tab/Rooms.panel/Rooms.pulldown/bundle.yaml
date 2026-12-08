@@ -1,6 +1,6 @@
 title: Rooms from CAD
 tooltip: "Everything about rooms: place them from CAD room numbers, tag them, and check which are not enclosed and why."
 layout:
-  - Rooms from CAD
+  - Place Rooms
   - Tag Rooms
   - Check Rooms

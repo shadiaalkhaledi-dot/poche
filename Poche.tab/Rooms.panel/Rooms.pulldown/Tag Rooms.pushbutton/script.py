@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Rooms > Tag Rooms.
+"""Rooms from CAD > Tag Rooms.
 
 Tags the rooms in the current plan view that have no tag yet, with the tag type you pick.
 One undo step.
@@ -10,7 +10,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
 """
 __title__ = "Tag\nRooms"
 __doc__ = (u"Tags the rooms in this plan view that have no tag yet, with the tag type you pick.\n\n"
-           u"Use when: after placing rooms (e.g. Rooms from CAD).\n"
+           u"Use when: after placing rooms (e.g. Place Rooms).\n"
            u"Changes in the model: adds room tags in this view. One undo step.")
 
 from pyrevit import revit, DB, script

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Rooms > Rooms from CAD.
+"""Rooms from CAD > Place Rooms.
 
 Places Revit rooms where a CAD drawing has its room numbers. The CAD side is
 Poché for AutoCAD: POCHEROOMS writes a rooms file (number, name, X, Y, plus two
@@ -17,7 +17,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   Selection.PickPoint(string) .......................... ui-selection.md
   FailureHandlingOptions.SetFailuresPreprocessor, FailuresAccessor.DeleteWarning  db-f.md, db-t.md
 """
-__title__ = "Rooms\nfrom CAD"
+__title__ = "Place\nRooms"
 __doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Needs the rooms file from Poché for AutoCAD (POCHEROOMS).\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
 import glob
@@ -33,7 +33,7 @@ SEC = "views"   # Blueprint
 doc = revit.doc
 uidoc = revit.uidoc
 out = script.get_output()
-accent = ui.setup(out, u"Poché · Rooms from CAD", SEC)
+accent = ui.setup(out, u"Poché · Place Rooms", SEC)
 ex = ui.exchange_dir(__file__)
 
 
@@ -49,7 +49,7 @@ def norm(n):
 files = sorted(glob.glob(os.path.join(ex, u"*_poche_rooms.csv")), key=os.path.getmtime, reverse=True) if ex else []
 opts = [(f, os.path.basename(f), u"In the exchange folder") for f in files[:4]]
 opts.append((u"__pick", u"Pick a rooms file", u"The .csv that POCHEROOMS saved in AutoCAD"))
-src = D.choose(u"Rooms from CAD", opts, eyebrow=u"Rooms", section=SEC, width=560,
+src = D.choose(u"Place rooms from CAD", opts, eyebrow=u"Rooms", section=SEC, width=560,
                message=u"Pick the rooms file from Poché for AutoCAD (command POCHEROOMS).")
 if not src:
     script.exit()
@@ -313,7 +313,7 @@ exists = [it for it in items if it[u"status"] == u"exists"]
 def render(title, sub):
     try:
         out.clear()
-        ui.setup(out, u"Poché · Rooms from CAD", SEC)
+        ui.setup(out, u"Poché · Place Rooms", SEC)
     except Exception:
         pass
     rows = []
@@ -409,7 +409,7 @@ made = placed + len(loose)
 render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, level.Name, placed))
 D.notice(u"%d room%s placed%s" % (made, u"" if made == 1 else u"s",
                                   u", %d not enclosed yet" % len(loose) if loose else u""),
-         (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms > Check Rooms to see why."
+         (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms from CAD > Check Rooms to see why."
           % u", ".join(loose)) if loose else u"Every room is enclosed. Ctrl+Z undoes them all.",
          detail=u"\n".join(sorted(set(quiet.seen)))[:900] if quiet.seen else None,
          eyebrow=u"Rooms", section=SEC, ok=u"Done")
@@ -421,7 +421,7 @@ if done_rooms and isinstance(av, DB.ViewPlan) and av.GenLevel is not None and av
     import poche_tags as TG
     if D.choose(u"Tag them in this view?", [(u"tag", u"Tag the %d new rooms" % len(done_rooms),
                                                u"Default room tag, at each room's point. One undo step.")],
-                message=u"In %s. For another tag type, use Rooms > Tag Rooms." % av.Name,
+                message=u"In %s. For another tag type, use Rooms from CAD > Tag Rooms." % av.Name,
                 eyebrow=u"Rooms", section=SEC, width=480) == u"tag":
         t2 = DB.Transaction(doc, u"Poch\u00e9: tag rooms")
         t2.Start()

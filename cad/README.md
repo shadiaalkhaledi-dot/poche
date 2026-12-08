@@ -23,7 +23,7 @@ Run the .bat again to update.
 ## Commands
 | Ribbon | Command | What it does | Changes the drawing |
 |---|---|---|---|
-| Rooms › Rooms to Revit | `POCHEROOMS` | Pick one room number (and optionally one room name); Poché finds every room number like it, inside blocks too; click two grid intersections and type their names (as in Revit, e.g. `A/86`); saves `<drawing>_poche_rooms.csv`. Then Revit: Poché › Rooms › **Rooms from CAD**. | No |
+| Rooms › Rooms to Revit | `POCHEROOMS` | Pick one room number (and optionally one room name); Poché finds every room number like it, inside blocks too; click two grid intersections and type their names (as in Revit, e.g. `A/86`); saves `<drawing>_poche_rooms.csv`. Then Revit: Poché › Rooms from CAD › **Place Rooms**. | No |
 | Help › Help | `POCHEHELP` | Lists the commands. | No |
 
 ## The Claude connector (optional)

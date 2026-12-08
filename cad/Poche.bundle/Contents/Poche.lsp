@@ -3,7 +3,7 @@
 ;;; An AutoCAD add-in (Poche.bundle in %APPDATA%\Autodesk\ApplicationPlugins).
 ;;; It loads with AutoCAD and adds a "Poché" ribbon tab (Poche.cuix next to this file).
 ;;; The AutoCAD half of Poché. It works with Poché in Revit:
-;;;   POCHEROOMS  here  ->  a rooms file (.csv)  ->  Revit: Rooms > Rooms from CAD
+;;;   POCHEROOMS  here  ->  a rooms file (.csv)  ->  Revit: Rooms from CAD > Place Rooms
 ;;;
 ;;; POCHEROOMS
 ;;;   1. Pick ONE room number (it can sit inside a block or xref).
@@ -234,7 +234,7 @@
   (if (not path) (exit))
   (poche:write-rooms path nums names (* 6.0 h) (list (list g1 ref1) (list g2 ref2)) lvl)
   (princ (strcat "\nSaved " (itoa (length nums)) " rooms to " path))
-  (princ "\nIn Revit: Poché > Rooms > Rooms from CAD.")
+  (princ "\nIn Revit: Poché > Rooms from CAD > Place Rooms.")
   (princ))
 
 ;; ---- help ----------------------------------------------------------------
@@ -242,7 +242,7 @@
   (princ "\n\nPOCHÉ FOR AUTOCAD  0.2.0   (works with Poché in Revit)")
   (princ "\n  POCHEROOMS  Pick one room number; Poché finds every room number like it (inside")
   (princ "\n              blocks too), asks for two grid intersections and saves a rooms file.")
-  (princ "\n              In Revit: Poché > Rooms > Rooms from CAD.")
+  (princ "\n              In Revit: Poché > Rooms from CAD > Place Rooms.")
   (princ "\n  POCHEHELP   This list.")
   (princ "\nWith Claude: the optional poche-autocad connector reads the same data (read only).")
   (princ "\nNothing in your drawing is changed by Poché.\n")

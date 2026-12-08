@@ -14,7 +14,7 @@ Tools
   drawings()                open drawings
   text_layers(drawing)      every layer with text: count + examples (find the room-number layer)
   pick_point(prompt)        the person clicks a point in AutoCAD; returns X, Y
-  export_rooms(...)         writes the rooms file for Revit (Poché > Rooms > Rooms from CAD)
+  export_rooms(...)         writes the rooms file for Revit (Poché > Rooms from CAD > Place Rooms)
   read_rooms_file(path)     reads a rooms file back
 
 Needs: pip install mcp pywin32   (install_poche_connector.ps1 does it)
@@ -199,7 +199,7 @@ def pick_point(prompt: str = "Click a grid intersection (Intersection snap)", dr
 def export_rooms(number_example: str, number_layer: str, grid1: str, x1: float, y1: float,
                  grid2: str, x2: float, y2: float, level: str = "", name_layer: str = "",
                  match: str = "Both", out_path: str = "", drawing: str = "", name_distance: float = 0) -> dict:
-    """Write the Poché rooms file for Revit (Poché > Rooms > Rooms from CAD).
+    """Write the Poché rooms file for Revit (Poché > Rooms from CAD > Place Rooms).
     number_example: one real room number (e.g. 'M74C01'); its pattern finds the others.
     number_layer: the layer of the room numbers (see text_layers). match: Both | Layer | Pattern.
     grid1/grid2: grid names as in Revit, e.g. 'A/86', with their intersection points x1,y1 / x2,y2
@@ -221,7 +221,7 @@ def export_rooms(number_example: str, number_layer: str, grid1: str, x1: float, 
         _s(level), repr(float(maxd)), _s(out_path))
     n = int(_lisp(doc, expr, 600))
     return {"rooms": n, "path": out_path, "pattern": _pattern(number_example),
-            "next": "In Revit: Poché > Rooms > Rooms from CAD, pick this file."}
+            "next": "In Revit: Poché > Rooms from CAD > Place Rooms, pick this file."}
 
 
 @mcp.tool()

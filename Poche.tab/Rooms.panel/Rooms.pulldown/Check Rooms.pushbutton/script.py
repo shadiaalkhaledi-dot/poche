@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Rooms > Check Rooms.
+"""Rooms from CAD > Check Rooms.
 
 Lists every room that is not enclosed or not placed, and says why, so it can be fixed:
   - the architecture is in a linked model whose Room Bounding is off

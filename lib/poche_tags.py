@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Room tags in a plan view (shared by Rooms from CAD and Tag Rooms).
+"""Room tags in a plan view (shared by Place Rooms and Tag Rooms).
 
 API (Revit API 25.5): Document.Create.NewRoomTag(LinkElementId, UV, ElementId) (creation.md),
 RoomTag.TaggedLocalRoomId, Element.ChangeTypeId, Document.GetDefaultFamilyTypeId (db-d.md).
