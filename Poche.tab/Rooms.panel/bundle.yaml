@@ -1,0 +1,12 @@
+# Poché section colour: Blueprint (see claude/Poche_Style_Guide.md, sections 4 and 8)
+# Light title tone, same visual weight as the brass Help bar.
+background:
+  panel: '#edf1fa'
+  title: '#9db4e0'
+  slideout: '#edf1fa'
+background_dark:
+  panel: '#252b38'
+  title: '#2c4a86'
+  slideout: '#252b38'
+layout:
+  - Rooms from CAD

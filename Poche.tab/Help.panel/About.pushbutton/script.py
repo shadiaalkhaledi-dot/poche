@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """About Poché: where the knowledge came from."""
 __title__ = "About"
-__doc__ = "Poché's sources: every reference its tools were checked against, with version and date."
+__doc__ = (u"Where Poché's knowledge comes from: every reference its tools were checked against, with version and date, and which tool uses which.\n\nChanges in the model: nothing.")
 
 from pyrevit import script
 import poche_ui as ui

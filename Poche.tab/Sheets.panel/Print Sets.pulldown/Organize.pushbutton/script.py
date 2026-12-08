@@ -14,8 +14,7 @@ Revit 2025 help + SDK ViewPrinter sample:
   TransactionGroup.Assimilate, Transaction ............. db-t.md
 """
 __title__ = "Organize"
-__doc__ = ("Rename, prefix, find & replace or delete print sets, by hand or from an Excel plan. "
-           "Preview first; applied as one undo step.")
+__doc__ = (u"Renames, prefixes, finds and replaces, or deletes print sets: by hand, or from an Excel plan anyone can fill in.\n\nUse when: cleaning up or renaming many print sets at once.\nChanges in the model: print set names (after a preview). One undo step.")
 
 import os
 

@@ -13,7 +13,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026) and Revit 2025 he
       ............................................... db-u-v.md, help: PrintManager example
 """
 __title__ = "Create from\nRevision"
-__doc__ = "Make a print set from a revision's sheets, named by this project's system."
+__doc__ = (u"Makes a print set from every sheet that carries a revision, named by this project's naming system (or typed).\n\nUse when: issuing a revision.\nChanges in the model: adds or updates one print set.")
 
 import collections
 

@@ -1,0 +1,225 @@
+# -*- coding: utf-8 -*-
+"""Poché rooms: the pure-Python half of Rooms from CAD (testable without Revit).
+
+  read_rooms_file(path) -> (meta, rows)       the file POCHEROOMS writes in AutoCAD
+  read_room_list(path)  -> [(number, name, level)]   an optional list of rooms to place
+  grid_point(g1, g2)    -> (x, y)             intersection of two grids (lines or arcs)
+  fit(pairs)            -> Similarity          CAD -> Revit from two matching points
+  check_scale(sim, units) -> (ok, message)
+
+A grid here is ("line", (x0, y0), (dx, dy)) or ("arc", (cx, cy), radius).
+"""
+import cmath
+import io
+import math
+
+UNIT_FT = {  # AutoCAD INSUNITS -> feet per drawing unit
+    1: 1.0 / 12, 2: 1.0, 4: 1.0 / 304.8, 5: 1.0 / 30.48, 6: 1.0 / 0.3048,
+}
+UNIT_NAME = {0: u"unitless", 1: u"inches", 2: u"feet", 4: u"millimetres", 5: u"centimetres", 6: u"metres"}
+
+
+def _u(t):
+    try:
+        return unicode(t)  # noqa: F821 (IronPython)
+    except NameError:
+        return u"%s" % t
+
+
+def _csv_split(line):
+    out, cur, q, i = [], u"", False, 0
+    while i < len(line):
+        c = line[i]
+        if q:
+            if c == u'"' and i + 1 < len(line) and line[i + 1] == u'"':
+                cur += u'"'
+                i += 1
+            elif c == u'"':
+                q = False
+            else:
+                cur += c
+        elif c == u'"':
+            q = True
+        elif c == u",":
+            out.append(cur)
+            cur = u""
+        else:
+            cur += c
+        i += 1
+    out.append(cur)
+    return out
+
+
+def _read_lines(path):
+    raw = io.open(path, "rb").read()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc).splitlines()
+        except Exception:
+            pass
+    return []
+
+
+def read_rooms_file(path):
+    """meta: {source, units(int), level, refs:[(name, x, y)]}; rows: [{number, name, x, y, layer}]"""
+    meta = {u"source": u"", u"units": 0, u"level": u"", u"refs": []}
+    rows, header = [], None
+    for line in _read_lines(path):
+        if not line.strip():
+            continue
+        cells = _csv_split(line)
+        key = cells[0].strip().lower()
+        if key.startswith(u"#"):
+            k = key[1:]
+            if k == u"ref" and len(cells) >= 4:
+                meta[u"refs"].append((cells[1].strip(), float(cells[2]), float(cells[3])))
+            elif k == u"units":
+                try:
+                    meta[u"units"] = int(float(cells[1]))
+                except Exception:
+                    pass
+            elif k in (u"source", u"level") and len(cells) > 1:
+                meta[k] = cells[1].strip()
+            continue
+        if header is None:
+            header = [c.strip().lower() for c in cells]
+            continue
+        r = dict(zip(header, cells))
+        try:
+            rows.append({u"number": r.get(u"number", u"").strip(), u"name": r.get(u"name", u"").strip(),
+                         u"x": float(r[u"x"]), u"y": float(r[u"y"]), u"layer": r.get(u"layer", u"")})
+        except Exception:
+            continue
+    return meta, rows
+
+
+def read_room_list(path):
+    """A list of rooms to place: columns number, name, (level). xlsx or csv."""
+    if path.lower().endswith(u".xlsx"):
+        import poche_xlsx as X
+        headers, data = X.read_table(path)
+    else:
+        lines = [_csv_split(l) for l in _read_lines(path) if l.strip()]
+        headers, data = (lines[0], lines[1:]) if lines else ([], [])
+    h = [(_u(x)).strip().lower() for x in headers]
+
+    def col(*names):
+        for n in names:
+            if n in h:
+                return h.index(n)
+        return None
+    ci, cn, cl = col(u"number", u"room number", u"no"), col(u"name", u"room name"), col(u"level")
+    if ci is None:
+        raise ValueError(u"The list needs a 'number' column.")
+    out = []
+    for r in data:
+        r = list(r) + [u""] * len(h)
+        num = _u(r[ci]).strip()
+        if num:
+            out.append((num, _u(r[cn]).strip() if cn is not None else u"",
+                        _u(r[cl]).strip() if cl is not None else u""))
+    return out
+
+
+# ---- geometry ---------------------------------------------------------------------
+def _line_line(p, d, q, e):
+    den = d[0] * e[1] - d[1] * e[0]
+    if abs(den) < 1e-12:
+        return []
+    t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / den
+    return [(p[0] + t * d[0], p[1] + t * d[1])]
+
+
+def _line_circle(p, d, c, r):
+    fx, fy = p[0] - c[0], p[1] - c[1]
+    a = d[0] * d[0] + d[1] * d[1]
+    b = 2 * (fx * d[0] + fy * d[1])
+    cc = fx * fx + fy * fy - r * r
+    disc = b * b - 4 * a * cc
+    if disc < 0:
+        return []
+    s = math.sqrt(disc)
+    return [(p[0] + t * d[0], p[1] + t * d[1]) for t in ((-b - s) / (2 * a), (-b + s) / (2 * a))]
+
+
+def _circle_circle(c1, r1, c2, r2):
+    dx, dy = c2[0] - c1[0], c2[1] - c1[1]
+    d = math.hypot(dx, dy)
+    if d < 1e-9 or d > r1 + r2 or d < abs(r1 - r2):
+        return []
+    a = (r1 * r1 - r2 * r2 + d * d) / (2 * d)
+    h = math.sqrt(max(r1 * r1 - a * a, 0))
+    mx, my = c1[0] + a * dx / d, c1[1] + a * dy / d
+    return [(mx + h * dy / d, my - h * dx / d), (mx - h * dy / d, my + h * dx / d)]
+
+
+def grid_point(g1, g2, near=None):
+    """Intersection of two grids on their full (unbounded) geometry.
+    Where there are two answers (line through an arc), the one nearest `near`
+    (e.g. the middle of the drawn grid line) wins."""
+    k1, k2 = g1[0], g2[0]
+    if k1 == u"line" and k2 == u"line":
+        pts = _line_line(g1[1], g1[2], g2[1], g2[2])
+    elif k1 == u"line" and k2 == u"arc":
+        pts = _line_circle(g1[1], g1[2], g2[1], g2[2])
+    elif k1 == u"arc" and k2 == u"line":
+        pts = _line_circle(g2[1], g2[2], g1[1], g1[2])
+    else:
+        pts = _circle_circle(g1[1], g1[2], g2[1], g2[2])
+    if not pts:
+        return None
+    if near is None or len(pts) == 1:
+        return pts[0]
+    return min(pts, key=lambda q: math.hypot(q[0] - near[0], q[1] - near[1]))
+
+
+class Similarity(object):
+    """w = a*z + b on complex numbers: rotation + uniform scale + shift (no mirror)."""
+
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
+    @property
+    def scale(self):
+        return abs(self.a)
+
+    @property
+    def rotation_deg(self):
+        return math.degrees(cmath.phase(self.a))
+
+    def apply(self, x, y):
+        w = self.a * complex(x, y) + self.b
+        return w.real, w.imag
+
+
+def fit(pairs):
+    """pairs: [((cad_x, cad_y), (revit_x, revit_y)), ...] -> Similarity (first two pairs)."""
+    (z1, w1), (z2, w2) = [(complex(*c), complex(*r)) for c, r in pairs[:2]]
+    if abs(z2 - z1) < 1e-9:
+        raise ValueError(u"The two CAD reference points are the same point.")
+    a = (w2 - w1) / (z2 - z1)
+    return Similarity(a, w1 - a * z1)
+
+
+def check_scale(sim, units):
+    """(ok, message): compares the fitted scale with the drawing's units."""
+    want = UNIT_FT.get(units)
+    got = sim.scale
+    if not want:
+        return True, u"Drawing units not set; scale taken from the grid points (1 unit = %.5f ft)." % got
+    err = abs(got - want) / want
+    name = UNIT_NAME.get(units, u"units")
+    if err <= 0.02:
+        return True, u"Units check: %s, off by %.2f%%." % (name, err * 100)
+    return False, (u"The grid points give 1 unit = %.5f ft, but the drawing is in %s (%.5f ft). "
+                   u"The grid names may not match between AutoCAD and Revit." % (got, name, want))
+
+
+def split_grid_names(text):
+    """'A/86' -> ('A', '86'); also accepts 'A-86', 'A x 86', 'A,86'."""
+    for sep in (u"/", u"\\", u" x ", u",", u"-", u" "):
+        if sep in text:
+            a, b = text.split(sep, 1)
+            if a.strip() and b.strip():
+                return a.strip(), b.strip()
+    return None

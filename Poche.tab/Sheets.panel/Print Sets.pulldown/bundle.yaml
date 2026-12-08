@@ -1,3 +1,5 @@
+title: Print Sets
+tooltip: "Everything about print sets: see them (Survey), clean them up (Organize), make new ones from a revision, and set the project naming system."
 layout:
   - Survey
   - Organize

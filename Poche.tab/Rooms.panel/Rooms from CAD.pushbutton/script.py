@@ -1,0 +1,290 @@
+# -*- coding: utf-8 -*-
+"""Rooms > Rooms from CAD.
+
+Places Revit rooms where a CAD drawing has its room numbers. The CAD side is
+Poché for AutoCAD: POCHEROOMS writes a rooms file (number, name, X, Y, plus two
+grid intersections). Here Poché finds the same two grid intersections in Revit
+by name, works out the shift, rotation and units, and places each room at its
+number's spot: named, numbered, one undo step. Optional room list (Excel/CSV)
+picks which rooms and their names; numbers the CAD doesn't have can be picked
+by clicking in a plan view.
+
+API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
+  Document.Create.NewRoom(Level, UV) .................. creation.md
+  Document.GetRoomAtPoint(XYZ) ......................... db-d.md
+  SpatialElement.Number / Name / Area .................. db-s.md
+  Grid.Curve, Line, Arc ................................ db-g-i.md, db-b-c.md
+  Selection.PickPoint(string) .......................... ui-selection.md
+  FailureHandlingOptions.SetFailuresPreprocessor, FailuresAccessor.DeleteWarning  db-f.md, db-t.md
+"""
+__title__ = "Rooms\nfrom CAD"
+__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Needs the rooms file from Poché for AutoCAD (POCHEROOMS).\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
+
+import glob
+import os
+
+from pyrevit import revit, DB, script, forms
+import poche_ui as ui
+import poche_dialogs as D
+import poche_rooms as R
+
+SEC = "views"   # Blueprint
+doc = revit.doc
+uidoc = revit.uidoc
+out = script.get_output()
+accent = ui.setup(out, u"Poché · Rooms from CAD", SEC)
+ex = ui.exchange_dir(__file__)
+
+
+def note(title, msg, detail=None):
+    D.notice(title, msg, detail=detail, eyebrow=u"Rooms", section=SEC, ok=u"Close")
+
+
+def norm(n):
+    return (n or u"").replace(u" ", u"").upper()
+
+
+# ---- 1. the rooms file -----------------------------------------------------------
+files = sorted(glob.glob(os.path.join(ex, u"*_poche_rooms.csv")), key=os.path.getmtime, reverse=True) if ex else []
+opts = [(f, os.path.basename(f), u"In the exchange folder") for f in files[:4]]
+opts.append((u"__pick", u"Pick a rooms file", u"The .csv that POCHEROOMS saved in AutoCAD"))
+src = D.choose(u"Rooms from CAD", opts, eyebrow=u"Rooms", section=SEC, width=560,
+               message=u"Pick the rooms file from Poché for AutoCAD (command POCHEROOMS).")
+if not src:
+    script.exit()
+if src == u"__pick":
+    src = forms.pick_file(files_filter=u"Poché rooms (*.csv)|*.csv", init_dir=ex or u"")
+    if not src:
+        script.exit()
+meta, cad_rows = R.read_rooms_file(src)
+if not cad_rows:
+    note(u"No rooms in that file", u"It has no room rows.", detail=src)
+    script.exit()
+if len(meta[u"refs"]) < 2:
+    note(u"Two grid points are missing", u"Run POCHEROOMS again and click two grid intersections.", detail=src)
+    script.exit()
+
+# ---- 2. line up CAD with Revit through two named grid intersections ------------------
+grids = dict((g.Name.strip().upper(), g) for g in DB.FilteredElementCollector(doc).OfClass(DB.Grid))
+
+
+def grid_geom(g):
+    c = g.Curve
+    mid = c.Evaluate(0.5, True)
+    if isinstance(c, DB.Arc):
+        return ("arc", (c.Center.X, c.Center.Y), c.Radius), (mid.X, mid.Y)
+    p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+    return ("line", (p0.X, p0.Y), (p1.X - p0.X, p1.Y - p0.Y)), (mid.X, mid.Y)
+
+
+def find_grid(name):
+    g = grids.get(name.strip().upper())
+    if g is None:
+        picked = D.pick(sorted(grids.keys()), u"Which Revit grid is “%s”?" % name, eyebrow=u"Rooms",
+                        section=SEC, button=u"Use this grid", noun=u"grids",
+                        message=u"The CAD calls a grid “%s”; this model has no grid by that name." % name)
+        g = grids.get(picked) if picked else None
+    return g
+
+
+pairs = []
+for label, cx, cy in meta[u"refs"][:2]:
+    names = R.split_grid_names(label)
+    if not names:
+        note(u"Grid names not understood", u"Write them like A/86 in POCHEROOMS.", detail=label)
+        script.exit()
+    g1, g2 = find_grid(names[0]), find_grid(names[1])
+    if g1 is None or g2 is None:
+        script.exit()
+    (geo1, mid1), (geo2, mid2) = grid_geom(g1), grid_geom(g2)
+    near = mid1 if geo1[0] == "line" else mid2
+    p = R.grid_point(geo1, geo2, near=near)
+    if p is None:
+        note(u"Those grids do not cross", u"Grids %s and %s never meet in Revit." % names)
+        script.exit()
+    pairs.append(((cx, cy), p))
+sim = R.fit(pairs)
+ok, scale_msg = R.check_scale(sim, meta[u"units"])
+if not ok and not D.confirm(u"The scale looks wrong", scale_msg, yes=u"Place anyway", eyebrow=u"Rooms",
+                            section=SEC):
+    script.exit()
+
+# ---- 3. level -----------------------------------------------------------------------
+levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
+by_name = dict((l.Name.strip().upper(), l) for l in levels)
+level = by_name.get((meta[u"level"] or u"").strip().upper())
+if level is None:
+    lid = D.pick([(l.Id.ToString(), None, l.Name, None) for l in levels], u"Which level?",
+                 message=u"Rooms from %s" % (meta[u"source"] or os.path.basename(src)),
+                 eyebrow=u"Rooms", section=SEC, button=u"Use this level", noun=u"levels")
+    if not lid:
+        script.exit()
+    level = [l for l in levels if l.Id.ToString() == lid][0]
+
+# ---- 4. which rooms ---------------------------------------------------------------------
+cad_by_num = {}
+for r in cad_rows:
+    cad_by_num.setdefault(norm(r[u"number"]), r)
+how = D.choose(u"Which rooms?", [
+    (u"list", u"Load a room list", u"Excel or CSV with number and name (and level): place exactly those"),
+    (u"pick", u"Pick from the CAD rooms", u"%d room numbers found in %s" % (len(cad_by_num), meta[u"source"] or u"the file")),
+], eyebrow=u"Rooms", section=SEC, width=560,
+    message=u"Level: %s  ·  %s" % (level.Name, scale_msg))
+if not how:
+    script.exit()
+wanted = []    # (number, name)
+if how == u"list":
+    lp = forms.pick_file(files_filter=u"Room list (*.xlsx;*.csv)|*.xlsx;*.csv", init_dir=ex or u"")
+    if not lp:
+        script.exit()
+    for num, name, lvl in R.read_room_list(lp):
+        if not lvl or lvl.strip().upper() == level.Name.strip().upper() or norm(lvl) in norm(level.Name):
+            wanted.append((num, name))
+else:
+    keys = D.pick([(k, None, r[u"number"], r[u"name"] or None) for k, r in sorted(cad_by_num.items())],
+                  u"Which rooms?", multiselect=True, button=u"Use these rooms", noun=u"rooms",
+                  eyebrow=u"Rooms", section=SEC)
+    if not keys:
+        script.exit()
+    wanted = [(cad_by_num[k][u"number"], cad_by_num[k][u"name"]) for k in keys]
+if not wanted:
+    note(u"No rooms for this level", u"The list has no rooms on %s." % level.Name)
+    script.exit()
+
+# ---- 5. positions: from CAD, or picked ----------------------------------------------------
+items = []
+for num, name in wanted:
+    r = cad_by_num.get(norm(num))
+    it = {u"number": num, u"name": name or (r[u"name"] if r else u""), u"xy": None, u"how": u""}
+    if r:
+        it[u"xy"] = sim.apply(r[u"x"], r[u"y"])
+        it[u"how"] = u"CAD"
+    items.append(it)
+missing = [it for it in items if it[u"xy"] is None]
+if missing:
+    av = doc.ActiveView
+    on_level = isinstance(av, DB.ViewPlan) and av.GenLevel is not None and av.GenLevel.Id == level.Id
+    msg = u"Not in the CAD: %s." % u", ".join(it[u"number"] for it in missing)
+    choice = D.choose(u"%d room%s to place by hand" % (len(missing), u"" if len(missing) == 1 else u"s"),
+                      ([(u"pick", u"Click their spots now", u"One click inside each room, in this plan view")]
+                       if on_level else []) + [(u"skip", u"Skip them", u"Place only the rooms the CAD has")],
+                      message=msg + (u"" if on_level else u" Open a %s floor plan to click spots." % level.Name),
+                      eyebrow=u"Rooms", section=SEC, width=540)
+    if not choice:
+        script.exit()
+    if choice == u"pick":
+        for it in missing:
+            try:
+                p = uidoc.Selection.PickPoint(u"Click inside %s %s (Esc skips it)" % (it[u"number"], it[u"name"]))
+                it[u"xy"], it[u"how"] = (p.X, p.Y), u"picked"
+            except Exception:
+                it[u"how"] = u"skipped"
+
+# ---- 6. preview -------------------------------------------------------------------------
+z = level.Elevation + 1.0
+for it in items:
+    if it[u"xy"] is None:
+        it[u"status"] = u"skip"
+        continue
+    ex_room = doc.GetRoomAtPoint(DB.XYZ(it[u"xy"][0], it[u"xy"][1], z))
+    if ex_room is not None:
+        it[u"status"], it[u"existing"] = u"exists", u"%s %s" % (ex_room.Number, ex_room.get_Parameter(
+            DB.BuiltInParameter.ROOM_NAME).AsString() or u"")
+    else:
+        it[u"status"] = u"new"
+new = [it for it in items if it[u"status"] == u"new"]
+exists = [it for it in items if it[u"status"] == u"exists"]
+
+
+def render(title, sub):
+    try:
+        out.clear()
+        ui.setup(out, u"Poché · Rooms from CAD", SEC)
+    except Exception:
+        pass
+    rows = []
+    for it in items:
+        st = it.get(u"result") or it[u"status"]
+        dot = {u"new": "ok", u"placed": "ok", u"exists": "attention", u"not enclosed": "attention",
+               u"skip": "none", u"failed": "blocked"}.get(st, "none")
+        word = {u"new": u"Will be placed", u"exists": u"Has a room: " + it.get(u"existing", u""),
+                u"skip": u"No position"}.get(st, st.capitalize())
+        meta_ = [it[u"how"] or u"no position"]
+        if it[u"xy"]:
+            meta_.append(u"X %.2f  Y %.2f ft" % it[u"xy"])
+        rows.append(u'<div class="dt-row"><div class="dt-ico">%s</div><div class="dt-main">'
+                    u'<div class="dt-title">%s</div><div class="dt-meta">%s</div></div>'
+                    u'<div class="dt-right">%s%s</div></div>'
+                    % (ui.glyph("sheet", accent), ui.esc(u"%s  %s" % (it[u"number"], it[u"name"])),
+                       ui.esc(u" · ".join(meta_)), ui.dot(dot), ui.esc(word)))
+    out.print_html(u'<div class="dt-page">%s%s<div class="dt-label">Rooms on %s</div><div class="dt-rows">%s</div>'
+                   u'<div class="dt-card"><div class="dt-pre">%s\nRotation %.3f° · file %s</div></div>%s</div>'
+                   % (ui.header(u"Rooms", title, sub),
+                      ui.stats([(len(new), u"To place", None), (len(exists), u"Already a room", None),
+                                (len(items) - len(new) - len(exists), u"No position", None)]),
+                      ui.esc(level.Name), u"".join(rows), ui.esc(scale_msg), sim.rotation_deg, ui.esc(src),
+                      ui.footer([u"NewRoom", u"GetRoomAtPoint", u"Grid.Curve"])))
+
+
+render(u"Check before anything changes", u"Nothing is placed until you confirm.")
+if not new:
+    note(u"Nothing to place", u"Every room already has a room at its spot, or has no position.")
+    script.exit()
+go = D.choose(u"Place %d room%s on %s?" % (len(new), u"" if len(new) == 1 else u"s", level.Name), [
+    (u"go", u"Place them", u"Named and numbered. One undo step."),
+], message=u"%d already have a room at their spot and are skipped. The full list is in the Poché window."
+           % len(exists), eyebrow=u"Rooms", section=SEC, width=520)
+if go != u"go":
+    script.exit()
+
+
+# ---- 7. place -------------------------------------------------------------------------------
+class QuietWarnings(DB.IFailuresPreprocessor):
+    """Revit's room warnings (not enclosed, same number) go to Poché's report, not pop-ups."""
+    def __init__(self):
+        self.seen = []
+
+    def PreprocessFailures(self, fa):
+        for f in fa.GetFailureMessages():
+            if f.GetSeverity() == DB.FailureSeverity.Warning:
+                self.seen.append(f.GetDescriptionText())
+                fa.DeleteWarning(f)
+        return DB.FailureProcessingResult.Continue
+
+
+quiet = QuietWarnings()
+t = DB.Transaction(doc, u"Poché: rooms from CAD")
+opts_ = t.GetFailureHandlingOptions()
+opts_.SetFailuresPreprocessor(quiet)
+t.SetFailureHandlingOptions(opts_)
+t.Start()
+try:
+    for it in new:
+        room = doc.Create.NewRoom(level, DB.UV(it[u"xy"][0], it[u"xy"][1]))
+        if room is None:
+            it[u"result"] = u"failed"
+            continue
+        room.Number = it[u"number"]
+        if it[u"name"]:
+            room.Name = it[u"name"]
+        it[u"room"] = room
+    doc.Regenerate()
+    for it in new:
+        if it.get(u"room") is not None:
+            it[u"result"] = u"placed" if it[u"room"].Area > 0 else u"not enclosed"
+    if t.Commit() != DB.TransactionStatus.Committed:
+        raise Exception(u"Revit did not commit the rooms")
+except Exception as e:
+    if t.HasStarted() and not t.HasEnded():
+        t.RollBack()
+    note(u"Nothing was changed", u"Revit did not accept the rooms.", detail=u"%s" % e)
+    script.exit()
+
+placed = len([it for it in new if it.get(u"result") == u"placed"])
+loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
+render(u"Rooms placed", u"%d placed on %s. Ctrl+Z undoes all of them." % (placed, level.Name))
+D.notice(u"%d room%s placed" % (placed, u"" if placed == 1 else u"s"),
+         (u"Not enclosed (add walls or room separation lines): %s." % u", ".join(loose)) if loose
+         else u"Every room is enclosed. Ctrl+Z undoes them all.",
+         detail=u"\n".join(sorted(set(quiet.seen)))[:900] if quiet.seen else None,
+         eyebrow=u"Rooms", section=SEC, ok=u"Done")

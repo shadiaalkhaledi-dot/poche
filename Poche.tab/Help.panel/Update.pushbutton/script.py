@@ -7,7 +7,7 @@ A copy installed by hand from a folder is not a git copy: it updates when
 that folder's files change.
 """
 __title__ = "Update"
-__doc__ = "Get the latest Poché from GitHub, then Reload."
+__doc__ = (u"Gets the latest Poché.\n\nUse when: a colleague says there's a new version.\nChanges in the model: nothing. Click pyRevit > Reload afterwards.")
 
 import os
 import poche_dialogs as D

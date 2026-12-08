@@ -18,8 +18,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   Revision.GetAllRevisionIds(doc), ViewSheet.GetAllRevisionIds()  db-r.md, db-u-v.md
 """
 __title__ = "Survey"
-__doc__ = ("Read-only survey of every print set, its sheets and the revisions they carry. "
-           "Saves a snapshot for Claude to plan new names from.")
+__doc__ = (u"Lists every print set, its sheets, revisions and sheet collections, and exports it all to Excel.\n\nUse when: before cleaning up print sets, or to see what is in a model.\nChanges in the model: nothing (read only).")
 
 import io
 import os

@@ -14,7 +14,7 @@ What it is for: Create from Revision and Organize show the codes and kinds
 as one-click chips next to the name fields; typing anything else is always allowed.
 """
 __title__ = "Naming\nSystem"
-__doc__ = "Define or edit this project's print-set naming system (in Excel); stored in the model."
+__doc__ = (u"Defines this project's print set naming: codes and kinds (PCN, SI, IFC...), set up in Excel or in a Revit key schedule. They become one-click chips when naming sets.\n\nUse when: once per project, before Organize or Create from Revision.\nChanges in the model: stores the system; the schedule option adds a key schedule and 4 parameters.")
 
 import os
 import collections
