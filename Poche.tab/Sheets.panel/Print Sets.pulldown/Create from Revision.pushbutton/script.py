@@ -181,13 +181,13 @@ if not name:
 
 # ---- 4. create (or update) the set --------------------------------------------------
 pm = doc.PrintManager
-vss = pm.ViewSheetSetting
 target = existing.get(name.strip().lower())
 t = DB.Transaction(doc, u"Poché: print set from revision")
 t.Start()
 try:
     orig_range = pm.PrintRange
     pm.PrintRange = DB.PrintRange.Select
+    vss = pm.ViewSheetSetting      # only available once the range is Select (Revit throws otherwise)
     vs = DB.ViewSet()
     for sh in sheets:
         vs.Insert(sh)
