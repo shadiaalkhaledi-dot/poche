@@ -46,6 +46,14 @@ for li in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance):
 links_off = [(li, lt) for li, lt, rb in links if rb is False]
 
 
+def link_name(li):
+    """'Model.rvt' from an instance name like 'Model.rvt : 1 : location <Not Shared>'."""
+    try:
+        return (li.Name or u"link").split(u" : ")[0]
+    except Exception:
+        return u"link"
+
+
 def near(cls_or_cat, pt, z0):
     o = DB.Outline(DB.XYZ(pt.X - RADIUS_FT, pt.Y - RADIUS_FT, z0 - 1), DB.XYZ(pt.X + RADIUS_FT, pt.Y + RADIUS_FT, z0 + 12))
     c = DB.FilteredElementCollector(doc).WherePasses(DB.BoundingBoxIntersectsFilter(o)).WhereElementIsNotElementType()
@@ -69,7 +77,7 @@ for r in rooms:
     why = []
     if links_off:
         why.append(u"Linked model%s not Room Bounding: %s" % (u"" if len(links_off) == 1 else u"s",
-                   u", ".join(DB.Element.Name.GetValue(lt) or u"link" for li, lt in links_off)))
+                   u", ".join(link_name(li) for li, lt in links_off)))
     if not walls and not seps:
         why.append(u"No walls or room separation lines within %.0f m in this model" % (RADIUS_FT * 0.3048))
     elif not_rb:

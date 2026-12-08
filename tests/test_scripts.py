@@ -16,3 +16,9 @@ for path in scripts:
                 "%s line %d: PrintManager.ViewSheetSetting is read before PrintRange = Select "
                 "(Revit throws InvalidOperationException)" % (os.path.basename(os.path.dirname(path)), i + 1))
 print("SCRIPT ORDER CHECKS PASSED (%d scripts)" % len(scripts))
+
+# IronPython can't read Element.Name through the class property (Element.Name.GetValue / __get__)
+for path in scripts:
+    src = open(path, encoding="utf-8").read()
+    assert "Element.Name.GetValue" not in src, "%s: use instance .Name or a parameter" % path
+print("NAME ACCESS CHECKS PASSED")
