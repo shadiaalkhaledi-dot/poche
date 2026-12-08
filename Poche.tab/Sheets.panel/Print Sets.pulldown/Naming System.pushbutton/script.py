@@ -4,12 +4,12 @@
 This project's print-set naming system: codes per workstream (matched from
 a sheet parameter such as Stage, or from keywords in a revision description),
 kinds (PCN, SI, default ISS) and the pattern  {CODE} {KIND} - {ITEM}.
-It is stored INSIDE the model (Extensible Storage), so it syncs with the
-model and every project keeps its own. Edit it in Excel, or suggest one
-from this model's sheets.
+It is DEFINED BY A PERSON (Poché never guesses it): fill in the Excel
+template, or load a system file. It is then stored inside the model
+(Extensible Storage), syncs with it, and every project keeps its own.
 """
 __title__ = "Naming\nSystem"
-__doc__ = "See, suggest or edit this project's print-set naming system (stored in the model)."
+__doc__ = "Define or edit this project's print-set naming system (in Excel); stored in the model."
 
 import os
 import collections
@@ -114,14 +114,14 @@ def load_excel(base):
 current = store.load_system(doc)
 if current:
     render(current, u"Naming system", u"This project's system, stored in the model.")
-    opts = [u"Edit in Excel", u"Load the edited Excel", u"Suggest again from this model's sheets",
-            u"Remove the system from this model"]
+    opts = [u"Edit in Excel", u"Load the edited Excel", u"Remove the system from this model"]
 else:
     render(None, u"No naming system yet", u"This project has no print-set naming system. Pick how to start.")
     opts = []
     if os.path.isfile(prepared):
         opts.append(u"Use the prepared system (%s)" % os.path.basename(prepared))
-    opts += [u"Suggest one from this model's sheets", u"Load a system file (.json or .xlsx)"]
+    opts += [u"Start from the blank Excel template", u"Load the filled-in template",
+             u"Load a system file (.json or .xlsx)"]
 
 ans = forms.alert(u"Poché · Naming System", sub_msg=u"Project: %s" % doc.Title, options=opts, warn_icon=False)
 if not ans:
@@ -130,10 +130,26 @@ if ans.startswith(u"Use the prepared"):
     import io
     with io.open(prepared, "r", encoding="utf-8") as f:
         confirm_save(N.loads(f.read()), u"Prepared for this project.")
-elif ans.startswith(u"Suggest"):
-    param = (current or {}).get(u"stage_parameter", u"Stage")
-    confirm_save(N.suggest_system(stage_counts(param), param),
-                 u"Suggested from the sheets' %s values. Codes are short guesses: edit them in Excel." % param)
+elif ans == u"Start from the blank Excel template":
+    X.write_table(xls, N.SYSTEM_HEADERS, N.template_rows(),
+                  widths={0: 13, 1: 10, 2: 34, 3: 58, 4: 24, 5: 10},
+                  dropdowns={0: N.TYPE_CHOICES, 5: [u"yes", u"no"]})
+    try:
+        from System.Diagnostics import Process, ProcessStartInfo
+        psi = ProcessStartInfo(xls)
+        psi.UseShellExecute = True
+        Process.Start(psi)
+    except Exception:
+        pass
+    forms.alert(u"Fill in one 'code' row per workstream, adjust the kinds, save.",
+                sub_msg=u"Then run Naming System again and choose 'Load the filled-in template'.\n" + xls,
+                warn_icon=False)
+elif ans == u"Load the filled-in template":
+    s = load_excel(N.empty_system())
+    if s and s.get(u"codes"):
+        confirm_save(s, u"From the filled-in template.")
+    else:
+        forms.alert(u"No codes found in the template yet.", sub_msg=xls)
 elif ans == u"Edit in Excel":
     edit_in_excel(current)
 elif ans == u"Load the edited Excel":
@@ -145,7 +161,7 @@ elif ans.startswith(u"Load a system file"):
     if path:
         if path.lower().endswith(u".xlsx"):
             headers, rows = X.read_table(path)
-            confirm_save(N.system_from_rows(rows, N.suggest_system({})), u"From " + os.path.basename(path))
+            confirm_save(N.system_from_rows(rows, N.empty_system()), u"From " + os.path.basename(path))
         else:
             import io
             with io.open(path, "r", encoding="utf-8") as f:

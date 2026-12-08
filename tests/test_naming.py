@@ -43,10 +43,6 @@ for desc, stages, want in cases:
     print(flag, repr(desc), "->", repr(got), "" if got == want else "(want %r)" % want)
 # no system: plain tidy description
 assert N.suggest_name(None, "PCN-133", {})[0] == "PCN-133"
-# suggest a system from stages
-s = N.suggest_system({"CENTRALIZED PBS": 101, "CENTRALIZED PBS - NPS-C": 12, "ZONE - WT16C": 17, "NOT USED": 7})
-print("suggested codes:", [(c["code"], c["stages"][0]) for c in s["codes"]])
-assert "NOT USED" not in [c["stages"][0] for c in s["codes"]]
 # Excel round trip of a system
 rows = N.system_rows(SYS); s2 = N.system_from_rows(rows, SYS)
 assert [c["code"] for c in s2["codes"]] == [c["code"] for c in SYS["codes"]] and s2["codes"][0]["keywords"] == ["ER", "ELEVATOR"]
@@ -64,30 +60,11 @@ assert (pre, item) == ("CPBS PCN", "105"), (pre, item)
 assert N.join_name("CPBS PCN", "105", "Arrivals Elevator Renovation") == "CPBS PCN - 105 Arrivals Elevator Renovation"
 assert N.join_name("", "PCN-133", "") == "PCN-133"
 print("PARTS/WILDCARD PASSED")
-# learn the system back from the organized names of this project's plan
-import json
-snap = "/mnt/user-data/uploads/Claude--Datum/exchange/printsets_DLG_AB002763_YYC_Centralized_PBS.json"
-if os.path.isfile(snap):
-    import collections, poche_printsets as P
-    d = json.load(open(snap, encoding="utf-8"))
-    sh = dict((s["id"], s) for s in d["sheets"])
-    ch, w = P.read_plan("/mnt/user-data/outputs/printsets_DLG_AB002763_YYC_Centralized_PBS_plan.xlsx",
-                        dict((s["id"], s["name"]) for s in d["sets"]))
-    sets = dict((s["id"], s) for s in d["sets"])
-    pairs = []
-    for c in ch:
-        if c.action == "rename":
-            st = collections.Counter(sh[i]["params"].get("Stage", "") for i in sets[c.id]["sheets"] if i in sh)
-            pairs.append((c.new, dict(st)))
-    learned, n = N.learn_system(pairs)
-    print("learned from", n, "names:", [(c["code"], c["stages"][:2]) for c in learned["codes"]])
-    print("kinds:", [k["kind"] for k in learned["kinds"]])
-    # the learned system names real revisions the same way as the hand-made one
-    for desc, st, want in [("PCN-133", {"CENTRALIZED PBS": 3}, "CPBS PCN - 133"),
-                           ("RECORD -  PHASE 01", {"CENTRALIZED PBS": 5}, "CPBS RECORD - Phase 01"),
-                           ("BUILDING PERMIT AMENDMENT 2", {"CENTRALIZED PBS - CEILING REPLACEMENT - PHASE 02": 11}, "CR2 ISS - Building Permit Amendment 2")]:
-        got = N.suggest_name(learned, desc, st)[0]
-        assert got == want, (desc, got, want)
-    assert [c for c in learned["codes"] if c["code"] == "FP"][0]["stages"] == ["ZONE - *"]
-    assert N.suggest_name(learned, "PCN 02 - WT16D", {"ZONE - WT16D": 5})[0].startswith("FP PCN")
-    print("LEARN PASSED")
+# blank template: kinds listed, example code row ignored, no codes until a person adds them
+t = N.system_from_rows(N.template_rows(), N.empty_system())
+assert t["codes"] == [] and [k["kind"] for k in t["kinds"]] == [k["kind"] for k in N.DEFAULT_KINDS]
+rows = N.template_rows() + [["code", "CPBS", "Centralized Pre-Board Screening", "CENTRALIZED PBS", "", ""]]
+t = N.system_from_rows(rows, N.empty_system())
+assert [c["code"] for c in t["codes"]] == ["CPBS"] and t["fallback_code"] == "CPBS"
+assert N.suggest_name(t, "PCN-133", {"CENTRALIZED PBS": 2})[0] == "CPBS PCN - 133"
+print("TEMPLATE PASSED")

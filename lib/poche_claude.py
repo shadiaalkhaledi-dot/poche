@@ -25,9 +25,9 @@ write changes the model until the person reviews and applies it.
 - counts
 
 ## How to work
-1. Use the naming system below. If there is none, propose one first: group the sets by workstream
-   using the sheets' {stage_parameter} values and revision descriptions, not names alone; agree the
-   codes and kinds with the person before writing anything.
+1. Use the naming system below exactly. Never invent codes or kinds. If there is none, stop and ask
+   the person to define it (Poché > Print Sets > Naming System > blank Excel template), or to tell
+   you the codes and kinds; only then write a plan.
 2. Name pattern: {pattern}   (PCN / SI numbers padded to {pad} digits; a short description may follow)
 3. Cross-check sets against revisions: a set usually matches one revision's sheets.
 4. Mark delete only for empty sets or exact duplicates (identical sheet lists) and say why.
@@ -40,8 +40,7 @@ One row per set, columns in this order:
 - id: the set id from the snapshot. Matching is by id, never by name.
 - action: keep, rename or delete.   group: e.g. "CPBS · PCN".   reason: one short line.
 Rules Organize enforces: names unique (case-insensitive) after the change; no \\ : {{ }} [ ] | ; < > ? ` ~
-in names; sets not in the plan are kept. After applying, Organize offers to save the naming
-system it learns from the new names into the model.
+in names; sets not in the plan are kept. Organize applies only what the plan says.
 
 ## This project's naming system
 {system}
@@ -56,7 +55,7 @@ def write(path, model, snapshot_name, plan_name, system):
         pattern=sysd.get(u"pattern", u"{CODE} {KIND} - {ITEM}"),
         pad=sysd.get(u"pad", 3),
         system=(u"```json\n" + json.dumps(system, indent=1, ensure_ascii=False) + u"\n```") if system
-        else u"None yet: propose one (step 1).")
+        else u"None defined yet: ask the person (step 1).")
     import io
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(text)

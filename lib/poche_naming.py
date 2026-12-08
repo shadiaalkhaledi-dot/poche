@@ -151,47 +151,6 @@ def suggest_name(system, description, stage_counts=None):
     return name, notes
 
 
-# ---- suggest a system from a model's Stage values -------------------------------
-def _abbrev(text):
-    text = _u(text).strip()
-    last = re.split(r"\s+-\s+", text)[-1]
-    words = re.findall(r"[A-Za-z0-9]+", last)
-    if not words:
-        return u"GEN"
-    if len(words) == 1:
-        return words[0][:5].upper()
-    parts = []
-    for w in words:
-        if w.isdigit():
-            parts.append(w.lstrip(u"0") or w)
-        elif len(w) <= 4 and w.isupper():
-            parts.append(w)          # an acronym already: PBS, NPS, AV
-        else:
-            parts.append(w[0].upper())
-    return u"".join(parts)[:6] or u"GEN"
-
-
-def suggest_system(stage_counts, stage_parameter=u"Stage"):
-    codes, used = [], set()
-    for stage, _n in sorted(stage_counts.items(), key=lambda kv: -kv[1]):
-        if not stage or stage.strip().upper() in (u"NOT USED", u"<NONE>", u"NONE"):
-            continue
-        ab = _abbrev(stage)
-        base, i = ab, 2
-        while ab in used:
-            ab = u"%s%d" % (base, i)
-            i += 1
-        used.add(ab)
-        codes.append({u"code": ab, u"name": tidy(stage), u"stages": [stage], u"keywords": []})
-    return {
-        u"poche_system": 1, u"pattern": u"{CODE} {KIND} - {ITEM}", u"pad": 3,
-        u"stage_parameter": stage_parameter, u"codes": codes,
-        u"fallback_code": codes[0][u"code"] if codes else u"",
-        u"kinds": DEFAULT_KINDS,
-        u"default_kind": u"ISS",
-    }
-
-
 def dumps(system):
     return json.dumps(system, indent=1, ensure_ascii=False, sort_keys=False)
 
@@ -221,14 +180,14 @@ def system_rows(system):
 
 
 def system_from_rows(rows, base=None):
-    system = dict(base or suggest_system({}))
+    system = dict(base or empty_system())
     split = lambda t: [x.strip() for x in _u(t).split(u";") if x.strip()]
     codes, kinds = [], []
     old_codes = dict((c.get(u"code"), c) for c in (base or {}).get(u"codes", []))
     for r in rows:
         r = [(_u(x)) for x in (list(r) + [u""] * 6)]
         typ, label = r[0].strip().lower(), r[1].strip().upper()
-        if not label:
+        if not label or label == u"CODE":
             continue
         if typ == u"code":
             c = {u"code": label, u"name": r[2].strip(), u"stages": split(r[3]), u"keywords": split(r[4])}
@@ -249,57 +208,19 @@ def system_from_rows(rows, base=None):
     return system
 
 
-# ---- learn a system from organized names (after Organize applies a plan) --------
-_NAME_RX = re.compile(r"^\s*([A-Z0-9]{1,8})\s+([A-Z]{2,10})\s+-\s+\S")
+def template_rows():
+    """Blank system for a person to fill in: kinds pre-listed (edit freely), one example code row."""
+    rows = [[u"code", u"CODE", u"Workstream name (e.g. Centralized Pre-Board Screening)",
+             u"Stage value(s) its sheets carry; ZONE - * matches every ZONE - ...", u"words in a revision "
+             u"description that mean this code", u""]]
+    for k in DEFAULT_KINDS:
+        rows.append([u"kind", k[u"kind"], u"", u"; ".join(k[u"match"].split(u"|")), u"",
+                     u"yes" if k.get(u"numbered", True) else u"no"])
+    rows.append([u"default kind", u"ISS", u"used when no kind matches", u"", u"", u""])
+    return rows
 
 
-def learn_system(names_with_stages, base=None, stage_parameter=u"Stage"):
-    """names_with_stages: [(final set name, {stage: sheet count})].
-    Codes and kinds are read from names shaped like  CODE KIND - ITEM ;
-    each code gets the Stage values its sets' sheets mostly carry.
-    Known kinds keep their matching rules; new kinds match their own label.
-    Returns (system, learned_count)."""
-    system = dict(base or suggest_system({}, stage_parameter))
-    codes = dict((c[u"code"], dict(c)) for c in system.get(u"codes", []))
-    kinds = [dict(k) for k in (system.get(u"kinds") or DEFAULT_KINDS)]
-    known_kinds = set(k[u"kind"] for k in kinds)
-    stage_votes = {}
-    learned = 0
-    for name, stages in names_with_stages:
-        m = _NAME_RX.match(_u(name))
-        if not m:
-            continue
-        code, kind = m.group(1), m.group(2)
-        learned += 1
-        votes = stage_votes.setdefault(code, {})
-        for st, n in (stages or {}).items():
-            if st and st.strip().upper() not in (u"NOT USED", u"<NONE>"):
-                votes[st] = votes.get(st, 0) + n
-        if kind not in known_kinds and kind != system.get(u"default_kind", u"ISS"):
-            kinds.append({u"kind": kind, u"match": kind, u"numbered": False})
-            known_kinds.add(kind)
-    for code, votes in stage_votes.items():
-        c = codes.get(code) or {u"code": code, u"name": code, u"stages": [], u"keywords": []}
-        firsts = set(re.split(r"\s+-\s+", st)[0].strip().upper() for st in votes)
-        if not c.get(u"stages") and len(votes) >= 3 and len(firsts) == 1:
-            # many stages sharing a first part (ZONE - WT10A, ZONE - WT16C...): learn a wildcard
-            c[u"stages"] = [list(firsts)[0] + u" - *"]
-        elif not c.get(u"stages") and votes:
-            top = max(votes.values())
-            # stages carrying at least a quarter of the top stage's sheets
-            c[u"stages"] = [st for st, n in sorted(votes.items(), key=lambda kv: -kv[1]) if n * 4 >= top]
-        codes[code] = c
-    # a stage claimed by two codes stays with the code that has more sheets on it
-    owner = {}
-    for code, votes in stage_votes.items():
-        for st, n in votes.items():
-            if st not in owner or n > owner[st][1]:
-                owner[st] = (code, n)
-    for c in codes.values():
-        c[u"stages"] = [st for st in c.get(u"stages", [])
-                        if st.endswith(u"*") or owner.get(st, (c[u"code"],))[0] == c[u"code"]]
-    system[u"codes"] = sorted(codes.values(), key=lambda c: -sum(stage_votes.get(c[u"code"], {}).values()))
-    system[u"kinds"] = kinds
-    if system[u"codes"] and system.get(u"fallback_code") not in [c[u"code"] for c in system[u"codes"]]:
-        system[u"fallback_code"] = system[u"codes"][0][u"code"]
-    return system, learned
+def empty_system(stage_parameter=u"Stage"):
+    return {u"poche_system": 1, u"pattern": u"{CODE} {KIND} - {ITEM}", u"pad": 3,
+            u"stage_parameter": stage_parameter, u"codes": [], u"fallback_code": u"",
+            u"kinds": DEFAULT_KINDS, u"default_kind": u"ISS"}

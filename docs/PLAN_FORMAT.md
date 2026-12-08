@@ -38,5 +38,6 @@ Rules Organize enforces (so plans should respect them):
 `{CODE} {KIND} - {ITEM}`. CODE per workstream, found from keywords in the revision description first,
 then the sheets' Stage (wildcards like `ZONE - *` allowed). KIND: PCN and SI take a number (padded to
 3 digits); BID, IFC and REC are word kinds (tender/bid, IFC/conformance, record); anything else ISS.
-Each project has its own system: Print Sets > Naming System. A prepared file
+Each project has its own system, always defined by a person (Excel template or a file; Poché never guesses):
+Print Sets > Naming System. A prepared file
 `poche_system_<model>.json` in the exchange folder can be imported once.

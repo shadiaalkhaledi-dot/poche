@@ -22,7 +22,6 @@ import os
 from pyrevit import revit, DB, script, forms
 import poche_ui as ui
 import poche_printsets as P
-import poche_naming as N
 
 # ---- settings -------------------------------------------------------------
 OPEN_PLAN_AFTER_SAVE = True   # open a saved plan CSV in Excel
@@ -341,47 +340,7 @@ while True:
         save_plan()
     break
 
-def learn_after_apply():
-    """Offer to remember the naming system learned from the names just applied."""
-    import collections
-    try:
-        import poche_store as store
-        current = store.load_system(doc)
-    except Exception:
-        return
-    param = (current or {}).get(u"stage_parameter", u"Stage")
-    pairs = []
-    for c in changes:
-        if c.status != u"ok" or not c.renames:
-            continue
-        s_ = sets.get(c.id)
-        st = collections.Counter()
-        try:
-            for v in s_.Views:
-                p_ = v.LookupParameter(param) if isinstance(v, DB.ViewSheet) else None
-                val = p_.AsString() if p_ is not None else None
-                if val:
-                    st[val] += 1
-        except Exception:
-            pass
-        pairs.append((c.new, dict(st)))
-    learned, n = N.learn_system(pairs, current, param)
-    if n < 3:
-        return
-    codes = u", ".join(c[u"code"] for c in learned.get(u"codes", []))
-    ask = (u"Update this project's naming system from these names?" if current
-           else u"Remember this naming as the project's system?")
-    ans = forms.alert(ask, sub_msg=u"Learned from %d names.\nCodes: %s\nKinds: %s\n"
-                      u"Create from Revision will then suggest names the same way. "
-                      u"You can review it any time in Print Sets > Naming System." %
-                      (n, codes, u", ".join(k[u"kind"] for k in learned.get(u"kinds", []))),
-                      options=[u"Save it into the model", u"Not now"], warn_icon=False)
-    if ans == u"Save it into the model":
-        store.save_system(doc, learned)
-
-
 if result:
     render(u"Organize", result)
     forms.alert(result, warn_icon=result.startswith(u"Nothing was changed"))
-    if result.startswith(u"Done"):
-        learn_after_apply()
+

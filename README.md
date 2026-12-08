@@ -13,7 +13,7 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Print Sets ▼ Survey | Read-only list of every print set and its sheets (collapsible). Saves a snapshot for planning. |
 | Sheets | Print Sets ▼ Organize | Rename, prefix, suffix, find & replace, tidy or delete print sets, by hand or from an Excel plan. Preview, progress bar, one undo step, all-or-nothing. |
 | Sheets | Print Sets ▼ Create from Revision | Pick a revision; one window with Prefix · Name · Description, suggested from the revision and the project's naming system. |
-| Sheets | Print Sets ▼ Naming System | This project's naming system, stored in the model: suggest it from the sheets, edit it in Excel. |
+| Sheets | Print Sets ▼ Naming System | This project's naming system, defined by a person in Excel (never guessed), stored in the model. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 
