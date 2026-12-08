@@ -9,6 +9,9 @@ Setup (once, no admin rights needed)
      (Needs pyRevit. No pyRevit tab in Revit? Ask DT.)
   3. AutoCAD comes with it: Add-Poche-to-Revit.bat installs Poche for AutoCAD too,
      and every Revit start keeps it current. Start AutoCAD: a Poche tab appears.
+  4. Claude (optional): double-click  Add-Claude-to-Poche.bat  to connect the
+     Claude desktop app to Poche for AutoCAD (read only). Then restart Claude.
+     Poche works fine without it.
 
 Updates
   Revit: nothing to do. When this folder syncs, click pyRevit > Reload.
