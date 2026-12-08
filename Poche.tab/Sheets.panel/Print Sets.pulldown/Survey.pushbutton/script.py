@@ -28,6 +28,7 @@ import datetime
 
 from pyrevit import revit, DB, script
 import poche_ui as ui
+import poche_claude
 
 # ---- settings -------------------------------------------------------------
 START_COLLAPSED = True     # sets open closed; click a set to see its sheets
@@ -36,6 +37,11 @@ INCLUDE_SHEET_PARAMS = True  # sheet parameter values in the snapshot
 # ---------------------------------------------------------------------------
 
 doc = revit.doc
+try:
+    import poche_store
+    project_system = poche_store.load_system(doc)
+except Exception:
+    project_system = None
 out = script.get_output()
 accent = ui.setup(out, u"Poché · Print Sets · Survey", "sheets")
 
@@ -162,6 +168,7 @@ if SAVE_SNAPSHOT:
                        "sheets_in_no_set": len(loose), "empty_sets": empty_count},
             "sets": snap_sets,
             "revisions": [rev_info(r) for r in revisions],
+            "naming_system": project_system,
             "sheets": [{
                 "id": key(sh.Id), "number": sh.SheetNumber, "name": sh.Name,
                 "in_sets": sheet_sets.get(key(sh.Id), []),
@@ -176,6 +183,9 @@ if SAVE_SNAPSHOT:
             pass
         with io.open(snap_path, "w", encoding="utf-8") as f:
             f.write(text)
+        claude_path = snap_path[:-5] + u"_FOR_CLAUDE.md"
+        poche_claude.write(claude_path, doc.Title, os.path.basename(snap_path),
+                           u"printsets_%s_plan.xlsx" % safe, project_system)
 
 # ---- page -----------------------------------------------------------------
 html = [u'<div class="dt-page">']
@@ -240,12 +250,10 @@ if loose:
                     % (ui.esc(sh.SheetNumber), ui.esc(sh.Name)) for sh in loose)))
 
 if snap_path:
-    ask = (u"Read my Poché print-set snapshot:\n%s\n\n"
-           u"Sort the print sets into groups and propose one naming scheme, following "
-           u"https://github.com/shadiaalkhaledi-dot/poche/blob/main/docs/PLAN_FORMAT.md . "
-           u"Show me the scheme first, then write the plan CSV next to the snapshot as "
-           u"printsets_%s_plan.xlsx so I can load it in Poché > Print Sets > Organize."
-           % (snap_path, os.path.splitext(os.path.basename(snap_path))[0][len(u"printsets_"):]))
+    ask = (u"In this folder: %s\n"
+           u"Read %s and follow it: organize this model's print sets "
+           u"(snapshot %s). Show me the scheme first, then write the plan file."
+           % (os.path.dirname(snap_path), os.path.basename(claude_path), os.path.basename(snap_path)))
     copied = False
     try:
         script.clipboard_copy(ask)

@@ -247,3 +247,59 @@ def system_from_rows(rows, base=None):
     if system.get(u"codes") and system.get(u"fallback_code") not in [c[u"code"] for c in system[u"codes"]]:
         system[u"fallback_code"] = system[u"codes"][0][u"code"]
     return system
+
+
+# ---- learn a system from organized names (after Organize applies a plan) --------
+_NAME_RX = re.compile(r"^\s*([A-Z0-9]{1,8})\s+([A-Z]{2,10})\s+-\s+\S")
+
+
+def learn_system(names_with_stages, base=None, stage_parameter=u"Stage"):
+    """names_with_stages: [(final set name, {stage: sheet count})].
+    Codes and kinds are read from names shaped like  CODE KIND - ITEM ;
+    each code gets the Stage values its sets' sheets mostly carry.
+    Known kinds keep their matching rules; new kinds match their own label.
+    Returns (system, learned_count)."""
+    system = dict(base or suggest_system({}, stage_parameter))
+    codes = dict((c[u"code"], dict(c)) for c in system.get(u"codes", []))
+    kinds = [dict(k) for k in (system.get(u"kinds") or DEFAULT_KINDS)]
+    known_kinds = set(k[u"kind"] for k in kinds)
+    stage_votes = {}
+    learned = 0
+    for name, stages in names_with_stages:
+        m = _NAME_RX.match(_u(name))
+        if not m:
+            continue
+        code, kind = m.group(1), m.group(2)
+        learned += 1
+        votes = stage_votes.setdefault(code, {})
+        for st, n in (stages or {}).items():
+            if st and st.strip().upper() not in (u"NOT USED", u"<NONE>"):
+                votes[st] = votes.get(st, 0) + n
+        if kind not in known_kinds and kind != system.get(u"default_kind", u"ISS"):
+            kinds.append({u"kind": kind, u"match": kind, u"numbered": False})
+            known_kinds.add(kind)
+    for code, votes in stage_votes.items():
+        c = codes.get(code) or {u"code": code, u"name": code, u"stages": [], u"keywords": []}
+        firsts = set(re.split(r"\s+-\s+", st)[0].strip().upper() for st in votes)
+        if not c.get(u"stages") and len(votes) >= 3 and len(firsts) == 1:
+            # many stages sharing a first part (ZONE - WT10A, ZONE - WT16C...): learn a wildcard
+            c[u"stages"] = [list(firsts)[0] + u" - *"]
+        elif not c.get(u"stages") and votes:
+            top = max(votes.values())
+            # stages carrying at least a quarter of the top stage's sheets
+            c[u"stages"] = [st for st, n in sorted(votes.items(), key=lambda kv: -kv[1]) if n * 4 >= top]
+        codes[code] = c
+    # a stage claimed by two codes stays with the code that has more sheets on it
+    owner = {}
+    for code, votes in stage_votes.items():
+        for st, n in votes.items():
+            if st not in owner or n > owner[st][1]:
+                owner[st] = (code, n)
+    for c in codes.values():
+        c[u"stages"] = [st for st in c.get(u"stages", [])
+                        if st.endswith(u"*") or owner.get(st, (c[u"code"],))[0] == c[u"code"]]
+    system[u"codes"] = sorted(codes.values(), key=lambda c: -sum(stage_votes.get(c[u"code"], {}).values()))
+    system[u"kinds"] = kinds
+    if system[u"codes"] and system.get(u"fallback_code") not in [c[u"code"] for c in system[u"codes"]]:
+        system[u"fallback_code"] = system[u"codes"][0][u"code"]
+    return system, learned

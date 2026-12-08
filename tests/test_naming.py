@@ -64,3 +64,30 @@ assert (pre, item) == ("CPBS PCN", "105"), (pre, item)
 assert N.join_name("CPBS PCN", "105", "Arrivals Elevator Renovation") == "CPBS PCN - 105 Arrivals Elevator Renovation"
 assert N.join_name("", "PCN-133", "") == "PCN-133"
 print("PARTS/WILDCARD PASSED")
+# learn the system back from the organized names of this project's plan
+import json
+snap = "/mnt/user-data/uploads/Claude--Datum/exchange/printsets_DLG_AB002763_YYC_Centralized_PBS.json"
+if os.path.isfile(snap):
+    import collections, poche_printsets as P
+    d = json.load(open(snap, encoding="utf-8"))
+    sh = dict((s["id"], s) for s in d["sheets"])
+    ch, w = P.read_plan("/mnt/user-data/outputs/printsets_DLG_AB002763_YYC_Centralized_PBS_plan.xlsx",
+                        dict((s["id"], s["name"]) for s in d["sets"]))
+    sets = dict((s["id"], s) for s in d["sets"])
+    pairs = []
+    for c in ch:
+        if c.action == "rename":
+            st = collections.Counter(sh[i]["params"].get("Stage", "") for i in sets[c.id]["sheets"] if i in sh)
+            pairs.append((c.new, dict(st)))
+    learned, n = N.learn_system(pairs)
+    print("learned from", n, "names:", [(c["code"], c["stages"][:2]) for c in learned["codes"]])
+    print("kinds:", [k["kind"] for k in learned["kinds"]])
+    # the learned system names real revisions the same way as the hand-made one
+    for desc, st, want in [("PCN-133", {"CENTRALIZED PBS": 3}, "CPBS PCN - 133"),
+                           ("RECORD -  PHASE 01", {"CENTRALIZED PBS": 5}, "CPBS RECORD - Phase 01"),
+                           ("BUILDING PERMIT AMENDMENT 2", {"CENTRALIZED PBS - CEILING REPLACEMENT - PHASE 02": 11}, "CR2 ISS - Building Permit Amendment 2")]:
+        got = N.suggest_name(learned, desc, st)[0]
+        assert got == want, (desc, got, want)
+    assert [c for c in learned["codes"] if c["code"] == "FP"][0]["stages"] == ["ZONE - *"]
+    assert N.suggest_name(learned, "PCN 02 - WT16D", {"ZONE - WT16D": 5})[0].startswith("FP PCN")
+    print("LEARN PASSED")
