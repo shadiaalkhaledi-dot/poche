@@ -115,23 +115,41 @@ def validate(changes):
 
 
 def operations(changes):
-    """Ordered Revit operations for the valid changes.
+    """Ordered operations for the valid changes, as few as possible.
 
-    Deletes first (they free names), then every rename goes through a unique
-    temporary name, then to its final name. Two passes make swaps and chains
-    (A->B, B->C) safe.
-    Returns a list of (kind, set_id, name) with kind in delete | rename.
+    1. one ("delete", [ids], None) for every delete (one Revit call)
+    2. renames straight to their final name whenever that name is free;
+       a temporary name is used only to break a real swap/cycle (A<->B).
+    Returns a list of (kind, set_id_or_ids, name).
     """
-    ops = []
     ok = [c for c in changes if c.status == u"ok"]
-    for c in ok:
-        if c.action == u"delete":
-            ops.append((u"delete", c.id, None))
-    renames = [c for c in ok if c.renames]
-    for c in renames:
-        ops.append((u"rename", c.id, TEMP_PREFIX + c.id))
-    for c in renames:
-        ops.append((u"rename", c.id, c.new))
+    ops = []
+    dels = [c.id for c in ok if c.action == u"delete"]
+    if dels:
+        ops.append((u"delete", dels, None))
+    # names in use after the deletes
+    current = dict((c.id, c.current) for c in changes if not (c.status == u"ok" and c.action == u"delete"))
+    used = dict((n.lower(), sid) for sid, n in current.items())
+    pending = [c for c in ok if c.renames]
+    while pending:
+        progressed = False
+        for c in list(pending):
+            holder = used.get(c.new.lower())
+            if holder is None or holder == c.id:
+                ops.append((u"rename", c.id, c.new))
+                used.pop(current[c.id].lower(), None)
+                current[c.id] = c.new
+                used[c.new.lower()] = c.id
+                pending.remove(c)
+                progressed = True
+        if not progressed:
+            # every remaining target is held by another pending set: a cycle
+            c = pending[0]
+            temp = TEMP_PREFIX + c.id
+            ops.append((u"rename", c.id, temp))
+            used.pop(current[c.id].lower(), None)
+            current[c.id] = temp
+            used[temp.lower()] = c.id
     return ops
 
 
@@ -221,7 +239,7 @@ def read_plan(path, sets_by_id):
             continue
         current = sets_by_id[sid]
         csv_current = cell(r, u"current_name")
-        if csv_current and csv_current != current:
+        if csv_current and csv_current.strip() != current.strip():
             warnings.append(u"row %d: set was renamed since the plan was made (now '%s')" % (n, current))
         action = cell(r, u"action").lower() or u"keep"
         new = cell(r, u"new_name") or current

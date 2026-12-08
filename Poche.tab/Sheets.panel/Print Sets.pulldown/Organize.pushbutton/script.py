@@ -8,9 +8,10 @@ as ONE undo step. If any single operation fails, nothing is changed.
 
 API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026) and the
 Revit 2025 help + SDK ViewPrinter sample:
-  PrintManager.PrintRange = PrintRange.Select ...... db-n-p.md, help: PrintManager example
-  ViewSheetSetting.CurrentViewSheetSet / Rename / Delete / InSession ... db-u-v.md
-  TransactionGroup.Assimilate, Transaction .......... db-t.md
+  ViewSheetSet.Name { get; set; } ..................... db-u-v.md  (direct rename, fast)
+  Document.Delete(ICollection<ElementId>) .............. one call for every delete
+  ViewSheetSetting.Rename + PrintRange.Select .......... db-u-v.md, db-n-p.md (fallback per set)
+  TransactionGroup.Assimilate, Transaction ............. db-t.md
 """
 __title__ = "Organize"
 __doc__ = ("Rename, prefix, find & replace or delete print sets, by hand or from an Excel plan. "
@@ -134,41 +135,60 @@ def render(title, sub):
 
 
 # ---- apply ------------------------------------------------------------------
+def _rename_via_print_setup(s, name):
+    """Fallback for one set: the Print Setup route (slow, but always allowed)."""
+    pm = doc.PrintManager
+    pm.PrintRange = DB.PrintRange.Select
+    vss = pm.ViewSheetSetting
+    vss.CurrentViewSheetSet = s
+    if not vss.Rename(name):
+        raise Exception(u"Revit refused the name")
+
+
 def apply_all():
+    """Deletes in one call, renames set directly on each print set (Element.Name),
+    one transaction, progress bar with Cancel. Any failure or Cancel: nothing changes."""
     ops = P.operations(changes)
     if not ops:
         return u"Nothing to apply."
+    total = sum(len(t) if k == u"delete" else 1 for k, t, _ in ops)
     pm = doc.PrintManager
-    vss = pm.ViewSheetSetting
-    deleted = set(sid for kind, sid, _ in ops if kind == u"delete")
+    orig_range = pm.PrintRange
+    used_fallback = [0]
     tg = DB.TransactionGroup(doc, u"Poché: organize print sets")
     tg.Start()
     t = DB.Transaction(doc, u"Poché: print set changes")
     t.Start()
     step = u""
+    done = 0
     try:
-        orig_range = pm.PrintRange
-        pm.PrintRange = DB.PrintRange.Select
+        with forms.ProgressBar(title=u"Poché · organizing print sets ({value} of {max_value})",
+                               cancellable=True) as pb:
+            for kind, target, name in ops:
+                if pb.cancelled:
+                    raise Exception(u"cancelled")
+                if kind == u"delete":
+                    step = u"deleting %d sets" % len(target)
+                    from System.Collections.Generic import List
+                    ids = List[DB.ElementId]()
+                    for sid in target:
+                        ids.Add(sets[sid].Id)
+                    doc.Delete(ids)
+                    done += len(target)
+                else:
+                    s_ = sets[target]
+                    step = u"renaming '%s'" % names[target]
+                    try:
+                        s_.Name = name
+                    except Exception:
+                        _rename_via_print_setup(s_, name)
+                        used_fallback[0] += 1
+                    done += 1
+                pb.update_progress(done, total)
         try:
-            cur_name = vss.CurrentViewSheetSet.Name
+            pm.PrintRange = orig_range
         except Exception:
-            cur_name = None
-        orig_cur = None
-        for k, n in names.items():
-            if n == cur_name:
-                orig_cur = k
-        for kind, sid, name in ops:
-            step = u"%s '%s'" % (kind, names[sid])
-            vss.CurrentViewSheetSet = sets[sid]
-            ok = vss.Delete() if kind == u"delete" else vss.Rename(name)
-            if not ok:
-                raise Exception(u"Revit refused to %s" % step)
-        # put Print Setup back the way it was
-        if orig_cur and orig_cur not in deleted:
-            vss.CurrentViewSheetSet = sets[orig_cur]
-        else:
-            vss.CurrentViewSheetSet = vss.InSession
-        pm.PrintRange = orig_range
+            pass
         step = u"commit"
         if t.Commit() != DB.TransactionStatus.Committed:
             raise Exception(u"Revit did not commit the changes")
@@ -176,15 +196,19 @@ def apply_all():
     except Exception as e:
         if t.HasStarted() and not t.HasEnded():
             t.RollBack()
-        tg.RollBack()
-        return u"Nothing was changed. Failed at %s: %s" % (step, e)
+        if tg.HasStarted() and not tg.HasEnded():
+            tg.RollBack()
+        if u"cancelled" in u"%s" % e:
+            return u"Cancelled. Nothing was changed."
+        return u"Nothing was changed. Failed while %s: %s" % (step, e)
     s = P.summary(changes)
-    return u"Done: %d renamed, %d deleted, in one undo step (Ctrl+Z undoes it)." % (s[u"rename"], s[u"delete"])
+    extra = u" (%d via Print Setup)" % used_fallback[0] if used_fallback[0] else u""
+    return u"Done: %d renamed%s, %d deleted. One undo step: Ctrl+Z undoes it all." % (
+        s[u"rename"], extra, s[u"delete"])
 
 
-# ---- main loop ------------------------------------------------------------------
-MENU = [
-    u"Load a plan (Excel from Claude or a colleague)",
+# ---- main flow: Revit dialogs (always in front) ----------------------------------
+EDITS = [
     u"Add a prefix",
     u"Add a suffix",
     u"Find and replace",
@@ -193,95 +217,128 @@ MENU = [
     u"Rename one set",
     u"Delete sets",
     u"Undo my edits on some sets",
-    u"Save as an Excel plan (fill in, then load)",
 ]
 
-render(u"Organize", u"Choose what to do in the menu. Nothing changes in the model until you apply.")
-result = None
-while True:
-    choice = forms.CommandSwitchWindow.show(MENU, message=u"Poché · Organize print sets")
-    if not choice:
-        break
-    if choice == MENU[0]:
-        path = forms.pick_file(files_filter=u"Poché plan (*.xlsx;*.csv)|*.xlsx;*.csv",
-                               init_dir=exchange_dir() or u"",
-                               title=u"Pick a print set plan")
-        if path:
-            try:
-                new_changes, warnings = P.read_plan(path, names)
-            except Exception as e:
-                forms.alert(u"Could not read that plan.", sub_msg=u"%s\nTry saving it as CSV from Excel." % e)
-                continue
-            if new_changes:
-                changes[:] = new_changes
-                by_id = dict((c.id, c) for c in changes)
-            else:
-                forms.alert(u"Could not use that plan.", sub_msg=u"\n".join(warnings))
-                continue
-    elif choice in (MENU[1], MENU[2]):
-        targets = pick_sets(u"Which sets get the %s?" % (u"prefix" if choice == MENU[1] else u"suffix"))
+
+def load_plan(path):
+    global warnings, by_id
+    try:
+        new_changes, warnings = P.read_plan(path, names)
+    except Exception as e:
+        forms.alert(u"Could not read that plan.", sub_msg=u"%s\nTry saving it as CSV from Excel." % e)
+        return False
+    if not new_changes:
+        forms.alert(u"Could not use that plan.", sub_msg=u"\n".join(warnings))
+        return False
+    changes[:] = new_changes
+    by_id = dict((c.id, c) for c in changes)
+    return True
+
+
+def do_edit(choice):
+    if choice in (u"Add a prefix", u"Add a suffix"):
+        targets = pick_sets(u"Which sets get the %s?" % (u"prefix" if choice == u"Add a prefix" else u"suffix"))
         text = targets and forms.ask_for_string(prompt=u"Text to add", title=choice)
-        if not text:
-            continue
-        apply_op(targets, u"prefix" if choice == MENU[1] else u"suffix", text)
-    elif choice == MENU[3]:
+        if text:
+            apply_op(targets, u"prefix" if choice == u"Add a prefix" else u"suffix", text)
+    elif choice == u"Find and replace":
         targets = pick_sets(u"Which sets? (pick all for everywhere)")
-        find = targets and forms.ask_for_string(prompt=u"Find", title=u"Find and replace")
-        if not find:
-            continue
-        repl = forms.ask_for_string(default=u"", prompt=u"Replace with (leave empty to remove)",
-                                    title=u"Find and replace")
-        apply_op(targets, u"replace", find, repl or u"")
-    elif choice in (MENU[4], MENU[5]):
+        find = targets and forms.ask_for_string(prompt=u"Find", title=choice)
+        if find:
+            repl = forms.ask_for_string(default=u"", prompt=u"Replace with (empty removes it)", title=choice)
+            apply_op(targets, u"replace", find, repl or u"")
+    elif choice in (u"UPPERCASE", u"Tidy spaces"):
         targets = pick_sets(u"Which sets?")
-        if not targets:
-            continue
-        apply_op(targets, u"upper" if choice == MENU[4] else u"strip")
-    elif choice == MENU[6]:
+        if targets:
+            apply_op(targets, u"upper" if choice == u"UPPERCASE" else u"strip")
+    elif choice == u"Rename one set":
         picked = forms.SelectFromList.show(sorted(names.values(), key=lambda n: n.lower()),
                                            multiselect=False, title=u"Which set?",
                                            button_name=u"Rename this set")
-        if not picked:
-            continue
-        c = [x for x in changes if x.current == picked][0]
-        new = forms.ask_for_string(default=proposed(c), prompt=u"New name", title=u"Rename one set")
-        if not new:
-            continue
-        c.new, c.action = new, u"rename"
-    elif choice == MENU[7]:
+        if picked:
+            c = [x for x in changes if x.current == picked][0]
+            new = forms.ask_for_string(default=proposed(c), prompt=u"New name", title=choice)
+            if new:
+                c.new, c.action = new, u"rename"
+    elif choice == u"Delete sets":
         for c in pick_sets(u"Which sets to DELETE?"):
             c.action, c.new = u"delete", c.current
-    elif choice == MENU[8]:
+    elif choice == u"Undo my edits on some sets":
         for c in pick_sets(u"Which sets go back to no change?"):
             c.action, c.new = u"keep", c.current
-    elif choice == MENU[9]:
-        ex = exchange_dir()
-        if ex:
-            path = os.path.join(ex, u"printsets_%s_plan.xlsx" % model_slug())
-            P.validate(changes)
-            try:
-                P.write_plan(path, changes)
-            except Exception:
-                # no Excel support in this Python engine: fall back to CSV (also opens in Excel)
-                path = path[:-5] + u".csv"
-                P.write_plan(path, changes)
-            forms.alert(u"Plan saved", sub_msg=path, warn_icon=False)
-            if OPEN_PLAN_AFTER_SAVE:
-                open_file(path)
-        continue
 
+
+def save_plan():
+    ex = exchange_dir()
+    path = os.path.join(ex, u"printsets_%s_plan.xlsx" % model_slug())
+    P.validate(changes)
+    try:
+        P.write_plan(path, changes)
+    except Exception:
+        path = path[:-5] + u".csv"
+        P.write_plan(path, changes)
+    forms.alert(u"Plan saved. Fill it in, save, then Organize > Load.", sub_msg=path, warn_icon=False)
+    if OPEN_PLAN_AFTER_SAVE:
+        open_file(path)
+
+
+ex = exchange_dir()
+own_plan = None
+for ext in (u".xlsx", u".csv"):
+    cand = os.path.join(ex, u"printsets_%s_plan%s" % (model_slug(), ext))
+    if os.path.isfile(cand):
+        own_plan = cand
+        break
+
+render(u"Organize", u"Nothing changes in the model until you apply.")
+START = []
+if own_plan:
+    START.append(u"Load this model's plan (%s)" % os.path.basename(own_plan))
+START += [u"Pick a plan file", u"Edit names here", u"Save as an Excel plan to fill in"]
+first = forms.alert(u"Organize print sets", sub_msg=u"%d print sets in this model." % len(changes),
+                    options=START, warn_icon=False)
+if not first:
+    script.exit()
+if first.startswith(u"Load this model"):
+    if not load_plan(own_plan):
+        script.exit()
+elif first == u"Pick a plan file":
+    path = forms.pick_file(files_filter=u"Poché plan (*.xlsx;*.csv)|*.xlsx;*.csv",
+                           init_dir=ex, title=u"Pick a print set plan")
+    if not path or not load_plan(path):
+        script.exit()
+elif first == u"Save as an Excel plan to fill in":
+    save_plan()
+    script.exit()
+else:
+    choice = forms.CommandSwitchWindow.show(EDITS, message=u"Poché · edit print set names")
+    if not choice:
+        script.exit()
+    do_edit(choice)
+
+result = None
+while True:
     s = render(u"Check before anything changes",
                u"Nothing changes in the model until you apply. Blocked rows are skipped.")
     if not (s[u"rename"] or s[u"delete"]):
-        continue
+        forms.alert(u"Nothing to change yet.", warn_icon=False)
+        break
     ans = forms.alert(u"Apply %d rename(s) and %d delete(s)?" % (s[u"rename"], s[u"delete"]),
-                      sub_msg=u"Blocked rows are skipped. Everything is one undo step.",
-                      options=[u"Apply these changes", u"Make another change", u"Cancel"])
+                      sub_msg=u"The preview is in the Poché window. Blocked rows are skipped. "
+                              u"A progress bar shows at the top of Revit; Cancel undoes everything.",
+                      options=[u"Apply these changes", u"Make another change", u"Save as an Excel plan instead", u"Cancel"],
+                      warn_icon=False)
     if ans == u"Apply these changes":
         result = apply_all()
         break
-    if ans != u"Make another change":
-        break
+    if ans == u"Make another change":
+        choice = forms.CommandSwitchWindow.show(EDITS, message=u"Poché · edit print set names")
+        if choice:
+            do_edit(choice)
+        continue
+    if ans == u"Save as an Excel plan instead":
+        save_plan()
+    break
 
 if result:
     render(u"Organize", result)

@@ -30,7 +30,7 @@ assert ch[0].status == "blocked"
 ch = P.validate([C("1","A","B","rename"), C("2","B","A","rename")])
 assert [c.status for c in ch] == ["ok","ok"]
 ops = P.operations(ch)
-assert ops == [("rename","1","~poche~1"),("rename","2","~poche~2"),("rename","1","B"),("rename","2","A")], ops
+assert ops == [("rename","1","~poche~1"),("rename","2","A"),("rename","1","B")], ops   # swap: one temp only
 
 # 6 chain A->B, B->C allowed
 ch = P.validate([C("1","A","B","rename"), C("2","B","C","rename")])
@@ -40,7 +40,7 @@ assert [c.status for c in ch] == ["ok","ok"]
 ch = P.validate([C("1","A","B","rename"), C("2","B",None,"delete")])
 assert [c.status for c in ch] == ["ok","ok"]
 ops = P.operations(ch)
-assert ops[0] == ("delete","2",None) and ops[-1] == ("rename","1","B"), ops
+assert ops == [("delete",["2"],None),("rename","1","B")], ops   # deletes in one call, rename direct
 
 # 8 two renames to same target -> both blocked
 ch = P.validate([C("1","A","X","rename"), C("2","B","X","rename")])
@@ -121,3 +121,11 @@ try:
     print("TEST 18 PASSED (opened, edited and saved by openpyxl, read back)")
 except ImportError:
     print("TEST 18 SKIPPED (no openpyxl)")
+
+# 19 big plan: no temp names when nothing collides; chain resolves in the right order
+ch = P.validate([C(str(i), "Old %d" % i, "New %d" % i, "rename") for i in range(120)])
+ops = P.operations(ch)
+assert len(ops) == 120 and not any(o[2].startswith("~poche~") for o in ops)
+ch = P.validate([C("1","A","B","rename"), C("2","B","C","rename")])
+assert P.operations(ch) == [("rename","2","C"),("rename","1","B")], P.operations(ch)
+print("TEST 19 PASSED (minimal operations)")
