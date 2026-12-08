@@ -10,7 +10,7 @@ def st(ch): return [(c.id, c.status, c.new) for c in ch]
 # 1 transforms
 assert P.transform(u"Zone 9C", u"prefix", u"90% - ") == u"90% - Zone 9C"
 assert P.transform(u"Zone 9C", u"suffix", u" - OLD") == u"Zone 9C - OLD"
-assert P.transform(u"WT9C review", u"replace", u"review", u"REVIEW") == u"WT9C REVIEW"
+assert P.transform(u"Zone B review", u"replace", u"review", u"REVIEW") == u"Zone B REVIEW"
 assert P.transform(u"a  b ", u"strip") == u"a b"
 assert P.transform(u"poché", u"upper") == u"POCHÉ"
 
