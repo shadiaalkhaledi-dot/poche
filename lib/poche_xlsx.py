@@ -47,10 +47,7 @@ def _col_index(ref):
 
 
 # ---- write ----------------------------------------------------------------------
-def write_table(path, headers, rows, widths=None, dropdowns=None, locked_cols=None,
-                sheet_name=u"Plan", note=None):
-    """dropdowns: {col_index: [choices]}; locked_cols: set of col indexes shown grey
-    and protected (sheet protection without password; other cells editable)."""
+def _sheet_xml(headers, rows, widths=None, dropdowns=None, locked_cols=None):
     widths = widths or {}
     dropdowns = dropdowns or {}
     locked_cols = set(locked_cols or ())
@@ -87,41 +84,69 @@ def write_table(path, headers, rows, widths=None, dropdowns=None, locked_cols=No
     prot = u'<sheetProtection sheet="1" objects="1" scenarios="1" formatColumns="0" autoFilter="0" sort="0"/>' \
         if locked_cols else u""
     last = u"%s%d" % (col_letter(ncols - 1), nrows)
-    sheet = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-             u'<worksheet xmlns="%s" xmlns:r="%s">'
-             u'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" '
-             u'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-             u'<cols>%s</cols><sheetData>%s</sheetData>%s'
-             u'<autoFilter ref="A1:%s"/>%s</worksheet>'
-             % (NS, RNS, cols, u"".join(sheet_rows), prot, last, dv))
+    xml = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           u'<worksheet xmlns="%s" xmlns:r="%s">'
+           u'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" '
+           u'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+           u'<cols>%s</cols><sheetData>%s</sheetData>%s'
+           u'<autoFilter ref="A1:%s"/>%s</worksheet>'
+           % (NS, RNS, cols, u"".join(sheet_rows), prot, last, dv))
+    return xml, ncols, nrows
 
-    styles = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-              u'<styleSheet xmlns="%s">'
-              u'<fonts count="2"><font><sz val="11"/><name val="Aptos"/></font>'
-              u'<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Aptos"/></font></fonts>'
-              u'<fills count="4"><fill><patternFill patternType="none"/></fill>'
-              u'<fill><patternFill patternType="gray125"/></fill>'
-              u'<fill><patternFill patternType="solid"><fgColor rgb="FF1B2430"/></patternFill></fill>'
-              u'<fill><patternFill patternType="solid"><fgColor rgb="FFEFEEEA"/></patternFill></fill></fills>'
-              u'<borders count="1"><border/></borders>'
-              u'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-              u'<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-              u'<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
-              u'<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>'
-              u'<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/></cellXfs>'
-              u'<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
-              u'</styleSheet>' % NS)
+
+STYLES = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          u'<styleSheet xmlns="%s">'
+          u'<fonts count="2"><font><sz val="11"/><name val="Aptos"/></font>'
+          u'<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Aptos"/></font></fonts>'
+          u'<fills count="4"><fill><patternFill patternType="none"/></fill>'
+          u'<fill><patternFill patternType="gray125"/></fill>'
+          u'<fill><patternFill patternType="solid"><fgColor rgb="FF1B2430"/></patternFill></fill>'
+          u'<fill><patternFill patternType="solid"><fgColor rgb="FFEFEEEA"/></patternFill></fill></fills>'
+          u'<borders count="1"><border/></borders>'
+          u'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+          u'<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+          u'<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+          u'<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>'
+          u'<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/></cellXfs>'
+          u'<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+          u'</styleSheet>' % NS)
+
+
+def safe_sheet_name(name, used):
+    n = u"".join(ch for ch in _u(name) if ch not in u"[]:*?/\\").strip().strip(u"'")[:31] or u"Sheet"
+    base, i = n, 2
+    while n.lower() in used:
+        n = (base[:28] + u" %d" % i)
+        i += 1
+    used.add(n.lower())
+    return n
+
+
+def write_tables(path, tables):
+    """tables: [{"name", "headers", "rows", "widths"?, "dropdowns"?, "locked_cols"?}] -> one workbook, one tab each."""
+    used = set()
+    parts, sheets_xml, names_xml, rels, overrides = [], [], [], [], []
+    for i, t in enumerate(tables, 1):
+        xml, ncols, nrows = _sheet_xml(t["headers"], t["rows"], t.get("widths"), t.get("dropdowns"),
+                                       t.get("locked_cols"))
+        name = safe_sheet_name(t.get("name") or u"Sheet%d" % i, used)
+        parts.append((u"xl/worksheets/sheet%d.xml" % i, xml))
+        sheets_xml.append(u'<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (escape(name), i, i))
+        names_xml.append(u'<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">'
+                         u"'%s'!$A$1:$%s$%d</definedName>"
+                         % (i - 1, escape(name.replace(u"'", u"''")), col_letter(ncols - 1), nrows))
+        rels.append(u'<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                    u'relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (i, i))
+        overrides.append(u'<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/'
+                         u'vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i)
+    n = len(tables)
     workbook = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                u'<workbook xmlns="%s" xmlns:r="%s"><sheets>'
-                u'<sheet name="%s" sheetId="1" r:id="rId1"/></sheets>'
-                u'<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'
-                u"'%s'!$A$1:$%s$%d</definedName></definedNames></workbook>"
-                % (NS, RNS, escape(sheet_name), sheet_name.replace(u"'", u"''"), col_letter(ncols - 1), nrows))
+                u'<workbook xmlns="%s" xmlns:r="%s"><sheets>%s</sheets>'
+                u'<definedNames>%s</definedNames></workbook>' % (NS, RNS, u"".join(sheets_xml), u"".join(names_xml)))
     wb_rels = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-               u'<Relationships xmlns="%s">'
-               u'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-               u'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-               u'</Relationships>' % PNS)
+               u'<Relationships xmlns="%s">%s'
+               u'<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+               u'</Relationships>' % (PNS, u"".join(rels), n + 1))
     root_rels = (u'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                  u'<Relationships xmlns="%s">'
                  u'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
@@ -131,17 +156,24 @@ def write_table(path, headers, rows, widths=None, dropdowns=None, locked_cols=No
               u'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
               u'<Default Extension="xml" ContentType="application/xml"/>'
               u'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-              u'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-              u'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-              u'</Types>')
+              u'%s<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+              u'</Types>' % u"".join(overrides))
     z = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED)
     try:
-        for name, data in (("[Content_Types].xml", ctypes), ("_rels/.rels", root_rels),
+        for name, data in [("[Content_Types].xml", ctypes), ("_rels/.rels", root_rels),
                            ("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", wb_rels),
-                           ("xl/styles.xml", styles), ("xl/worksheets/sheet1.xml", sheet)):
+                           ("xl/styles.xml", STYLES)] + parts:
             z.writestr(name, data.encode("utf-8"))
     finally:
         z.close()
+
+
+def write_table(path, headers, rows, widths=None, dropdowns=None, locked_cols=None,
+                sheet_name=u"Plan", note=None):
+    """dropdowns: {col_index: [choices]}; locked_cols: set of col indexes shown grey
+    and protected (sheet protection without password; other cells editable)."""
+    write_tables(path, [{"name": sheet_name, "headers": headers, "rows": rows, "widths": widths,
+                         "dropdowns": dropdowns, "locked_cols": locked_cols}])
 
 
 # ---- read -------------------------------------------------------------------------

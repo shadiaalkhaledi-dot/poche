@@ -35,6 +35,10 @@ import poche_claude
 START_COLLAPSED = True     # sets open closed; click a set to see its sheets
 SAVE_SNAPSHOT = True       # write exchange\printsets_<model>.json
 INCLUDE_SHEET_PARAMS = True  # sheet parameter values in the snapshot
+SAVE_EXCEL = True          # write exchange\printsets_<model>_survey.xlsx (Print Sets, Sheets, Revisions, Collections)
+OPEN_EXCEL = True          # open that workbook when Survey finishes
+SHEET_COLUMNS = [u"Current Revision", u"Current Revision Description", u"Current Revision Date",
+                 u"Sheet Issue Date", u"Series", u"Discipline", u"Drawing Type"]   # shown when the model has them
 # ---------------------------------------------------------------------------
 
 doc = revit.doc
@@ -219,6 +223,7 @@ else:
 set_sheets = dict((ss["id"], set(ss["sheets"])) for ss in snap_sets)
 set_name = dict((ss["id"], ss["name"]) for ss in snap_sets)
 rrows, unmatched = [], 0
+rev_best = {}
 for r in reversed(revisions):
     rs = rev_sheets.get(key(r.Id), set())
     best, score = None, 0.0
@@ -228,6 +233,7 @@ for r in reversed(revisions):
         j = float(len(rs & shs)) / len(rs | shs)
         if j > score:
             best, score = sid, j
+    rev_best[key(r.Id)] = (set_name.get(best, u"") if best else u"", score)
     if not rs:
         right = ui.dot("none") + u"no sheets"
     elif best and score >= 0.999:
@@ -256,11 +262,95 @@ if loose:
                     u'<div class="dt-sheet"><span class="dt-sn">%s</span>%s</div>'
                     % (ui.esc(sh.SheetNumber), ui.esc(sh.Name)) for sh in loose)))
 
+# ---- the survey as an Excel workbook ---------------------------------------------
+xlsx_path = None
+if SAVE_EXCEL and ui.exchange_dir(__file__):
+    try:
+        import collections as _c
+        import poche_xlsx as X
+        safe = u"".join(c if (c.isalnum() or c in u"-_") else u"_" for c in doc.Title)
+        xlsx_path = os.path.join(ui.exchange_dir(__file__), u"printsets_%s_survey.xlsx" % safe)
+        stage_param = (project_system or {}).get(u"stage_parameter", u"Stage")
+        by_id = dict((key(sh.Id), sh) for sh in all_sheets)
+        rev_by_id = dict((key(r.Id), r) for r in revisions)
+        pvals = dict((key(sh.Id), param_values(sh)) for sh in all_sheets)
+        colname = dict((key(sh.Id), SH.collection_name(doc, sh) or u"") for sh in all_sheets)
+        extra = [c for c in SHEET_COLUMNS if any(c in v for v in pvals.values())]
+
+        def tally(values, top=4):
+            cnt = _c.Counter(v for v in values if v)
+            return u"; ".join(u"%s (%d)" % kv for kv in cnt.most_common(top))
+
+        set_rows = []
+        for ss in snap_sets:
+            shs = [by_id[x] for x in ss["sheets"] if x in by_id]
+            set_rows.append([ss["id"], ss["name"], len(shs),
+                             shs[0].SheetNumber if shs else u"", shs[-1].SheetNumber if shs else u"",
+                             tally(colname[key(x.Id)] for x in shs),
+                             tally(pvals[key(x.Id)].get(stage_param) for x in shs),
+                             tally(((rev_by_id[r].Description or u"(no description)")
+                                    for x in shs for r in sheet_revs.get(key(x.Id), []) if r in rev_by_id), 3),
+                             ss["order"], len(ss["other_views"]), u"yes" if not shs and not ss["other_views"] else u""])
+        sheet_rows = []
+        for sh in all_sheets:
+            k = key(sh.Id)
+            in_sets = [set_name.get(x, u"") for x in sheet_sets.get(k, [])]
+            revs = [rev_by_id[r] for r in sheet_revs.get(k, []) if r in rev_by_id]
+            sheet_rows.append([k, sh.SheetNumber, sh.Name, colname[k], pvals[k].get(stage_param, u""),
+                               len(in_sets), u"; ".join(sorted(in_sets)),
+                               u"; ".join(u"%d %s" % (r.SequenceNumber, r.Description or u"") for r in revs)]
+                              + [pvals[k].get(c, u"") for c in extra])
+        rev_rows = []
+        for r in revisions:
+            rs = rev_sheets.get(key(r.Id), set())
+            bn, sc = rev_best.get(key(r.Id), (u"", 0.0))
+            rev_rows.append([key(r.Id), r.SequenceNumber, rev_info(r)["number"], r.RevisionDate or u"",
+                             r.Description or u"", u"yes" if rev_info(r)["issued"] else u"no", len(rs),
+                             tally(colname.get(x) for x in rs), bn, (u"%d%%" % int(sc * 100)) if bn else u""])
+        col_rows = []
+        groups = _c.defaultdict(list)
+        for sh in all_sheets:
+            groups[colname[key(sh.Id)] or u"(no collection)"].append(sh)
+        for name in sorted(groups, key=lambda n: (n == u"(no collection)", n.lower())):
+            shs = groups[name]
+            col_rows.append([name, len(shs), u"%s to %s" % (shs[0].SheetNumber, shs[-1].SheetNumber),
+                             tally(pvals[key(x.Id)].get(stage_param) for x in shs),
+                             tally((set_name.get(y, u"") for x in shs for y in sheet_sets.get(key(x.Id), [])), 6)])
+        X.write_tables(xlsx_path, [
+            {"name": u"Print Sets", "rows": set_rows, "widths": {0: 9, 1: 46, 2: 8, 3: 11, 4: 11, 5: 34, 6: 30, 7: 50},
+             "headers": [u"id", u"print set", u"sheets", u"first", u"last", u"sheet collections", stage_param,
+                         u"revisions on its sheets", u"order", u"other views", u"empty"]},
+            {"name": u"Sheets", "rows": sheet_rows, "widths": {0: 9, 1: 12, 2: 44, 3: 30, 4: 26, 5: 7, 6: 60, 7: 60},
+             "headers": [u"id", u"number", u"name", u"sheet collection", stage_param, u"sets", u"in print sets",
+                         u"revisions"] + extra},
+            {"name": u"Revisions", "rows": rev_rows, "widths": {0: 9, 1: 6, 2: 8, 3: 12, 4: 44, 5: 7, 6: 7, 7: 34, 8: 44, 9: 8},
+             "headers": [u"id", u"seq", u"number", u"date", u"description", u"issued", u"sheets",
+                         u"sheet collections", u"closest print set", u"match"]},
+            {"name": u"Collections", "rows": col_rows, "widths": {0: 36, 1: 7, 2: 22, 3: 34, 4: 80},
+             "headers": [u"sheet collection", u"sheets", u"range", stage_param, u"print sets holding them"]},
+        ])
+        if OPEN_EXCEL:
+            try:
+                from System.Diagnostics import Process, ProcessStartInfo
+                psi = ProcessStartInfo(xlsx_path)
+                psi.UseShellExecute = True
+                Process.Start(psi)
+            except Exception:
+                pass
+    except Exception as e:
+        html.append(u'<div class="dt-label">Excel</div><div class="dt-card"><div class="dt-pre">'
+                    u'The workbook was not written: %s</div></div>' % ui.esc(u"%s" % e))
+        xlsx_path = None
+if xlsx_path:
+    html.append(u'<div class="dt-label">Excel</div><div class="dt-card"><div class="dt-pre">%s\n'
+                u'Tabs: Print Sets · Sheets · Revisions · Collections</div></div>' % ui.esc(xlsx_path))
+
 if snap_path:
     ask = (u"In this folder: %s\n"
            u"Read %s and follow it: organize this model's print sets "
-           u"(snapshot %s). Show me the scheme first, then write the plan file."
-           % (os.path.dirname(snap_path), os.path.basename(claude_path), os.path.basename(snap_path)))
+           u"(snapshot %s%s). Show me the scheme first, then write the plan file."
+           % (os.path.dirname(snap_path), os.path.basename(claude_path), os.path.basename(snap_path),
+              (u", survey workbook " + os.path.basename(xlsx_path)) if xlsx_path else u""))
     copied = False
     try:
         script.clipboard_copy(ask)
