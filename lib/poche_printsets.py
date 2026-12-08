@@ -1,0 +1,218 @@
+# -*- coding: utf-8 -*-
+"""Poché print-set logic: pure Python, no Revit imports, so it can be tested
+outside Revit. Used by Print Sets > Survey and Print Sets > Organize.
+
+Works on IronPython 2.7 and CPython 3.
+"""
+import io
+import csv
+
+# Characters Revit does not allow in element names.
+INVALID_CHARS = u'\\:{}[]|;<>?`~'
+PLAN_COLUMNS = [u"id", u"current_name", u"new_name", u"action", u"group", u"reason"]
+ACTIONS = (u"keep", u"rename", u"delete")
+TEMP_PREFIX = u"~poche~"
+
+
+def _u(t):
+    if t is None:
+        return u""
+    try:
+        return unicode(t)  # noqa: F821 (IronPython / Py2)
+    except NameError:
+        return str(t)
+
+
+# ---- name transforms ------------------------------------------------------
+def transform(name, op, a=u"", b=u""):
+    """Return the new name for one operation.
+    op: prefix | suffix | replace | upper | strip
+    """
+    name = _u(name)
+    if op == u"prefix":
+        return _u(a) + name
+    if op == u"suffix":
+        return name + _u(a)
+    if op == u"replace":
+        return name.replace(_u(a), _u(b)) if a else name
+    if op == u"upper":
+        return name.upper()
+    if op == u"strip":
+        return u" ".join(name.split())
+    raise ValueError(u"unknown operation: %s" % op)
+
+
+def bad_chars(name):
+    return u"".join(sorted(set(c for c in _u(name) if c in INVALID_CHARS)))
+
+
+# ---- plan building and validation -------------------------------------------
+class Change(object):
+    def __init__(self, set_id, current, new_name=None, action=u"keep", group=u"", reason=u""):
+        self.id = _u(set_id)
+        self.current = _u(current)
+        self.new = _u(new_name) if new_name not in (None, u"") else self.current
+        self.action = _u(action).strip().lower() or u"keep"
+        self.group = _u(group)
+        self.reason = _u(reason)
+        self.status = u"ok"       # ok | unchanged | blocked
+        self.problem = u""
+
+    @property
+    def renames(self):
+        return self.action == u"rename" and self.new != self.current
+
+    def __repr__(self):
+        return u"<Change %s %s %r->%r %s %s>" % (self.id, self.action, self.current,
+                                                 self.new, self.status, self.problem)
+
+
+def validate(changes):
+    """Mark each Change ok / unchanged / blocked. Returns the same list.
+
+    Rules:
+      - action must be keep, rename or delete
+      - a rename needs a non-empty name without Revit's forbidden characters
+      - final names must be unique across every set that is kept or renamed
+        (a deleted set frees its name; a swap A<->B is allowed)
+    """
+    for c in changes:
+        c.status, c.problem = u"ok", u""
+        if c.action not in ACTIONS:
+            c.status, c.problem = u"blocked", u"unknown action '%s'" % c.action
+            continue
+        if c.action == u"rename":
+            c.new = c.new.strip()
+            if not c.new:
+                c.status, c.problem = u"blocked", u"new name is empty"
+            elif bad_chars(c.new):
+                c.status, c.problem = u"blocked", u"not allowed in names: %s" % bad_chars(c.new)
+            elif c.new.startswith(TEMP_PREFIX):
+                c.status, c.problem = u"blocked", u"name is reserved"
+            elif c.new == c.current:
+                c.action, c.status = u"keep", u"unchanged"
+        elif c.action == u"keep":
+            c.new = c.current
+            c.status = u"unchanged"
+
+    # uniqueness of the names that will exist afterwards
+    final = {}
+    for c in changes:
+        if c.action == u"delete" or c.status == u"blocked":
+            name = c.current if c.status == u"blocked" and c.action != u"delete" else None
+        else:
+            name = c.new
+        if name is None:
+            continue
+        final.setdefault(name.lower(), []).append(c)
+    for name, group in final.items():
+        if len(group) > 1:
+            for c in group:
+                if c.action == u"rename" and c.status == u"ok":
+                    c.status = u"blocked"
+                    c.problem = u"name already used by %d other set(s)" % (len(group) - 1)
+    return changes
+
+
+def operations(changes):
+    """Ordered Revit operations for the valid changes.
+
+    Deletes first (they free names), then every rename goes through a unique
+    temporary name, then to its final name. Two passes make swaps and chains
+    (A->B, B->C) safe.
+    Returns a list of (kind, set_id, name) with kind in delete | rename.
+    """
+    ops = []
+    ok = [c for c in changes if c.status == u"ok"]
+    for c in ok:
+        if c.action == u"delete":
+            ops.append((u"delete", c.id, None))
+    renames = [c for c in ok if c.renames]
+    for c in renames:
+        ops.append((u"rename", c.id, TEMP_PREFIX + c.id))
+    for c in renames:
+        ops.append((u"rename", c.id, c.new))
+    return ops
+
+
+def summary(changes):
+    s = {u"rename": 0, u"delete": 0, u"unchanged": 0, u"blocked": 0}
+    for c in changes:
+        if c.status == u"blocked":
+            s[u"blocked"] += 1
+        elif c.status == u"unchanged":
+            s[u"unchanged"] += 1
+        elif c.action == u"delete":
+            s[u"delete"] += 1
+        elif c.renames:
+            s[u"rename"] += 1
+    return s
+
+
+# ---- CSV plan (opens in Excel) ------------------------------------------------
+def _q(v):
+    v = _u(v)
+    if any(ch in v for ch in u',"\r\n') or v != v.strip():
+        v = u'"' + v.replace(u'"', u'""') + u'"'
+    return v
+
+
+def write_plan(path, changes):
+    """UTF-8 with BOM so Excel shows accents correctly."""
+    lines = [u",".join(PLAN_COLUMNS)]
+    for c in changes:
+        lines.append(u",".join(_q(x) for x in (c.id, c.current, c.new, c.action, c.group, c.reason)))
+    with io.open(path, "w", encoding="utf-8-sig", newline=u"") as f:
+        f.write(u"\r\n".join(lines) + u"\r\n")
+
+
+def read_plan(path, sets_by_id):
+    """Read a plan CSV. sets_by_id: {id: current name in the model}.
+    Returns (changes, warnings). Rows are matched by id; the model's current
+    name wins over the CSV's current_name column. Sets missing from the CSV
+    are kept.
+    """
+    try:
+        with io.open(path, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    except UnicodeDecodeError:
+        # Excel's plain "CSV" save uses the Windows code page, not UTF-8
+        with io.open(path, "r", encoding="cp1252") as f:
+            text = f.read()
+    rows = list(csv.reader(text.splitlines()))
+    warnings = []
+    if not rows:
+        return [], [u"the plan file is empty"]
+    head = [h.strip().lower() for h in rows[0]]
+    missing = [c for c in (u"id", u"new_name", u"action") if c not in head]
+    if missing:
+        return [], [u"plan is missing column(s): %s" % u", ".join(missing)]
+    ix = dict((h, i) for i, h in enumerate(head))
+
+    def cell(r, k):
+        i = ix.get(k)
+        return _u(r[i]).strip() if i is not None and i < len(r) else u""
+
+    seen = {}
+    for n, r in enumerate(rows[1:], 2):
+        if not any(x.strip() for x in r):
+            continue
+        sid = cell(r, u"id")
+        if sid not in sets_by_id:
+            warnings.append(u"row %d: set id %s is not in this model, skipped" % (n, sid or u"(blank)"))
+            continue
+        if sid in seen:
+            warnings.append(u"row %d: set id %s appears twice, later row skipped" % (n, sid))
+            continue
+        current = sets_by_id[sid]
+        csv_current = cell(r, u"current_name")
+        if csv_current and csv_current != current:
+            warnings.append(u"row %d: set was renamed since the plan was made (now '%s')" % (n, current))
+        action = cell(r, u"action").lower() or u"keep"
+        new = cell(r, u"new_name") or current
+        if action == u"keep" and new != current:
+            action = u"rename"
+        seen[sid] = Change(sid, current, new, action, cell(r, u"group"), cell(r, u"reason"))
+    changes = [seen.get(sid) or Change(sid, name) for sid, name in sets_by_id.items()]
+    changes.sort(key=lambda c: c.current.lower())
+    return changes, warnings

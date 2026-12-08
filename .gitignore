@@ -1,0 +1,8 @@
+# model data and local references never leave the machine
+exchange/
+sources/
+*.json
+!extension.json
+*.csv
+__pycache__/
+*.pyc

@@ -1,0 +1,11 @@
+{
+  "type": "extension",
+  "builtin": "False",
+  "default_enabled": "True",
+  "name": "Poche",
+  "description": "Poché: small Revit tools, each checked against a verified reference.",
+  "url": "https://github.com/shadiaalkhaledi-dot/poche.git",
+  "website": "https://github.com/shadiaalkhaledi-dot/poche",
+  "templates": {},
+  "dependencies": []
+}

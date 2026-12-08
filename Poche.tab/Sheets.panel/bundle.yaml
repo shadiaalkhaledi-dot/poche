@@ -1,0 +1,10 @@
+# Poché section colour: Terracotta (see claude/Poche_Style_Guide.md, section 4)
+# Source: pyRevit docs, build-extensions/bundles/ui-bundles.md "Panel Background"
+background:
+  panel: '#fbefe9'
+  title: '#c4552d'
+  slideout: '#fbefe9'
+background_dark:
+  panel: '#3a2a24'
+  title: '#a5441f'
+  slideout: '#3a2a24'
