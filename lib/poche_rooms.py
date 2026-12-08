@@ -300,3 +300,50 @@ def spread_three(points):
     L = math.hypot(dx, dy) or 1.0
     third = max((t for t in points if t not in pair), key=lambda t: abs((t[1] - p[1]) * dy - (t[2] - p[2]) * dx) / L)
     return [p, third, q]
+
+
+def bridge_gaps(lines, max_gap, ang_tol_deg=4.0, off_tol=None):
+    """Close door openings in traced wall lines.
+    lines: [(x0, y0, x1, y1)]. A wall face that stops at a door and carries on after it
+    leaves two loose ends facing each other on one straight line. Each such pair, at most
+    max_gap apart, gets a bridging segment. Returns the new segments."""
+    import collections
+    off_tol = off_tol if off_tol is not None else max_gap * 0.03
+    key = lambda x, y: (round(x, 3), round(y, 3))
+    deg = collections.Counter()
+    for x0, y0, x1, y1 in lines:
+        deg[key(x0, y0)] += 1
+        deg[key(x1, y1)] += 1
+    ends = []      # loose ends: (x, y, ux, uy) with (ux, uy) pointing out of the line, into the gap
+    for x0, y0, x1, y1 in lines:
+        L = math.hypot(x1 - x0, y1 - y0)
+        if L < 1e-9:
+            continue
+        ux, uy = (x1 - x0) / L, (y1 - y0) / L
+        if deg[key(x1, y1)] == 1:
+            ends.append((x1, y1, ux, uy))
+        if deg[key(x0, y0)] == 1:
+            ends.append((x0, y0, -ux, -uy))
+    cos_tol = math.cos(math.radians(ang_tol_deg))
+    used, out = set(), []
+    for i, (ax, ay, aux, auy) in enumerate(ends):
+        if i in used:
+            continue
+        best, bd = None, max_gap
+        for j, (bx, by, bux, buy) in enumerate(ends):
+            if j == i or j in used:
+                continue
+            dx, dy = bx - ax, by - ay
+            d = math.hypot(dx, dy)
+            if d < 1e-6 or d > bd:
+                continue
+            # b must lie ahead of a, on a's line, and point back at a
+            if (dx * aux + dy * auy) / d < cos_tol or (aux * bux + auy * buy) > -cos_tol:
+                continue
+            if abs(dx * auy - dy * aux) > off_tol:
+                continue
+            best, bd = j, d
+        if best is not None:
+            used.update((i, best))
+            out.append((ax, ay, ends[best][0], ends[best][1]))
+    return out

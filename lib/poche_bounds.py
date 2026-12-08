@@ -131,3 +131,12 @@ def poche_lines(doc, level=None):
                 continue
         out.append(e)
     return out
+
+
+def with_bridges(segments, max_gap_ft=6.0):
+    """Add segments that close door openings and small breaks in the traced wall lines
+    (poche_rooms.bridge_gaps). Returns (segments + bridges, number of bridges)."""
+    import poche_rooms as R
+    lines = [(s[1].X, s[1].Y, s[2].X, s[2].Y) for s in segments if s[0] == "line"]
+    br = R.bridge_gaps(lines, max_gap_ft)
+    return segments + [("line", DB.XYZ(x0, y0, 0), DB.XYZ(x1, y1, 0)) for x0, y0, x1, y1 in br], len(br)

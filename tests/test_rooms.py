@@ -72,3 +72,14 @@ assert aff.mirrored and abs(aff.scale - 1 / 304.8) < 1e-9
 aff2 = R.fit_affine([((x, y), to_revit(x, y)) for key, x, y in three])
 assert not aff2.mirrored and abs(aff2.rotation_deg - 37.0) < 1e-6
 print("THREE-POINT FIT PASSED")
+
+# ---- door openings get bridged; corners and parallel faces do not --------------------------
+walls = [(0, 0, 4, 0), (5.5, 0, 10, 0),        # face with a 1.5 door gap
+         (0, 0.2, 4, 0.2), (5.5, 0.2, 10, 0.2),  # other face of the same wall
+         (10, 0, 10, 8),                         # corner (shared end: not loose)
+         (0, 8, 3, 8), (20, 8, 30, 8)]           # 17 apart: too far
+br = R.bridge_gaps(walls, max_gap=1.8)
+got = sorted(tuple(round(v, 2) for v in b) for b in br)
+assert got == [(4, 0, 5.5, 0), (4, 0.2, 5.5, 0.2)], got
+assert R.bridge_gaps([(0, 0, 4, 0), (5, 1, 9, 1)], max_gap=1.8) == []      # offset lines: no bridge
+print("DOOR GAPS PASSED")

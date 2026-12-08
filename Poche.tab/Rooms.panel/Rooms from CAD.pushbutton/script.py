@@ -290,7 +290,7 @@ if missing:
 # ---- 5b. boundaries from the CAD (optional) ------------------------------------------------
 import poche_bounds as B
 BOUND_RADIUS_FT = 20.0      # CAD wall lines within ~6 m of each room
-bound_segs = []
+bound_segs, n_bridges = [], 0
 placeable = [it for it in items if it[u"xy"] is not None]
 if placeable:
     want_b = D.choose(u"Room boundaries from the CAD?", [
@@ -331,6 +331,8 @@ if placeable:
                 if layers:
                     keep = set(layers)
                     bound_segs = B.near([(lay, g) for lay, g in local if lay in keep], pts, BOUND_RADIUS_FT)
+                    # close door openings and small breaks so rooms don't leak into corridors
+                    bound_segs, n_bridges = B.with_bridges(bound_segs, max_gap_ft=6.0)
 
 # ---- 6. preview -------------------------------------------------------------------------
 z = level.Elevation + 1.0
@@ -455,7 +457,8 @@ placed = len([it for it in new if it.get(u"result") == u"placed"])
 loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
 made = placed + len(loose)
 render(u"Rooms placed", u"%d placed on %s (%d enclosed)%s. Ctrl+Z undoes all of them." % (
-    made, level.Name, placed, u", %d boundary lines from the CAD" % n_bounds if n_bounds else u""))
+    made, level.Name, placed, u", %d boundary lines from the CAD (%d closing door openings and gaps)" % (n_bounds, n_bridges)
+    if n_bounds else u""))
 D.notice(u"%d room%s placed%s" % (made, u"" if made == 1 else u"s",
                                   u", %d not enclosed yet" % len(loose) if loose else u""),
          (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms > Check Rooms to see why."
