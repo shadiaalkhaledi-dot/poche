@@ -103,7 +103,7 @@
       ((= typ "ENDBLK") (setq e nil))
       ((and (= depth 0) (= 1 (cdr (assoc 67 ed)))) nil)   ; paper space (title blocks): skip
       ((member typ '("TEXT" "MTEXT"))
-       (fn ed (poche:apply m (poche:text-point ed))))
+       (apply fn (list ed (poche:apply m (poche:text-point ed)))))
       ((and (= typ "INSERT") (< depth 6))
        (setq bdef (tblobjname "BLOCK" (cdr (assoc 2 ed))))
        (if bdef
@@ -115,7 +115,7 @@
          (progn
            (setq e (entnext e))
            (while (and e (= "ATTRIB" (cdr (assoc 0 (entget e)))))
-             (fn (entget e) (poche:apply m (poche:text-point (entget e))))
+             (apply fn (list (entget e) (poche:apply m (poche:text-point (entget e)))))
              (setq e (entnext e)))))))
     (if (and e (/= typ "ENDBLK")) (setq e (entnext e)))))
 

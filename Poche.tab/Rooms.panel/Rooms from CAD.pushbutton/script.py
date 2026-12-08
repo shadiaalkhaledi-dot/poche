@@ -21,6 +21,7 @@ __title__ = "Rooms\nfrom CAD"
 __doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Needs the rooms file from Poché for AutoCAD (POCHEROOMS).\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
 import glob
+import math
 import os
 
 from pyrevit import revit, DB, script, forms
@@ -60,11 +61,9 @@ meta, cad_rows = R.read_rooms_file(src)
 if not cad_rows:
     note(u"No rooms in that file", u"It has no room rows.", detail=src)
     script.exit()
-if len(meta[u"refs"]) < 2:
-    note(u"Two grid points are missing", u"Run POCHEROOMS again and click two grid intersections.", detail=src)
-    script.exit()
-
-# ---- 2. line up CAD with Revit through two named grid intersections ------------------
+# ---- 2. line up CAD with Revit ------------------------------------------------------
+#   a) two named grid intersections from POCHEROOMS (shift + rotation + units), or
+#   b) a linked DWG: its placement in Revit (ImportInstance.GetTotalTransform) + drawing units
 grids = dict((g.Name.strip().upper(), g) for g in DB.FilteredElementCollector(doc).OfClass(DB.Grid))
 
 
@@ -87,27 +86,95 @@ def find_grid(name):
     return g
 
 
-pairs = []
-for label, cx, cy in meta[u"refs"][:2]:
-    names = R.split_grid_names(label)
-    if not names:
-        note(u"Grid names not understood", u"Write them like A/86 in POCHEROOMS.", detail=label)
+class LinkFit(object):
+    """CAD point -> Revit point through a linked DWG's placement."""
+    def __init__(self, inst, feet_per_unit):
+        self.t, self.k = inst.GetTotalTransform(), feet_per_unit
+        bx = self.t.BasisX
+        self.rotation_deg = math.degrees(math.atan2(bx.Y, bx.X))
+
+    def apply(self, x, y):
+        p = self.t.OfPoint(DB.XYZ(x * self.k, y * self.k, 0))
+        return p.X, p.Y
+
+
+sim, scale_msg = None, u""
+if len(meta[u"refs"]) >= 2:
+    pairs = []
+    for label, cx, cy in meta[u"refs"][:2]:
+        names = R.split_grid_names(label)
+        if not names:
+            note(u"Grid names not understood", u"Write them like A/86 in POCHEROOMS.", detail=label)
+            script.exit()
+        g1, g2 = find_grid(names[0]), find_grid(names[1])
+        if g1 is None or g2 is None:
+            script.exit()
+        (geo1, mid1), (geo2, mid2) = grid_geom(g1), grid_geom(g2)
+        near = mid1 if geo1[0] == "line" else mid2
+        p = R.grid_point(geo1, geo2, near=near)
+        if p is None:
+            note(u"Those grids do not cross", u"Grids %s and %s never meet in Revit." % names)
+            script.exit()
+        pairs.append(((cx, cy), p))
+    sim = R.fit(pairs)
+    ok, scale_msg = R.check_scale(sim, meta[u"units"])
+    if not ok and not D.confirm(u"The scale looks wrong", scale_msg, yes=u"Place anyway", eyebrow=u"Rooms",
+                                section=SEC):
         script.exit()
-    g1, g2 = find_grid(names[0]), find_grid(names[1])
-    if g1 is None or g2 is None:
+else:
+    links = [i for i in DB.FilteredElementCollector(doc).OfClass(DB.ImportInstance)
+             if i.Category is not None and i.Category.Name.lower().endswith(u".dwg")]
+    ways = []
+    if links:
+        ways.append((u"link", u"Use the linked DWG", u"Its placement in Revit lines everything up, rotation included"))
+    ways.append((u"origin", u"Click where the CAD's 0,0 is", u"In a plan view; then the CAD's rotation (usually 0)"))
+    way = D.choose(u"Line up the CAD with Revit", ways, eyebrow=u"Rooms", section=SEC, width=540,
+                   message=u"This rooms file has no grid points, so Poch\u00e9 needs one of these. "
+                           u"No link yet? Insert > Link CAD, by shared coordinates.")
+    if not way:
         script.exit()
-    (geo1, mid1), (geo2, mid2) = grid_geom(g1), grid_geom(g2)
-    near = mid1 if geo1[0] == "line" else mid2
-    p = R.grid_point(geo1, geo2, near=near)
-    if p is None:
-        note(u"Those grids do not cross", u"Grids %s and %s never meet in Revit." % names)
-        script.exit()
-    pairs.append(((cx, cy), p))
-sim = R.fit(pairs)
-ok, scale_msg = R.check_scale(sim, meta[u"units"])
-if not ok and not D.confirm(u"The scale looks wrong", scale_msg, yes=u"Place anyway", eyebrow=u"Rooms",
-                            section=SEC):
-    script.exit()
+    k = R.UNIT_FT.get(meta[u"units"], 1.0 / 304.8)
+    if way == u"origin":
+        try:
+            o = uidoc.Selection.PickPoint(u"Click where the CAD drawing's 0,0 is (Esc cancels)")
+        except Exception:
+            script.exit()
+        ang = D.ask_text(u"CAD rotation", u"Angle of the CAD's X axis in this view, degrees (counter-clockwise)",
+                         default=u"0", button=u"Use this angle", eyebrow=u"Rooms", section=SEC)
+        if ang is None:
+            script.exit()
+        try:
+            a_rad = math.radians(float(ang))
+        except ValueError:
+            note(u"Not a number", u"Type the angle in degrees, e.g. 0 or 12.5.", detail=ang)
+            script.exit()
+        sim = R.Similarity(complex(math.cos(a_rad), math.sin(a_rad)) * k, complex(o.X, o.Y))
+        scale_msg = u"Lined up from the clicked 0,0 at %.3f\u00b0 (%s)." % (
+            float(ang), R.UNIT_NAME.get(meta[u"units"], u"mm"))
+    else:
+        stem = (meta[u"source"] or u"").lower().rsplit(u".", 1)[0]
+        match = [i for i in links if stem and stem in i.Category.Name.lower()]
+        inst = match[0] if len(match) == 1 else None
+        if inst is None:
+            iid = D.pick([(i.Id.ToString(), None, i.Category.Name, None) for i in links], u"Which linked DWG?",
+                         message=u"The CAD positions are lined up through this link.", eyebrow=u"Rooms",
+                         section=SEC, button=u"Use this link", noun=u"links")
+            if not iid:
+                script.exit()
+            inst = [i for i in links if i.Id.ToString() == iid][0]
+        sim = LinkFit(inst, k)
+        bb = inst.get_BoundingBox(None)
+        inside = 0
+        for r in cad_rows:
+            x, y = sim.apply(r[u"x"], r[u"y"])
+            if bb is not None and bb.Min.X - 1 <= x <= bb.Max.X + 1 and bb.Min.Y - 1 <= y <= bb.Max.Y + 1:
+                inside += 1
+        scale_msg = u"Lined up through the link %s (%s): %d of %d room numbers fall inside it." % (
+            inst.Category.Name, R.UNIT_NAME.get(meta[u"units"], u"mm"), inside, len(cad_rows))
+        if inside < 0.8 * len(cad_rows) and not D.confirm(
+                u"The positions don't fit the link", scale_msg + u" The file may belong to another drawing, "
+                u"or its units differ.", yes=u"Place anyway", eyebrow=u"Rooms", section=SEC):
+            script.exit()
 
 # ---- 3. level -----------------------------------------------------------------------
 levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
