@@ -122,15 +122,11 @@ if len(meta[u"refs"]) >= 2:
                                 section=SEC):
         script.exit()
 else:
-    links = [i for i in DB.FilteredElementCollector(doc).OfClass(DB.ImportInstance)
-             if i.Category is not None and i.Category.Name.lower().endswith(u".dwg")]
-    ways = []
-    if links:
-        ways.append((u"link", u"Use the linked DWG", u"Its placement in Revit lines everything up, rotation included"))
-    ways.append((u"origin", u"Click where the CAD's 0,0 is", u"In a plan view; then the CAD's rotation (usually 0)"))
+    ways = [(u"link", u"Click the linked CAD in this view", u"Its position in Revit lines everything up, rotation included"),
+            (u"origin", u"Click where the CAD's 0,0 is", u"In this plan view; then the CAD's rotation (usually 0)")]
     way = D.choose(u"Line up the CAD with Revit", ways, eyebrow=u"Rooms", section=SEC, width=540,
-                   message=u"This rooms file has no grid points, so Poch\u00e9 needs one of these. "
-                           u"No link yet? Insert > Link CAD, by shared coordinates.")
+                   message=u"Link the DWG in this view first (Insert > Link CAD, units Millimeter) and line it up "
+                           u"with your plan. Then click it.")
     if not way:
         script.exit()
     k = R.UNIT_FT.get(meta[u"units"], 1.0 / 304.8)
@@ -152,18 +148,22 @@ else:
         scale_msg = u"Lined up from the clicked 0,0 at %.3f\u00b0 (%s)." % (
             float(ang), R.UNIT_NAME.get(meta[u"units"], u"mm"))
     else:
-        stem = (meta[u"source"] or u"").lower().rsplit(u".", 1)[0]
-        match = [i for i in links if stem and stem in i.Category.Name.lower()]
-        inst = match[0] if len(match) == 1 else None
-        if inst is None:
-            iid = D.pick([(i.Id.ToString(), None, i.Category.Name, None) for i in links], u"Which linked DWG?",
-                         message=u"The CAD positions are lined up through this link.", eyebrow=u"Rooms",
-                         section=SEC, button=u"Use this link", noun=u"links")
-            if not iid:
-                script.exit()
-            inst = [i for i in links if i.Id.ToString() == iid][0]
+        from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+
+        class CadOnly(ISelectionFilter):
+            def AllowElement(self, e):
+                return isinstance(e, DB.ImportInstance)
+
+            def AllowReference(self, ref, pos):
+                return False
+        try:
+            ref = uidoc.Selection.PickObject(ObjectType.Element, CadOnly(),
+                                             u"Click the linked CAD drawing (Esc cancels)")
+        except Exception:
+            script.exit()
+        inst = doc.GetElement(ref.ElementId)
         sim = LinkFit(inst, k)
-        bb = inst.get_BoundingBox(None)
+        bb = inst.get_BoundingBox(doc.ActiveView) or inst.get_BoundingBox(None)
         inside = 0
         for r in cad_rows:
             x, y = sim.apply(r[u"x"], r[u"y"])
