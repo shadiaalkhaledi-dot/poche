@@ -287,53 +287,6 @@ if missing:
             except Exception:
                 it[u"how"] = u"skipped"
 
-# ---- 5b. boundaries from the CAD (optional) ------------------------------------------------
-import poche_bounds as B
-BOUND_RADIUS_FT = 20.0      # CAD wall lines within ~6 m of each room
-bound_segs, n_bridges = [], 0
-placeable = [it for it in items if it[u"xy"] is not None]
-if placeable:
-    want_b = D.choose(u"Room boundaries from the CAD?", [
-        (u"yes", u"Add separation lines from the CAD walls", u"Around these rooms only, so they enclose even where the "
-                                                              u"model has no walls. Rooms > Remove Boundaries takes them out."),
-        (u"no", u"No, use the model's walls", None)],
-        eyebrow=u"Rooms", section=SEC, width=540, message=u"Lines are traced from the linked CAD and marked as Poch\u00e9's.")
-    if want_b is None:
-        script.exit()
-    if want_b == u"yes":
-        cad_inst = globals().get("inst") if globals().get("way") == u"link" else None
-        if cad_inst is None:
-            from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
-
-            class CadOnly2(ISelectionFilter):
-                def AllowElement(self, e):
-                    return isinstance(e, DB.ImportInstance)
-
-                def AllowReference(self, ref, pos):
-                    return False
-            try:
-                ref2 = uidoc.Selection.PickObject(ObjectType.Element, CadOnly2(),
-                                                  u"Click the linked CAD to trace walls from (Esc skips boundaries)")
-                cad_inst = doc.GetElement(ref2.ElementId)
-            except Exception:
-                cad_inst = None
-        if cad_inst is not None:
-            curves = B.cad_curves(doc, cad_inst, doc.ActiveView)
-            pts = [it[u"xy"] for it in placeable]
-            local = [(lay, g) for lay, g in curves if B.near([(lay, g)], pts, BOUND_RADIUS_FT)]
-            counts = B.layer_counts(local)
-            if counts:
-                pre = [lay for lay, n in counts if u"WALL" in lay.upper()]
-                layers = D.pick([(lay, None, lay, u"%d lines" % n) for lay, n in counts],
-                                u"Which CAD layers are walls?", multiselect=True, preselect=pre,
-                                message=u"Layers with lines near these rooms. Wall layers are ticked.",
-                                button=u"Trace these layers", noun=u"layers", eyebrow=u"Rooms", section=SEC)
-                if layers:
-                    keep = set(layers)
-                    bound_segs = B.near([(lay, g) for lay, g in local if lay in keep], pts, BOUND_RADIUS_FT)
-                    # close door openings and small breaks so rooms don't leak into corridors
-                    bound_segs, n_bridges = B.with_bridges(bound_segs, max_gap_ft=6.0)
-
 # ---- 6. preview -------------------------------------------------------------------------
 z = level.Elevation + 1.0
 for it in items:
@@ -429,9 +382,6 @@ try:
             olds.Add(r_.Id)
     if olds.Count:
         doc.Delete(olds)
-    n_bounds = B.make_lines(doc, doc.ActiveView, level, bound_segs) if bound_segs else 0
-    if bound_segs:
-        doc.Regenerate()
     for it in new:
         room = doc.Create.NewRoom(level, DB.UV(it[u"xy"][0], it[u"xy"][1]))
         if room is None:
@@ -456,9 +406,7 @@ except Exception as e:
 placed = len([it for it in new if it.get(u"result") == u"placed"])
 loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
 made = placed + len(loose)
-render(u"Rooms placed", u"%d placed on %s (%d enclosed)%s. Ctrl+Z undoes all of them." % (
-    made, level.Name, placed, u", %d boundary lines from the CAD (%d closing door openings and gaps)" % (n_bounds, n_bridges)
-    if n_bounds else u""))
+render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, level.Name, placed))
 D.notice(u"%d room%s placed%s" % (made, u"" if made == 1 else u"s",
                                   u", %d not enclosed yet" % len(loose) if loose else u""),
          (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms > Check Rooms to see why."

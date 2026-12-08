@@ -9,7 +9,4 @@ background_dark:
   title: '#2c4a86'
   slideout: '#252b38'
 layout:
-  - Rooms from CAD
-  - Tag Rooms
-  - Check Rooms
-  - Remove Boundaries
+  - Rooms
