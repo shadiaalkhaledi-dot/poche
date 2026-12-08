@@ -18,7 +18,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   FailureHandlingOptions.SetFailuresPreprocessor, FailuresAccessor.DeleteWarning  db-f.md, db-t.md
 """
 __title__ = "Place\nRooms"
-__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Needs the rooms file from Poché for AutoCAD (POCHEROOMS).\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
+__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
 import glob
 import math
@@ -50,7 +50,8 @@ files = sorted(glob.glob(os.path.join(ex, u"*_poche_rooms.csv")), key=os.path.ge
 opts = [(f, os.path.basename(f), u"In the exchange folder") for f in files[:4]]
 opts.append((u"__pick", u"Pick a rooms file", u"The .csv that POCHEROOMS saved in AutoCAD"))
 src = D.choose(u"Place rooms from CAD", opts, eyebrow=u"Rooms", section=SEC, width=560,
-               message=u"Pick the rooms file from Poché for AutoCAD (command POCHEROOMS).")
+               message=u"Pick the rooms file. It comes from Poch\u00e9 for AutoCAD: open the drawing in AutoCAD, "
+                       u"Poch\u00e9 tab > Rooms to Revit, and save it (it is installed with Poch\u00e9).")
 if not src:
     script.exit()
 if src == u"__pick":

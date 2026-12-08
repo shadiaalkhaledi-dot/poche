@@ -7,12 +7,12 @@ Setup (once, no admin rights needed)
   2. Revit: open the synced Poche folder and double-click  Add-Poche-to-Revit.bat
      then in Revit: pyRevit tab > Reload (or start Revit). The Poche tab appears.
      (Needs pyRevit. No pyRevit tab in Revit? Ask DT.)
-  3. AutoCAD (optional): close AutoCAD, double-click  Add-Poche-to-AutoCAD.bat
-     then start AutoCAD. A Poche ribbon tab appears.
+  3. AutoCAD comes with it: Add-Poche-to-Revit.bat installs Poche for AutoCAD too,
+     and every Revit start keeps it current. Start AutoCAD: a Poche tab appears.
 
 Updates
   Revit: nothing to do. When this folder syncs, click pyRevit > Reload.
-  AutoCAD: run Add-Poche-to-AutoCAD.bat again (AutoCAD closed).
+  AutoCAD: nothing to do either; Revit updates it when it starts.
 
 Keep this folder where it is: pyRevit loads Poche from here.
 

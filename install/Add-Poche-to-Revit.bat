@@ -51,6 +51,13 @@ del "%PKP%" >nul 2>&1
 echo    Poche is already set up for %USERNAME%. Nothing to do here.
 
 :RELOAD
+REM  Poche for AutoCAD comes with it (Revit also keeps it updated at every start).
+set "ACADSRC=%EXT_PARENT%\Poche.extension\cad\Poche.bundle"
+set "ACADDEST=%APPDATA%\Autodesk\ApplicationPlugins\Poche.bundle"
+if exist "%ACADSRC%\PackageContents.xml" if exist "%APPDATA%\Autodesk\" (
+  robocopy "%ACADSRC%" "%ACADDEST%" /E /NFL /NDL /NJH /NJS /NP >nul
+  echo    Poche for AutoCAD is installed too: a Poche tab appears next time AutoCAD starts.
+)
 echo.
 echo  --------------------------------------------------------------
 echo    Close this window. Then in Revit:

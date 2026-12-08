@@ -1,5 +1,5 @@
 title: Rooms from CAD
-tooltip: "Everything about rooms: place them from CAD room numbers, tag them, and check which are not enclosed and why."
+tooltip: "Rooms from CAD room numbers. Works with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves a rooms file; here, Place Rooms puts the rooms in, Tag Rooms tags them, Check Rooms shows any not enclosed and why."
 layout:
   - Place Rooms
   - Tag Rooms
