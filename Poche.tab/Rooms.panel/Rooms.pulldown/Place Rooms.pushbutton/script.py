@@ -18,7 +18,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   FailureHandlingOptions.SetFailuresPreprocessor, FailuresAccessor.DeleteWarning  db-f.md, db-t.md
 """
 __title__ = "Place\nRooms"
-__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
+__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Can fill in every CAD room the model doesn't have yet.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
 import glob
 import math
@@ -78,11 +78,19 @@ if level is None:
 cad_by_num = {}
 for r in cad_rows:
     cad_by_num.setdefault(norm(r[u"number"]), r)
+# numbers the model already has as a placed room (any level): those are never offered again
+have = set()
+for r_ in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+    if r_.Location is not None and r_.Area > 0:
+        have.add(norm(r_.Number))
+todo = [k for k in sorted(cad_by_num) if k not in have]
 how = D.choose(u"Which rooms?", [
+    (u"rest", u"Every CAD room the model doesn't have yet",
+     u"%d of %d · all ticked, untick any you don't want" % (len(todo), len(cad_by_num))),
     (u"list", u"Load a room list", u"Excel or CSV with number and name (and level): place exactly those"),
     (u"pick", u"Pick from the CAD rooms", u"%d room numbers found in %s" % (len(cad_by_num), meta[u"source"] or u"the file")),
 ], eyebrow=u"Rooms", section=SEC, width=560,
-    message=u"Level: %s" % level.Name)
+    message=u"Level: %s · %d CAD room numbers are already placed rooms in the model." % (level.Name, len(cad_by_num) - len(todo)))
 if not how:
     script.exit()
 wanted = []    # (number, name)
@@ -93,6 +101,18 @@ if how == u"list":
     for num, name, lvl in R.read_room_list(lp):
         if not lvl or lvl.strip().upper() == level.Name.strip().upper() or norm(lvl) in norm(level.Name):
             wanted.append((num, name))
+elif how == u"rest":
+    if not todo:
+        note(u"Nothing missing", u"Every room number in the CAD file is already a placed room in the model.")
+        script.exit()
+    keys = D.pick([(k, None, cad_by_num[k][u"number"], cad_by_num[k][u"name"] or None) for k in todo],
+                  u"Rooms the model doesn't have yet", multiselect=True, button=u"Use these rooms", noun=u"rooms",
+                  preselect=set(todo), eyebrow=u"Rooms", section=SEC,
+                  message=u"From %s. Rooms that land outside walls are left out at the end, not placed loose."
+                          % (meta[u"source"] or u"the rooms file"))
+    if not keys:
+        script.exit()
+    wanted = [(cad_by_num[k][u"number"], cad_by_num[k][u"name"]) for k in keys]
 else:
     keys = D.pick([(k, None, r[u"number"], r[u"name"] or None) for k, r in sorted(cad_by_num.items())],
                   u"Which rooms?", multiselect=True, button=u"Use these rooms", noun=u"rooms",
@@ -321,7 +341,7 @@ def render(title, sub):
     for it in items:
         st = it.get(u"result") or it[u"status"]
         dot = {u"new": "ok", u"placed": "ok", u"exists": "attention", u"not enclosed": "attention",
-               u"skip": "none", u"failed": "blocked"}.get(st, "none")
+               u"skip": "none", u"failed": "blocked", u"left out": "none"}.get(st, "none")
         word = {u"new": u"Will be placed", u"exists": u"Has a room: " + it.get(u"existing", u""),
                 u"skip": u"No position"}.get(st, st.capitalize())
         meta_ = [it[u"how"] or u"no position"]
@@ -346,12 +366,13 @@ if not new:
     note(u"Nothing to place", u"Every room already has a room at its spot, or has no position.")
     script.exit()
 go = D.choose(u"Place %d room%s on %s?" % (len(new), u"" if len(new) == 1 else u"s", level.Name), [
-    (u"go", u"Place them", u"Named and numbered. One undo step."),
+    (u"enclosed", u"Place the enclosed ones", u"Rooms that land outside walls are left out and listed. One undo step."),
+    (u"go", u"Place all of them", u"Also places rooms that aren't enclosed yet. One undo step."),
 ], message=u"%d already have a room at their spot and are skipped.%s The full list is in the Poché window."
            % (len(exists), (u" %d unenclosed room%s from an earlier run with the same number will be replaced."
                             % (replaced, u"" if replaced == 1 else u"s")) if replaced else u""),
            eyebrow=u"Rooms", section=SEC, width=520)
-if go != u"go":
+if go not in (u"go", u"enclosed"):
     script.exit()
 
 
@@ -393,9 +414,15 @@ try:
             room.Name = it[u"name"]
         it[u"room"] = room
     doc.Regenerate()
+    loose_ids = List[DB.ElementId]()
     for it in new:
         if it.get(u"room") is not None:
             it[u"result"] = u"placed" if it[u"room"].Area > 0 else u"not enclosed"
+            if go == u"enclosed" and it[u"result"] == u"not enclosed":
+                loose_ids.Add(it[u"room"].Id)
+                it[u"room"], it[u"result"] = None, u"left out"
+    if loose_ids.Count:
+        doc.Delete(loose_ids)
     if t.Commit() != DB.TransactionStatus.Committed:
         raise Exception(u"Revit did not commit the rooms")
 except Exception as e:
@@ -406,12 +433,22 @@ except Exception as e:
 
 placed = len([it for it in new if it.get(u"result") == u"placed"])
 loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
+left = [it[u"number"] for it in new if it.get(u"result") == u"left out"]
 made = placed + len(loose)
 render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, level.Name, placed))
+if left:
+    body = (u"Left out, no walls around their spot: %s. Draw walls or separation lines there and run "
+            u"Place Rooms again; they'll be offered again." % u", ".join(left[:60])
+            + (u" (+%d more, listed in the Poché window)" % (len(left) - 60) if len(left) > 60 else u""))
+elif loose:
+    body = (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms from CAD > Check Rooms "
+            u"to see why." % u", ".join(loose))
+else:
+    body = u"Every room is enclosed. Ctrl+Z undoes them all."
 D.notice(u"%d room%s placed%s" % (made, u"" if made == 1 else u"s",
-                                  u", %d not enclosed yet" % len(loose) if loose else u""),
-         (u"Not enclosed (no walls or separation lines around them yet): %s. Run Rooms from CAD > Check Rooms to see why."
-          % u", ".join(loose)) if loose else u"Every room is enclosed. Ctrl+Z undoes them all.",
+                                  u", %d not enclosed yet" % len(loose) if loose else
+                                  (u", %d left out" % len(left) if left else u"")),
+         body,
          detail=u"\n".join(sorted(set(quiet.seen)))[:900] if quiet.seen else None,
          eyebrow=u"Rooms", section=SEC, ok=u"Done")
 
