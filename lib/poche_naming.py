@@ -21,9 +21,10 @@ import json
 DEFAULT_KINDS = [
     {u"kind": u"PCN", u"match": u"PCN"},
     {u"kind": u"SI", u"match": u"SI"},
-    {u"kind": u"BID", u"match": u"BID|TENDER", u"numbered": False},
+    {u"kind": u"IFT", u"match": u"IFT|ISSUED FOR TENDER|TENDER", u"numbered": False},
+    {u"kind": u"BID", u"match": u"BID", u"numbered": False},
     {u"kind": u"IFC", u"match": u"IFC|CONFORMANCE", u"numbered": False},
-    {u"kind": u"REC", u"match": u"RECORD", u"numbered": False},
+    {u"kind": u"RECORD", u"match": u"RECORD", u"numbered": False},
 ]
 ACRONYMS = set(u"IFC PCN SI CD BP AV FP ER PBS NPS CATSA FIDS GIDS ACM HVAC MEP ACC DD SD CA RFI ASI WT".split())
 
@@ -202,29 +203,47 @@ def loads(text):
     return s
 
 
-# ---- system <-> Excel (one row per code; settings in the first rows) ---------------
-SYSTEM_HEADERS = [u"code", u"name", u"stages (; separated)", u"keywords (; separated)"]
+# ---- system <-> Excel: codes and kinds in one table ------------------------------
+SYSTEM_HEADERS = [u"type", u"label", u"name", u"matches (; separated)", u"keywords (; separated)", u"numbered"]
+TYPE_CHOICES = [u"code", u"kind", u"default kind"]
 
 
 def system_rows(system):
     rows = []
     for c in system.get(u"codes", []):
-        rows.append([c.get(u"code", u""), c.get(u"name", u""), u"; ".join(c.get(u"stages", [])),
-                     u"; ".join(c.get(u"keywords", []))])
+        rows.append([u"code", c.get(u"code", u""), c.get(u"name", u""), u"; ".join(c.get(u"stages", [])),
+                     u"; ".join(c.get(u"keywords", [])), u""])
+    for k in system.get(u"kinds", []):
+        rows.append([u"kind", k.get(u"kind", u""), u"", u"; ".join(k.get(u"match", u"").split(u"|")), u"",
+                     u"yes" if k.get(u"numbered", True) else u"no"])
+    rows.append([u"default kind", system.get(u"default_kind", u"ISS"), u"used when no kind matches", u"", u"", u""])
     return rows
 
 
 def system_from_rows(rows, base=None):
     system = dict(base or suggest_system({}))
-    codes = []
+    split = lambda t: [x.strip() for x in _u(t).split(u";") if x.strip()]
+    codes, kinds = [], []
+    old_codes = dict((c.get(u"code"), c) for c in (base or {}).get(u"codes", []))
     for r in rows:
-        r = list(r) + [u""] * 4
-        code = _u(r[0]).strip().upper()
-        if not code:
+        r = [(_u(x)) for x in (list(r) + [u""] * 6)]
+        typ, label = r[0].strip().lower(), r[1].strip().upper()
+        if not label:
             continue
-        split = lambda t: [x.strip() for x in _u(t).split(u";") if x.strip()]
-        codes.append({u"code": code, u"name": _u(r[1]).strip(), u"stages": split(r[2]), u"keywords": split(r[3])})
-    system[u"codes"] = codes
-    if codes and system.get(u"fallback_code") not in [c[u"code"] for c in codes]:
-        system[u"fallback_code"] = codes[0][u"code"]
+        if typ == u"code":
+            c = {u"code": label, u"name": r[2].strip(), u"stages": split(r[3]), u"keywords": split(r[4])}
+            if old_codes.get(label, {}).get(u"keep_keywords"):
+                c[u"keep_keywords"] = True
+            codes.append(c)
+        elif typ == u"kind":
+            kinds.append({u"kind": label, u"match": u"|".join(split(r[3])) or label,
+                          u"numbered": r[5].strip().lower() not in (u"no", u"n", u"false", u"0")})
+        elif typ.startswith(u"default"):
+            system[u"default_kind"] = label
+    if codes:
+        system[u"codes"] = codes
+    if kinds:
+        system[u"kinds"] = kinds
+    if system.get(u"codes") and system.get(u"fallback_code") not in [c[u"code"] for c in system[u"codes"]]:
+        system[u"fallback_code"] = system[u"codes"][0][u"code"]
     return system

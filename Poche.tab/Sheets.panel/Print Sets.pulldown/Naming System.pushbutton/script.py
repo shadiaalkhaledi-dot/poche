@@ -89,7 +89,8 @@ def confirm_save(system, what):
 
 def edit_in_excel(system):
     X.write_table(xls, N.SYSTEM_HEADERS, N.system_rows(system),
-                  widths={0: 10, 1: 30, 2: 60, 3: 30})
+                  widths={0: 13, 1: 10, 2: 34, 3: 58, 4: 24, 5: 10},
+                  dropdowns={0: N.TYPE_CHOICES, 5: [u"yes", u"no"]})
     try:
         from System.Diagnostics import Process, ProcessStartInfo
         psi = ProcessStartInfo(xls)

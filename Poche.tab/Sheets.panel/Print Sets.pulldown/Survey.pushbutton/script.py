@@ -15,9 +15,10 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   ViewSheet.SheetNumber / .IsPlaceholder ............ db-u-v.md
   Element.Parameters, Parameter.AsString/AsValueString  db-e.md, db-n-p.md
   FilteredElementCollector.OfClass .................. db-f.md
+  Revision.GetAllRevisionIds(doc), ViewSheet.GetAllRevisionIds()  db-r.md, db-u-v.md
 """
 __title__ = "Survey"
-__doc__ = ("Read-only survey of every print set and its sheets. "
+__doc__ = ("Read-only survey of every print set, its sheets and the revisions they carry. "
            "Saves a snapshot for Claude to plan new names from.")
 
 import io
@@ -64,6 +65,28 @@ sets = sorted(DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet),
 all_sheets = sorted([s for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet)
                      if not s.IsPlaceholder], key=lambda v: v.SheetNumber)
 
+# revisions, for cross-referencing sets <-> revisions
+revisions = sorted([doc.GetElement(i) for i in DB.Revision.GetAllRevisionIds(doc)],
+                   key=lambda r: r.SequenceNumber)
+sheet_revs = dict((key(sh.Id), [key(x) for x in sh.GetAllRevisionIds()]) for sh in all_sheets)
+rev_sheets = {}
+for sid, rids in sheet_revs.items():
+    for rid in rids:
+        rev_sheets.setdefault(rid, set()).add(sid)
+
+
+def rev_info(r):
+    def g(attr):
+        try:
+            v = getattr(r, attr)
+            return v if v not in (None, u"") else u""
+        except Exception:
+            return u""
+    return {"id": key(r.Id), "sequence": r.SequenceNumber, "number": g("RevisionNumber"),
+            "date": g("RevisionDate"), "description": g("Description"), "issued": bool(g("Issued")),
+            "issued_to": g("IssuedTo"), "issued_by": g("IssuedBy")}
+
+
 sheet_sets = {}      # sheet id -> [set ids]
 snap_sets = []
 rows = []
@@ -84,6 +107,8 @@ for i, s in enumerate(sets):
     snap_sets.append({
         "id": key(s.Id), "name": s.Name, "order": order,
         "sheets": [key(sh.Id) for sh in sheets],
+        "revisions": dict(__import__("collections").Counter(
+            rid for sh in sheets for rid in sheet_revs.get(key(sh.Id), []))),
         "other_views": [{"id": key(v.Id), "name": v.Name,
                          "type": str(v.ViewType)} for v in others],
     })
@@ -136,9 +161,11 @@ if SAVE_SNAPSHOT:
             "counts": {"sets": len(sets), "sheets": len(all_sheets),
                        "sheets_in_no_set": len(loose), "empty_sets": empty_count},
             "sets": snap_sets,
+            "revisions": [rev_info(r) for r in revisions],
             "sheets": [{
                 "id": key(sh.Id), "number": sh.SheetNumber, "name": sh.Name,
                 "in_sets": sheet_sets.get(key(sh.Id), []),
+                "revisions": sheet_revs.get(key(sh.Id), []),
                 "params": param_values(sh) if INCLUDE_SHEET_PARAMS else {},
             } for sh in all_sheets],
         }
@@ -170,6 +197,41 @@ if sets:
     html.append(u'<div class="dt-rows">%s</div>' % u"".join(rows))
 else:
     html.append(u'<p class="dt-sub">This model has no saved print sets.</p>')
+
+# ---- revisions <-> print sets -------------------------------------------------
+set_sheets = dict((ss["id"], set(ss["sheets"])) for ss in snap_sets)
+set_name = dict((ss["id"], ss["name"]) for ss in snap_sets)
+rrows, unmatched = [], 0
+for r in reversed(revisions):
+    rs = rev_sheets.get(key(r.Id), set())
+    best, score = None, 0.0
+    for sid, shs in set_sheets.items():
+        if not shs or not rs:
+            continue
+        j = float(len(rs & shs)) / len(rs | shs)
+        if j > score:
+            best, score = sid, j
+    if not rs:
+        right = ui.dot("none") + u"no sheets"
+    elif best and score >= 0.999:
+        right = ui.dot("ok") + ui.esc(set_name[best])
+    elif best and score >= 0.5:
+        right = ui.dot("attention") + u"%s (%d%%)" % (ui.esc(set_name[best]), int(score * 100))
+    else:
+        right = ui.dot("attention") + u"no print set"
+        unmatched += 1
+    rrows.append(u'<div class="dt-row"><div class="dt-ico">%s</div><div class="dt-main">'
+                 u'<div class="dt-title">%s</div><div class="dt-meta">Rev %d · %s · %d sheet%s</div></div>'
+                 u'<div class="dt-right">%s</div></div>'
+                 % (ui.glyph("sheet", accent), ui.esc(r.Description or u"(no description)"),
+                    r.SequenceNumber, ui.esc(r.RevisionDate or u"no date"), len(rs),
+                    u"" if len(rs) == 1 else u"s", right))
+if revisions:
+    html.append(u'<div class="dt-label" style="cursor:pointer" onclick="var n=document.getElementById(\'dt-revs\');'
+                u'n.style.display=(n.style.display==\'none\')?\'block\':\'none\';">'
+                u'Revisions · %d · %d without a print set · click to open</div>'
+                u'<div id="dt-revs" class="dt-rows" style="display:none">%s</div>'
+                % (len(revisions), unmatched, u"".join(rrows)))
 
 if loose:
     html.append(u'<div class="dt-label">Sheets in no set · %d</div><div class="dt-card"><div class="dt-sheets" '
