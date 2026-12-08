@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0"
+    AutodeskProduct="AutoCAD"
+    ProductType="Application"
+    Name="Poche"
+    Description="Poché for AutoCAD: the AutoCAD half of Poché (works with Poché in Revit)"
+    AppVersion="0.2.0"
+    Author="Poché"
+    ProductCode="{42C1B962-21FF-45CC-BB5F-9C24649C9DD7}"
+    UpgradeCode="{B94A53AE-22A6-4E81-8019-642CF59A8EFD}">
+  <CompanyDetails Name="Poché" />
+  <Components Description="Poché for AutoCAD on Windows">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R24.0" />
+    <ComponentEntry AppName="PocheForAutoCAD"
+        Version="0.2.0"
+        ModuleName="./Contents/Poche.lsp"
+        AppDescription="Poché for AutoCAD - type POCHEHELP"
+        LoadOnAutoCADStartup="True"
+        PerDocument="True" />
+  </Components>
+</ApplicationPackage>

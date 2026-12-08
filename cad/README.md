@@ -1,27 +1,44 @@
 # Poché for AutoCAD
 
-The AutoCAD half of Poché. It works with Poché in Revit; it is not part of any other toolkit.
+The AutoCAD half of Poché, packaged as its own add-in (`Poche.bundle`), the same way as an
+Autodesk App Store plug-in. It works with Poché in Revit. An optional Claude connector sits on top.
 
-| Command | What it does | Then in Revit |
-|---|---|---|
-| `POCHEROOMS` | Pick one room number (and optionally one room name) as an example; Poché finds every room number like it, inside blocks too, asks for two grid intersections, and saves a rooms file (.csv). Nothing in the drawing changes. | Poché > Rooms > **Rooms from CAD** |
+```
+cad/
+  Poche.bundle/                  the add-in (loads with AutoCAD, adds a "Poché" ribbon tab)
+    PackageContents.xml
+    Contents/Poche.lsp           commands + the functions everything else calls
+    Contents/Poche.cuix          the ribbon tab: Help · Rooms
+    Contents/POCHE_*.png         icons
+  connector/                     optional AI layer: Claude <-> your AutoCAD (read only)
+    poche_acad_mcp.py
+    install_poche_connector.ps1
+```
 
-## Load it
-- **Once, this session:** `APPLOAD` → pick `Poche.lsp` → Load.
-- **Every time AutoCAD starts:** `APPLOAD` → *Startup Suite* → **Contents…** → Add `Poche.lsp`.
-  No administrator rights needed.
+## Install (everyone, no admin)
+Close AutoCAD, double-click **install\Add-Poche-to-AutoCAD.bat** in the shared Poché folder.
+Start AutoCAD: a **Poché** tab appears (no tab? right-click the ribbon > Show Tabs > Poché).
+Run the .bat again to update.
 
-Use `Poche.lsp` from the shared Poché folder, so updates arrive by themselves.
+## Commands
+| Ribbon | Command | What it does | Changes the drawing |
+|---|---|---|---|
+| Rooms › Rooms to Revit | `POCHEROOMS` | Pick one room number (and optionally one room name); Poché finds every room number like it, inside blocks too; click two grid intersections and type their names (as in Revit, e.g. `A/86`); saves `<drawing>_poche_rooms.csv`. Then Revit: Poché › Rooms › **Rooms from CAD**. | No |
+| Help › Help | `POCHEHELP` | Lists the commands. | No |
 
-## POCHEROOMS, step by step
-1. **Pick ONE room number** (e.g. `M74C01`). It may sit inside a block or an xref.
-   Poché learns its layer and pattern (letter, 2 digits, letter, 2 digits).
-   `Both` matches layer **and** pattern (default); `Layer` or `Pattern` loosen it.
-2. **Pick ONE room name**, or press Enter if the drawing has none. Each number gets the nearest name.
-3. **Two grid intersections** (Intersection snap), far apart, and their grid names, e.g. `A/86` and `K/74`.
-   Revit finds the same intersections by name, so use names exactly as they are in Revit.
-4. **Level** (optional): the Revit level name, or Enter to choose in Revit.
-5. **Save** the rooms file. Put it in the Poché exchange folder, or pick it in Revit.
+## The Claude connector (optional)
+For people who use Claude: it lets Claude read your open drawing and do the POCHEROOMS steps with you.
+It calls the same Poché functions as the ribbon, it is **read only** (never changes or saves a drawing),
+and the only file it writes is a `*_poche_rooms.csv`.
+
+Install once (no admin):
+```
+powershell -ExecutionPolicy Bypass -File "<Poché folder>\cad\connector\install_poche_connector.ps1"
+```
+Then quit and restart Claude, open AutoCAD with a drawing, and ask: *Check the poche-autocad status.*
+
+Tools: `status`, `drawings`, `text_layers` (which layer holds the room numbers), `pick_point`
+(you click, e.g. a grid intersection), `export_rooms`, `read_rooms_file`.
 
 ## The rooms file
 ```
