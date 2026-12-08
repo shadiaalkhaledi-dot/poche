@@ -178,9 +178,23 @@ if loose:
                     % (ui.esc(sh.SheetNumber), ui.esc(sh.Name)) for sh in loose)))
 
 if snap_path:
-    html.append(u'<div class="dt-label">For Claude</div><div class="dt-card"><div class="dt-pre">'
-                u'Snapshot saved:\n%s\n\nTell Claude "survey saved" and it will read it from there.'
-                u'</div></div>' % ui.esc(snap_path))
+    ask = (u"Read my Poché print-set snapshot:\n%s\n\n"
+           u"Sort the print sets into groups and propose one naming scheme, following "
+           u"https://github.com/shadiaalkhaledi-dot/poche/blob/main/docs/PLAN_FORMAT.md . "
+           u"Show me the scheme first, then write the plan CSV next to the snapshot as "
+           u"printsets_%s_plan.csv so I can load it in Poché > Print Sets > Organize."
+           % (snap_path, os.path.splitext(os.path.basename(snap_path))[0][len(u"printsets_"):]))
+    copied = False
+    try:
+        script.clipboard_copy(ask)
+        copied = True
+    except Exception:
+        pass
+    html.append(u'<div class="dt-label">For Claude</div><div class="dt-card"><div class="dt-pre">%s'
+                u'</div></div>' % ui.esc(ask))
+    html.append(u'<div class="dt-foot">%s</div>' % (
+        u"This request is on your clipboard. Paste it into Claude (with the exchange folder connected)."
+        if copied else u"Copy the request above into Claude (with the exchange folder connected)."))
 html.append(ui.footer([u"ViewSheetSet", u"ViewSheet", u"Parameter", u"FilteredElementCollector"]))
 html.append(u'</div>')
 

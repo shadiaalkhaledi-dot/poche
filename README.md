@@ -15,15 +15,13 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 
 ## Install (Windows, pyRevit already installed)
 
-1. Get a **read token** for this repository from Shadi.
-2. Download `install/Install-Poche.bat` and double-click it. Paste the token when asked.
+1. Shadi sends you a link to **Install-Poche.cmd** and a **key**.
+2. Run the installer. A small Poché window asks for the key: paste it, click **Install**.
 3. In Revit: **pyRevit → Reload**. The **Poché** tab appears.
 
-Or from a terminal:
-
-```
-pyrevit extend ui Poche https://github.com/shadiaalkhaledi-dot/poche.git --token=<token> --persist-credentials
-```
+Making keys (owner only): run `admin/New-Poche-Key.cmd`. It asks who the key is for, opens
+GitHub's token page pre-filled (read-only, expiry), tests the new key, and copies a
+ready-to-send message. It logs name, date and the key's last 4 characters, never the key.
 
 ## Update
 
@@ -33,6 +31,8 @@ pyrevit extend ui Poche https://github.com/shadiaalkhaledi-dot/poche.git --token
 Poché does not check for updates when Revit starts: pyRevit's guidance is that extensions make no network calls on load, so Revit starts fast.
 
 ## Where files go
+
+Survey also copies a ready-made request for Claude to your clipboard; the plan format is in `docs/PLAN_FORMAT.md`.
 
 Snapshots and plans go to `C:\Users\<you>\Poche\exchange\` (or the `POCHE_EXCHANGE` environment variable).
 They contain model data, so they never go into this repository.
