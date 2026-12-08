@@ -21,8 +21,9 @@ Poché is shared like the DIALOG DT Crash Kit: a synced folder plus a one-click 
 2. In the synced folder, double-click **Add-Poche-to-Revit.bat**.
 3. In Revit: **pyRevit → Reload**. The **Poché** tab appears.
 
-Owner: `admin/Publish-Poche.bat` copies the working copy into the shared folder
-(never `exchange`, `sources` or `.git`). Colleagues get it on their next Reload.
+Owner: `admin/Publish-Poche.bat` (one click) commits and pushes to GitHub, then copies the
+extension into the shared folder (never `.git`, `admin`, `tests`, `docs`, `exchange`, `sources`).
+Colleagues get it the next time Revit starts.
 
 Optional, for people who should install from GitHub instead: `install/Install-Poche.cmd`
 with a read key made by `admin/New-Poche-Key.cmd`. The key register lives in the owner's

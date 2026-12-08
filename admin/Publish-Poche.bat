@@ -1,15 +1,16 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title Poche - publish to the shared folder
+title Poche - publish
 REM ==========================================================================
-REM  Publish-Poche.bat   (owner only)
-REM  Copies your working Poche (the folder above this one) into the shared
-REM  folder colleagues sync. They get it on their next pyRevit Reload.
-REM  Never copies: exchange (model data), sources, .git, __pycache__.
+REM  Publish-Poche.bat   (owner only; lives in Poche.extension\admin)
+REM  One click:
+REM    1. backs up your working Poche to GitHub (git commit + push)
+REM    2. copies it into the shared OneDrive folder colleagues sync
+REM  Never published: .git, admin, tests, docs, exchange, sources, caches.
 REM  The shared folder location is remembered in %APPDATA%\Poche\publish-path.txt
 REM ==========================================================================
 
-for %%I in ("%~dp0..") do set "SRC=%%~fI"
+for %%I in ("%~dp0..") do set "EXT=%%~fI"
 set "CFG=%APPDATA%\Poche\publish-path.txt"
 if not exist "%APPDATA%\Poche\" mkdir "%APPDATA%\Poche"
 
@@ -22,36 +23,56 @@ echo.
 echo  ==============================================================
 echo    POCHE - publish
 echo  ==============================================================
-echo    From : %SRC%\Poche.extension
-echo    To   : %DEST%
+echo    Working copy : %EXT%
+echo    Shared folder: %DEST%
 echo.
-set "NEWDEST="
-set /p "NEWDEST=   Press Enter to publish there, or paste another folder: "
-if defined NEWDEST set "DEST=%NEWDEST:"=%"
-
-if not exist "%SRC%\Poche.extension\" (
-  echo    Can't find Poche.extension in %SRC%.
+if not exist "%EXT%\Poche.tab\" (
+  echo    This file must sit in Poche.extension\admin. Can't find Poche.tab.
   pause & exit /b 1
 )
-if not exist "%DEST%\" mkdir "%DEST%"
+set "NEWDEST="
+set /p "NEWDEST=   Enter to use that shared folder, or paste another: "
+if defined NEWDEST set "DEST=%NEWDEST:"=%"
 >"%CFG%" echo %DEST%
 
-robocopy "%SRC%\Poche.extension" "%DEST%\Poche.extension" /MIR /XD .git __pycache__ exchange sources /XF *.pyc /NFL /NDL /NJH /NJS /NP >nul
+REM ---- 1. GitHub backup -------------------------------------------------------
+if not exist "%EXT%\.git\" (
+  echo    [GitHub] skipped: this folder is not linked to GitHub yet.
+  goto SHARE
+)
+set "MSG="
+set /p "MSG=   What changed? (one line, Enter for 'Publish'): "
+if not defined MSG set "MSG=Publish"
+git -C "%EXT%" add -A
+git -C "%EXT%" diff --cached --quiet
+if errorlevel 1 (
+  git -C "%EXT%" commit -q -m "%MSG%"
+) else (
+  echo    [GitHub] no new changes to save.
+)
+git -C "%EXT%" push -q
+if errorlevel 1 (
+  echo    [GitHub] push FAILED. Your work is saved locally; try Publish again later.
+) else (
+  echo    [GitHub] backed up.
+)
+
+:SHARE
+REM ---- 2. shared folder ---------------------------------------------------------
+if not exist "%DEST%\" mkdir "%DEST%"
+robocopy "%EXT%" "%DEST%\Poche.extension" /MIR /XD .git __pycache__ admin tests docs install exchange sources /XF *.pyc .gitignore /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 (
-  echo    Copy failed. Is the shared folder open or read-only?
+  echo    [Shared] copy FAILED. Is the shared folder open or read-only?
   pause & exit /b 1
 )
-copy /y "%SRC%\Add-Poche-to-Revit.bat" "%DEST%\Add-Poche-to-Revit.bat" >nul
-copy /y "%SRC%\README-Poche.txt" "%DEST%\README-Poche.txt" >nul 2>&1
->"%DEST%\Poche.extension\VERSION.txt" echo Published %DATE% %TIME% by %USERNAME%
+copy /y "%EXT%\install\Add-Poche-to-Revit.bat" "%DEST%\Add-Poche-to-Revit.bat" >nul
+copy /y "%EXT%\install\README-Poche.txt" "%DEST%\README-Poche.txt" >nul
+>"%DEST%\Poche.extension\VERSION.txt" echo Published %DATE% %TIME%: %MSG%
+echo    [Shared] published to %DEST%
 
 echo.
-echo    DONE. Published to %DEST%
-echo.
-echo    First time only: share that folder in OneDrive
-echo      right-click ^> Share ^> People in DIALOG ^> Can view
-echo    Colleagues: Add shortcut to My files, then run Add-Poche-to-Revit.bat.
-echo    Everyone else just Reloads to get this version.
+echo    DONE. Colleagues get this version next time Revit starts (or on Reload).
+echo    First time only: share %DEST% in OneDrive ^> People in DIALOG ^> Can view
 echo.
 pause
 exit /b 0
