@@ -54,7 +54,9 @@ echo    Poche is already set up for %USERNAME%. Nothing to do here.
 REM  Poche for AutoCAD comes with it (Revit also keeps it updated at every start).
 set "ACADSRC=%EXT_PARENT%\Poche.extension\cad\Poche.bundle"
 set "ACADDEST=%APPDATA%\Autodesk\ApplicationPlugins\Poche.bundle"
-if exist "%ACADSRC%\PackageContents.xml" if exist "%APPDATA%\Autodesk\" (
+set "HASACAD="
+for /d %%D in ("%APPDATA%\Autodesk\AutoCAD*") do set "HASACAD=1"
+if exist "%ACADSRC%\PackageContents.xml" if defined HASACAD (
   robocopy "%ACADSRC%" "%ACADDEST%" /E /NFL /NDL /NJH /NJS /NP >nul
   echo    Poche for AutoCAD is installed too: a Poche tab appears next time AutoCAD starts.
 )

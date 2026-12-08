@@ -17,9 +17,9 @@ def _sync_autocad_bundle():
     autodesk = os.path.join(appdata, "Autodesk")
     if not (os.path.isdir(src) and os.path.isdir(autodesk)):
         return
-    # only where AutoCAD is (or was) installed for this user
-    if not any(n.lower().startswith("autocad") for n in os.listdir(autodesk)) and \
-            not os.path.isdir(os.path.join(autodesk, "ApplicationPlugins")):
+    # only where AutoCAD is installed for this user (Revit alone also has an Autodesk folder)
+    if not any(n.lower().startswith("autocad") and os.path.isdir(os.path.join(autodesk, n))
+               for n in os.listdir(autodesk)):
         return
     dest = os.path.join(autodesk, "ApplicationPlugins", "Poche.bundle")
     for root, dirs, files in os.walk(src):
