@@ -14,6 +14,7 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Print Sets ▼ Organize | Rename, prefix, suffix, find & replace, tidy or delete print sets, by hand or from an Excel plan. Preview, progress bar, one undo step, all-or-nothing. |
 | Sheets | Print Sets ▼ Create from Revision | Pick a revision (searchable); one window with Prefix · Name · Description, suggested from the revision, its sheets' collection or Stage, and the project's naming system. Codes and kinds are one-click chips; typing anything also works. |
 | Sheets | Print Sets ▼ Naming System | This project's naming system, defined by a person (never guessed): in Excel, or in a key schedule `POCHÉ - NAMING SYSTEM` edited in Revit. Its codes and kinds become chips wherever print sets are named. |
+| Sheets | Rename Views | Views on sheets become `<prefix> - <current name>`, one prefix per sheet collection typed in a table. The current name goes into Title on Sheet first (only where it's empty), so sheets print the same. Preview, one undo step. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 

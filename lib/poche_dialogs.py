@@ -527,3 +527,71 @@ def pick(rows, title, message=None, multiselect=False, button=u"Use", noun=u"ite
               message=message, eyebrow=eyebrow, section=section, width=width)
     w.ShowDialog()
     return w.result
+
+
+# ---- fill_in: a table with one text box per row --------------------------------------
+class _Fill(PocheWindow):
+    """rows: [(key, label, sub, default)]. One text box per row; a grey line under it shows
+    what the text makes (example(key, text) -> preview text)."""
+
+    def __init__(self, rows, title, button, column, example, **kw):
+        self.keys, self.example = [], example
+        rx = []
+        for i, r in enumerate(rows):
+            key, label, sub, default = (list(r) + [None] * 4)[:4]
+            self.keys.append((key, default or u""))
+            rx.append(
+                u'<Grid Margin="0,0,0,2"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/>'
+                u'<ColumnDefinition Width="170"/></Grid.ColumnDefinitions>'
+                u'<StackPanel Margin="0,4,14,8"><TextBlock Text="%s" FontSize="14" Foreground="#1B2430" '
+                u'TextTrimming="CharacterEllipsis"/><TextBlock Text="%s" FontSize="12" Foreground="#8A8E95" '
+                u'Margin="0,2,0,0"/><TextBlock x:Name="ex_%d" FontSize="12" Foreground="#5D6168" '
+                u'TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/></StackPanel>'
+                u'<TextBox x:Name="in_%d" Grid.Column="1" FontSize="14" VerticalAlignment="Top" Margin="0,4,0,0"/>'
+                u'</Grid>' % (esc(label), esc(sub or u""), i, i))
+        head = (u'<Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/>'
+                u'<ColumnDefinition Width="170"/></Grid.ColumnDefinitions>'
+                u'<TextBlock Text="%s" Foreground="#8A8E95" FontFamily="Jost, Segoe UI" FontSize="10.5"/>'
+                u'<TextBlock Grid.Column="1" Text="%s" Foreground="#8A8E95" FontFamily="Jost, Segoe UI" '
+                u'FontSize="10.5"/></Grid>' % (esc(spaced(u"Sheet collection")), esc(spaced(column))))
+        body = (u'<StackPanel>%s<Border Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" '
+                u'CornerRadius="10" Padding="16,10"><ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto">'
+                u'<ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource Thin}"/>'
+                u'</ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer></Border></StackPanel>'
+                % (head, u"".join(rx)))
+        PocheWindow.__init__(self, title, body, [(u"no_b", u"Cancel", u"secondary"), (u"ok_b", button, u"primary")],
+                             **kw)
+        self.no_b.Click += self._cancel
+        self.ok_b.Click += lambda s, a: self.accept()
+        for i, (key, default) in enumerate(self.keys):
+            tb = getattr(self, "in_%d" % i)
+            tb.TextChanged += self._changed
+            tb.Text = default
+            self._show(i)
+        if self.keys:
+            self.in_0.Focus()
+
+    def _changed(self, sender, args):
+        for i in range(len(self.keys)):
+            if getattr(self, "in_%d" % i) is sender:
+                self._show(i)
+
+    def _show(self, i):
+        t = getattr(self, "in_%d" % i).Text
+        if self.example is not None:
+            getattr(self, "ex_%d" % i).Text = self.example(self.keys[i][0], t.strip())
+
+    def values(self):
+        return dict((k, getattr(self, "in_%d" % i).Text.strip()) for i, (k, _d) in enumerate(self.keys))
+
+    def accept(self):
+        self.done(self.values())
+
+
+def fill_in(rows, title, message=None, button=u"Next", column=u"Prefix", example=None,
+            eyebrow=u"Sheets", section="sheets", width=640):
+    """rows: [(key, label, sub, default)]. Returns {key: text} (stripped), or None if closed."""
+    w = _Fill(rows, title, button, column, example, message=message, eyebrow=eyebrow, section=section,
+              width=width)
+    w.ShowDialog()
+    return w.result

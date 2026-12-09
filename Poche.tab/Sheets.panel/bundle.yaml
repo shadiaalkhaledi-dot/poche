@@ -8,3 +8,6 @@ background_dark:
   panel: '#3a2a24'
   title: '#a5441f'
   slideout: '#3a2a24'
+layout:
+  - Print Sets
+  - Rename Views

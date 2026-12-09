@@ -318,6 +318,29 @@ for sec in ("sheets", "help", "families", "#123456"):
     D.notice(u'Quote " & <tag> \u00e9', u"Line 1\nLine 2", detail=u"a\\b", section=sec)
 print("XAML CHECKS PASSED (%d windows)" % len(SHOWN))
 
+# ---- fill_in: prefix per sheet collection --------------------------------------------
+def fill(w):
+    assert w.in_0.Text == u"WT9C"                       # default shows
+    assert w.ex_0.Text == u"e.g. WT9C - LEVEL 2", w.ex_0.Text
+    w.in_1.Text = u"  WT12C "
+    assert w.ex_1.Text == u"e.g. WT12C - LEVEL 2"
+    assert w.ex_2.Text == u"e.g. Left as it is"
+    press(w, Key.Enter)
+
+
+SCRIPT.append(fill)
+import poche_viewnames as VN          # noqa: E402
+got = D.fill_in([(u"c9", u"90% REVIEW - ZONE 9C", u"3 sheets · 5 views", u"WT9C"),
+                 (u"c12", u"90% REVIEW & <12C>", u"1 sheet · 1 view", None),
+                 (u"none", u"(no sheet collection)", u"", u"")],
+                u"Prefix for each sheet collection", message=u"m",
+                example=lambda k, t: u"e.g. " + VN.example(t, u"LEVEL 2"))
+assert got == {u"c9": u"WT9C", u"c12": u"WT12C", u"none": u""}, got
+SCRIPT.append(lambda w: click(w.no_b))
+assert D.fill_in([(u"a", u"A", None, None)], u"T") is None
+print("FILL_IN PASSED")
+
+
 # ---- Create from Revision: the real window class, fake revision -----------------------
 import collections                    # noqa: E402
 import poche_naming as N              # noqa: E402
