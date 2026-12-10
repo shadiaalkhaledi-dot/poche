@@ -4,11 +4,11 @@
 Sheet Collections arrived in Revit 2025 (ViewSheet.SheetCollectionId, SheetCollection
 element). Where a project uses them they are the clearest grouping, so they are
 matched before Stage. Where it doesn't (or on older Revit), everything still works
-from poche_names import name_of
 from Stage alone.
 
 API (Revit API 25.5): ViewSheet.SheetCollectionId, SheetCollection, ElementId.InvalidElementId
 """
+from poche_names import name_of
 import collections
 
 from pyrevit import DB

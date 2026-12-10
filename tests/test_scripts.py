@@ -42,3 +42,14 @@ for path in scripts + libs:
                 continue
             raise AssertionError("%s line %d: read names with name_of(), not .Name" % (path, i + 1))
 print("NAME READ CHECKS PASSED")
+
+# name_of() must be really imported (an import line once landed inside a docstring: NameError in Rename Views)
+import ast as _ast
+for path in scripts + libs:
+    src = open(path, encoding="utf-8").read()
+    tree = _ast.parse(src)
+    calls = [n for n in _ast.walk(tree) if isinstance(n, _ast.Call) and getattr(n.func, "id", None) == "name_of"]
+    if calls and not path.endswith("poche_names.py"):
+        assert any(isinstance(n, _ast.ImportFrom) and n.module == "poche_names" for n in tree.body), \
+            "%s calls name_of() without importing it" % path
+print("IMPORT CHECKS PASSED")

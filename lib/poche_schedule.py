@@ -10,7 +10,6 @@ One row per code / kind:
   Poché Keywords  words in a revision description that mean this code          (; separated)
 
 Needs 4 text project parameters on the schedule's category (created once,
-from poche_names import name_of
 from a temporary shared-parameter file; the user's own file is restored).
 A key schedule also gives that category's elements a key parameter; Poché
 uses a category the project barely uses (see CATEGORY_PREFERENCE).
@@ -22,6 +21,7 @@ Application.SharedParametersFilename / OpenSharedParameterFile, DefinitionGroups
 ExternalDefinitionCreationOptions(name, SpecTypeId.String.Text), Create.NewInstanceBinding,
 BindingMap.Insert(Definition, Binding, GroupTypeId.Data).
 """
+from poche_names import name_of
 import io
 import os
 import tempfile

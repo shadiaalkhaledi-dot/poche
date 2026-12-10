@@ -8,6 +8,7 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 | Rule | Why | Enforced |
 |---|---|---|
 | Read element names with `name_of(el)` from `lib/poche_names.py`, never `el.Name`. Setting a name (`view.Name = ...`) and `param.Definition.Name` are fine. | IronPython raises `AttributeError: Name` on some elements, element types above all (RevitLinkType broke Sheet Clash, 10 Dec 2026). | **tested** |
+| A tool that calls `name_of()` imports it at the top of the file (`from poche_names import name_of`), after the docstring, never inside it. | An import pasted into a docstring is just text: `NameError: name_of` (Rename Views, 10 Dec 2026). | **tested** |
 | Never `DB.Element.Name.GetValue(...)`. | `'getset_descriptor' object has no attribute 'GetValue'` (Check Rooms, Dec 2026). | **tested** |
 | Read `PrintManager.ViewSheetSetting` only after `PrintRange = PrintRange.Select`. | Revit throws "only available when user choose Select of Print Range" (Create from Revision). | **tested** |
 | No f-strings, no `print(..., end=)`, no `nonlocal`, no type hints. Use `u"..."` for text and `%` formatting. | IronPython 2.7 is Python 2. | review |
