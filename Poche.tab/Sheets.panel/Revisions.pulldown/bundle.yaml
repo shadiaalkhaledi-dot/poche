@@ -1,4 +1,5 @@
 title: Revisions
-tooltip: "Revision tools. Combine Revisions moves the clouds of several revisions onto one, so sheets list one revision instead of many."
+tooltip: "Revision cloud tools. Both add new clouds and never delete or move existing ones. Combine Clouds: one cloud per view from the chosen revisions' outlines. Wrap Clouds: one rectangle per view around them."
 layout:
-  - Combine Revisions
+  - Combine Clouds
+  - Wrap Clouds

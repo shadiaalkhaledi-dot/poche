@@ -1,60 +1,67 @@
 # -*- coding: utf-8 -*-
-"""Combine revisions: point clouds (and sheets' hand-added revisions) at one target revision.
+"""Revision clouds: the pure part of Combine Clouds and Wrap Clouds (no Revit, testable on its own).
 
-Pure Python (no Revit), so it can be tested on its own. The button script reads the model and applies
-what plan() returns. Nothing is copied: each existing cloud keeps its sketch, type, comments and the
-revision tags attached to it; only its revision changes (RevisionCloud.RevisionId).
+Both tools ADD clouds. They never delete, move or re-assign an existing cloud or revision.
+  Combine Clouds: in each view, one new cloud on the target revision drawn from the outlines of the
+                  chosen revisions' clouds in that view (same shapes, one element).
+  Wrap Clouds:    in each view, one new rectangular cloud on the target revision around all of them.
+A cloud belongs to one view (or sits on a sheet directly), so there is one new cloud per view.
 """
 
+MM_PER_FT = 304.8
 
-def plan(revisions, clouds, sheet_extra, sources, target, sheets=None, held=()):
-    """revisions: {rev_id: {"label", "issued"}}
-    clouds: [{"id", "rev", "sheets": [sheet ids it can appear on]}]   (legend clouds already left out)
-    sheet_extra: {sheet_id: [rev ids added by hand in Revisions on Sheet]}
-    sources: rev ids to combine; target: the rev id they go into
-    sheets: None = whole project, else only clouds that appear on these sheets (and those sheets' lists)
-    held: rev ids that still have something this tool doesn't move (clouds in legends): never "emptied"
 
-    Returns {"clouds": [cloud ids to move], "elsewhere": {cloud id: [other sheet ids it also shows on]},
-             "extra": {sheet id: new hand-added list}, "unissue": [issued rev ids that must be opened],
-             "emptied": [source rev ids left with no clouds and on no sheet list (whole project only)],
-             "per_sheet": {sheet id: count of clouds moving there}}"""
-    src = set(sources) - set([target])
+def group(clouds, sources, sheets=None):
+    """clouds: [{"id", "rev", "view", "sheets": [sheet ids it shows on]}]   (legend clouds already left out)
+    sources: rev ids whose clouds are gathered (the target is never among them)
+    sheets: None = whole project, else only clouds that show on one of these sheets
+
+    Returns {"views": {view id: [cloud ids]}, "order": [view ids, first seen first],
+             "revs": {view id: [rev ids present, sorted]}, "per_sheet": {sheet id: number of new clouds}}"""
+    src = set(sources)
     scope = None if sheets is None else set(sheets)
-    move, elsewhere, per_sheet = [], {}, {}
+    views, order, revs, per_sheet, view_sheets = {}, [], {}, {}, {}
     for c in clouds:
         if c["rev"] not in src:
             continue
         on = set(c["sheets"])
         if scope is not None and not (on & scope):
             continue
-        move.append(c["id"])
-        for s in on:
+        v = c["view"]
+        if v not in views:
+            views[v] = []
+            order.append(v)
+            revs[v] = set()
+            view_sheets[v] = set()
+        views[v].append(c["id"])
+        revs[v].add(c["rev"])
+        view_sheets[v] |= on
+    for v in order:
+        for s in view_sheets[v]:
             per_sheet[s] = per_sheet.get(s, 0) + 1
-        if scope is not None and on - scope:
-            elsewhere[c["id"]] = sorted(on - scope)
-    extra = {}
-    for s, revs in sheet_extra.items():
-        if scope is not None and s not in scope:
-            continue
-        if any(r in src for r in revs):
-            new = []
-            for r in revs:
-                r = target if r in src else r
-                if r not in new:
-                    new.append(r)
-            extra[s] = new
-    touched = set(r for r in src if any(c["rev"] == r for c in clouds if c["id"] in set(move)))
-    touched |= set(r for s in extra for r in sheet_extra[s] if r in src)
-    unissue = [r for r in sorted(touched | (set([target]) if (move or extra) else set()))
-               if revisions.get(r, {}).get("issued")]
-    emptied = []
-    if scope is None:
-        moving = set(move)
-        for r in sorted(src):
-            left = [c for c in clouds if c["rev"] == r and c["id"] not in moving]
-            on_lists = [s for s, revs in sheet_extra.items() if r in revs and s not in extra]
-            if not left and not on_lists and r not in set(held):
-                emptied.append(r)
-    return {"clouds": move, "elsewhere": elsewhere, "extra": extra, "unissue": unissue,
-            "emptied": emptied, "per_sheet": per_sheet}
+    return {"views": views, "order": order, "revs": dict((v, sorted(r)) for v, r in revs.items()),
+            "per_sheet": per_sheet}
+
+
+def pad_ft(scale, mm=5.0):
+    """Margin around a wrap: `mm` on paper, in model feet for a view at 1:scale (sheets: scale 1)."""
+    return mm / MM_PER_FT * max(1, scale or 1)
+
+
+def box(points, pad=0.0):
+    """points: [(u, v)] in the view's own plane. Returns (u0, v0, u1, v1) grown by pad on every side."""
+    us = [p[0] for p in points]
+    vs = [p[1] for p in points]
+    return (min(us) - pad, min(vs) - pad, max(us) + pad, max(vs) + pad)
+
+
+def corners(b):
+    """The rectangle as 4 corners, anticlockwise from bottom-left, ready to join into 4 lines."""
+    u0, v0, u1, v1 = b
+    return [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+
+
+def paper_mm(b, scale):
+    """Printed size of a wrap box, (width, height) in mm, for a view at 1:scale."""
+    s = float(max(1, scale or 1))
+    return ((b[2] - b[0]) * MM_PER_FT / s, (b[3] - b[1]) * MM_PER_FT / s)
