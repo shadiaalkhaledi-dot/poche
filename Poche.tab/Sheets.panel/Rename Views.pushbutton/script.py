@@ -91,8 +91,13 @@ except Exception:
 
 
 def suggest(col):
+    """Pre-filled only when there's a reason: last time's prefix, the tag the views already carry, or the
+    naming system's code. Otherwise empty, and an empty box leaves the collection alone."""
     if remembered.get(col):
         return remembered[col]
+    seen = VN.detect_prefix([it[u"name"] for it in per_col[col]])
+    if seen:
+        return seen
     if system and N and col != VN.NO_COLLECTION:
         c, why = N.resolve_code(system, u"", {}, {col: 1})
         if c and why.startswith(u"sheet collection"):
@@ -100,19 +105,36 @@ def suggest(col):
     return u""
 
 
-def sample(col):
+def sample(col, prefix):
+    """A view this prefix would actually change, else the first one."""
+    p, _bad = VN.clean_prefix(prefix)
+    for it in per_col[col]:
+        if p and not VN.has_prefix(it[u"name"], p):
+            return it[u"name"]
     return per_col[col][0][u"name"]
+
+
+def live(col, typed):
+    """The grey line under each box: what this prefix will do to this collection."""
+    names = [it[u"name"] for it in per_col[col]]
+    todo, have = VN.tally(names, typed)
+    if not VN.clean_prefix(typed)[0]:
+        return u"Skipped: left as it is"
+    if not todo:
+        return u"All %d already have it: nothing to rename" % have
+    return u"%d to rename%s · e.g. %s" % (todo, (u" · %d already have it" % have) if have else u"",
+                                       VN.example(typed, sample(col, typed)))
 
 
 rows = [(c, c, u"%d sheet%s · %d view%s" % (sheet_count.get(c, 0), u"" if sheet_count.get(c, 0) == 1 else u"s",
                                           len(per_col[c]), u"" if len(per_col[c]) == 1 else u"s"), suggest(c))
         for c in cols]
 got = D.fill_in(rows, u"Prefix for each sheet collection",
-                message=u"Views become  <prefix> - <current name>. Leave a prefix empty to leave that collection "
-                        u"alone. Each current name goes into Title on Sheet first (where it's empty), so the "
-                        u"sheets don't change.",
+                message=u"Views become  <prefix> - <current name>. Empty = skip that collection. Views that already "
+                        u"carry the prefix (TP4.2 - …, CD_TP2_…) are left as they are. Each current name goes into "
+                        u"Title on Sheet first (where it's empty), so the sheets don't change.",
                 button=u"Preview", column=u"Prefix",
-                example=lambda col, t: u"e.g. " + VN.example(t, sample(col)),
+                example=live,
                 eyebrow=u"Rename Views", section=SEC)
 if got is None:
     script.exit()

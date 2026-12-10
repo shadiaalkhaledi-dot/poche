@@ -44,4 +44,12 @@ assert p3[0][u"status"] == u"already" and p3[1][u"new"] == u"X - PLAN (2)"
 assert VN.clean_prefix(u" WT{9}C - ") == (u"WT9C", u"{}")
 assert VN.clean_prefix(u"") == (u"", u"")
 assert VN.example(u"WT9C", u"PLAN") == u"WT9C - PLAN" and VN.example(u"", u"PLAN") == u"Left as it is"
+# names that already carry the package, in other shapes, are left alone (no "TP - TP4.2 - ...")
+p6 = VN.plan([it(1, u"TP4.2 - PLAN DETAIL 1", u"P42"), it(2, u"CD_TP2_DEMO_DEPARTURES", u"P2"), it(3, u"LEVEL 1", u"P42")],
+             {u"P42": u"TP", u"P2": u"TP2"})
+assert [r[u"status"] for r in p6] == [u"already", u"already", u"rename"], [r[u"status"] for r in p6]
+assert VN.has_prefix(u"STP4 X", u"TP4") is False and VN.has_prefix(u"cd_tp2_x", u"TP2") is True
+assert VN.detect_prefix([u"TP4.2 - A", u"TP4.2 - B", u"TP4.2_C", u"LEVEL 1"]) == u"TP4.2"
+assert VN.detect_prefix([u"LEVEL 1", u"LEVEL 2", u"TP4.2 - A"]) == u""
+assert VN.tally([u"TP4.2 - A", u"B"], u"TP4.2") == (1, 1) and VN.tally([u"A"], u"") == (0, 0)
 print("VIEWNAMES PASSED")

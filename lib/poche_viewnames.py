@@ -9,6 +9,8 @@ Pure Python: no Revit here, so it can be tested on its own. The button script fe
 plain dicts and applies what it returns.
 """
 
+import re
+
 SEP = u" - "
 NO_COLLECTION = u"(no sheet collection)"
 # characters Revit refuses in view names
@@ -34,6 +36,43 @@ def strip_prefix(name, prefixes):
     return name, None
 
 
+def has_prefix(name, prefix):
+    """True when the name already carries the prefix: at the start ('TP4.2 - PLAN' for TP4.2, and for TP),
+    or as a whole word anywhere ('CD_TP2_DEMO_...' for TP2). Case doesn't matter."""
+    n, p = (name or u"").strip().upper(), (prefix or u"").strip().upper()
+    if not p:
+        return False
+    if n.startswith(p):
+        return True
+    return re.search(u"(?<![A-Z0-9])%s(?![A-Z0-9])" % re.escape(p), n) is not None
+
+
+LEAD = re.compile(u"^\\s*([A-Za-z]{1,6}\\d+(?:\\.\\d+)*)(?=\\s*[-_ ])")
+
+
+def detect_prefix(names, share=0.5):
+    """The tag most of a collection's views already start with (TP4.2 in 'TP4.2 - PLAN DETAIL 1'), or ''."""
+    counts = {}
+    for n in names:
+        m = LEAD.match(n or u"")
+        if m:
+            k = m.group(1).upper()
+            counts[k] = counts.get(k, 0) + 1
+    if not counts or not names:
+        return u""
+    tag, n = sorted(counts.items(), key=lambda kv: -kv[1])[0]
+    return tag if float(n) / len(names) >= share else u""
+
+
+def tally(names, prefix):
+    """(to rename, already have it) for one collection with this prefix."""
+    p, _bad = clean_prefix(prefix)
+    if not p:
+        return 0, 0
+    have = len([n for n in names if has_prefix(n, p)])
+    return len(names) - have, have
+
+
 def plan(items, prefixes, old_prefixes=None, other_names=()):
     """items: [{id, name, title, collection}]  (title = Title on Sheet, '' when empty)
     prefixes: {collection: prefix}  ('' or missing = leave that collection alone)
@@ -55,8 +94,8 @@ def plan(items, prefixes, old_prefixes=None, other_names=()):
         else:
             base, found = strip_prefix(it[u"name"], [p] + list(old_prefixes.get(it[u"collection"], [])))
             r[u"base"] = base
-            if found == p:
-                r.update(new=None, set_title=None, status=u"already", note=u"already starts with " + p + SEP)
+            if found == p or (found is None and has_prefix(it[u"name"], p)):
+                r.update(new=None, set_title=None, status=u"already", note=u"already has " + p)
             else:
                 r.update(status=u"rename", note=(u"replaces " + found + SEP) if found else u"")
         out.append(r)
