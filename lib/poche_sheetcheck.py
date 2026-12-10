@@ -229,8 +229,11 @@ def check(run, settings, labelled_runs=None):
                 if diff:
                     flag(u"NUM-DUP-X", s[u"model"], s[u"uid"], u"%s also in %s" % (
                         s[u"number"], u", ".join(sorted(set(info[o[u"model"]][u"model"][u"name"] for o in diff)))))
-    usage = padding_usage([s[u"number"] for s in run[u"sheets"]] +
-                          [s[u"number"] for r in (labelled_runs or []) for s in r[u"sheets"]])
+    # leading zeros: judged against how each MODEL writes its numbers (consultants differ: A00.8.02 vs A0.8.02)
+    per_model = {}
+    for s in run[u"sheets"] + [s for r in (labelled_runs or []) for s in r[u"sheets"]]:
+        per_model.setdefault(s[u"model"], []).append(s[u"number"])
+    usage_of = dict((k, padding_usage(v)) for k, v in per_model.items())
     for s in run[u"sheets"]:
         mi = info[s[u"model"]]
         pd = discipline_of_prefix(prefix(s[u"number"]), disciplines)
@@ -238,7 +241,7 @@ def check(run, settings, labelled_runs=None):
         if mi[u"discipline"] and pd and pd != mi[u"discipline"]:
             flag(u"DISC-PREFIX", s[u"model"], s[u"uid"], u"%s reads as %s; model is %s" % (
                 s[u"number"], pd, mi[u"discipline"]))
-        probs = fmt_problems(s[u"number"], pattern, usage)
+        probs = fmt_problems(s[u"number"], pattern, usage_of.get(s[u"model"]))
         if probs:
             flag(u"NUM-FMT", s[u"model"], s[u"uid"], u"%s: %s" % (s[u"number"], u", ".join(probs)))
         if mi[u"blocks"] and not any(_in_block(s[u"norm"], b) for b in mi[u"blocks"]):
