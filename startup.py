@@ -41,3 +41,59 @@ try:
     _sync_autocad_bundle()
 except Exception:
     pass
+
+
+# ---- panel-name line (the design board's coloured line above each panel name) ----------------
+# pyRevit's bundle.yaml can only FILL the panel-name bar. Revit's ribbon (AdWindows) takes any WPF
+# brush for that bar, so Poché paints a gradient that is the material colour for the top few pixels
+# and clear below: it reads as a line, not a fill. Applied once Revit is idle, after pyRevit has built
+# the tab (pyRevit's own bundle.yaml colours are applied before that, so this wins). If anything fails,
+# the light fill from bundle.yaml stays as the fallback.
+# AdWindows: ComponentManager.Ribbon.Tabs, RibbonTab.Panels, RibbonPanel.Source.Title,
+# RibbonPanel.CustomPanelTitleBarBackground (the property pyRevit's own ribbon code sets).
+PANEL_LINES = {u"Help": u"#E0960F", u"Sheets": u"#C4552D", u"Rooms": u"#3563B5",
+               u"Families": u"#2A8C7E", u"Lab": u"#9A9EA5"}
+LINE_SHARE = 0.11      # of the bar's height: about 2.5 px on a standard ribbon
+
+
+def _brush(hexcolor):
+    from System.Windows.Media import LinearGradientBrush, GradientStop, Color, ColorConverter
+    from System.Windows import Point
+    c = ColorConverter.ConvertFromString(hexcolor)
+    clear = Color.FromArgb(0, c.R, c.G, c.B)
+    b = LinearGradientBrush()
+    b.StartPoint, b.EndPoint = Point(0, 0), Point(0, 1)
+    for col, at in ((c, 0.0), (c, LINE_SHARE), (clear, LINE_SHARE), (clear, 1.0)):
+        b.GradientStops.Add(GradientStop(col, at))
+    b.Freeze()
+    return b
+
+
+def _apply_panel_lines():
+    from Autodesk.Windows import ComponentManager
+    for tab in ComponentManager.Ribbon.Tabs:
+        if (tab.Title or u"").replace(u"é", u"e").lower() != u"poche":
+            continue
+        for panel in tab.Panels:
+            try:
+                col = PANEL_LINES.get(panel.Source.Title)
+                if col:
+                    panel.CustomPanelTitleBarBackground = _brush(col)
+            except Exception:
+                pass
+
+
+def _schedule_panel_lines():
+    import clr
+    for a in ("AdWindows", "PresentationCore", "PresentationFramework", "WindowsBase"):
+        clr.AddReference(a)
+    from Autodesk.Windows import ComponentManager
+    from System import Action
+    from System.Windows.Threading import DispatcherPriority
+    ComponentManager.Ribbon.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, Action(_apply_panel_lines))
+
+
+try:
+    _schedule_panel_lines()
+except Exception:
+    pass   # no ribbon yet or not in Revit: the bundle.yaml fill stays
