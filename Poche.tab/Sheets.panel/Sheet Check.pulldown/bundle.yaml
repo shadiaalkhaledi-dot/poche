@@ -1,5 +1,6 @@
 title: Sheet Check
-tooltip: "Read-only checks of the sheets in this model and its linked models: numbers used twice across models, sheets outside collections, and more. Quick Check is one click; Check and Label Run tags an issue so later checks compare against it."
+tooltip: "Checks of the sheets in this model and its linked models: numbers used twice across models, sheets outside collections, and more. Quick Check is one click and read only; Check and Label Run tags an issue; All Sheets Schedule makes one native sheet list that includes linked sheets."
 layout:
   - Quick Check
   - Check and Label Run
+  - All Sheets Schedule

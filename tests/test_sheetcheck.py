@@ -48,6 +48,14 @@ assert ("COL-NONE", "b-san") in p3 and ("LIST-HIDDEN", "b-ahu") in p3 and ("PLAC
 assert ("COL-EMPTY", None) in p3 and ("COL-NONE", "a-dw") not in p3      # mech-a doesn't use collections
 assert got3["na"] == []
 
+# Appears In Sheet List off on a sheet with a revision: flagged, collections or not
+run_h = json.loads(json.dumps(run2))
+for s in run_h["sheets"]:
+    if s["uid"] == "a-501": s["in_list"] = False
+    if s["uid"] == "x-1": s["in_list"] = False          # no revisions: not flagged
+ph = set((f["rule"], f["uid"]) for f in SC.check(run_h, S, [run1])["flags"])
+assert ("LIST-HIDDEN-REV", "a-501") in ph and ("LIST-HIDDEN-REV", "x-1") not in ph
+
 # number blocks
 S2 = json.loads(json.dumps(S)); S2["roster"][1]["blocks"] = ["M42.8.01-M42.8.99", "M42.10.51-M42.10.59"]
 p4 = set((f["rule"], f["uid"]) for f in SC.check(run2, S2, [run1])["flags"])

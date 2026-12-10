@@ -39,6 +39,7 @@ RULES = [
     (u"SHEET-EMPTY", u"Info", u"run", u"No views and no schedules placed"),
     (u"PLACEHOLDER-IN-SET", u"Warn", u"run", u"Placeholder sheet inside a collection"),
     (u"LIST-HIDDEN", u"Warn", u"run", u"Appears In Sheet List is off, but the sheet is in a collection"),
+    (u"LIST-HIDDEN-REV", u"Warn", u"run", u"Appears In Sheet List is off, but the sheet carries a revision (issued, yet left out of sheet lists)"),
     (u"REV-ORPHAN-ISSUE", u"Warn", u"run", u"Carries an issue revision, but wasn't in that issue's labelled run"),
     (u"PSET-MISSING", u"Warn", u"run", u"Carries an issue revision, but isn't in the print set of that name"),
 ]
@@ -220,6 +221,8 @@ def check(run, settings, labelled_runs=None):
             flag(u"TB-NONE", s[u"model"], s[u"uid"], s[u"number"])
         elif tb > 1:
             flag(u"TB-MULTI", s[u"model"], s[u"uid"], u"%s has %d" % (s[u"number"], tb))
+        if s.get(u"in_list") is False and s.get(u"revisions"):
+            flag(u"LIST-HIDDEN-REV", s[u"model"], s[u"uid"], u"%s carries %s" % (s[u"number"], s[u"revisions"][-1]))
         if not s.get(u"placeholder") and not s.get(u"views") and not s.get(u"schedules"):
             flag(u"SHEET-EMPTY", s[u"model"], s[u"uid"], s[u"number"])
 
