@@ -74,25 +74,16 @@ def discipline_of_prefix(p, disciplines=None):
     return u""
 
 
-def _shape(raw):
-    """(letters, number of numeric parts), and the numeric parts: how a number is 'written'."""
-    parts = re.findall(r"\d+", raw or u"")
-    return (prefix(raw), len(parts)), parts
-
-
 def padding_usage(numbers):
-    """For each number shape and numeric position: (padded count, unpadded count).
-    '07' is padded; '7' is unpadded evidence. Two-digit '12' says nothing either way."""
-    use = {}
+    """Where each series is written WITHOUT a leading zero: {(letters, series so far)}.
+    'M42.7.11' adds ('M', (42, 7)): the series M42.7 is written '7', so 'M42.07.60' is the odd one out."""
+    plain = set()
     for raw in numbers:
-        shape, parts = _shape(raw)
+        parts = re.findall(r"\d+", raw or u"")
         for i, d in enumerate(parts):
-            c = use.setdefault((shape, i), [0, 0])
-            if len(d) > 1 and d[0] == u"0":
-                c[0] += 1
-            elif len(d) == 1:
-                c[1] += 1
-    return use
+            if d == u"%d" % int(d):
+                plain.add((prefix(raw), tuple(int(x) for x in parts[:i + 1])))
+    return plain
 
 
 def fmt_problems(raw, pattern, usage=None):
@@ -100,11 +91,12 @@ def fmt_problems(raw, pattern, usage=None):
     if raw != raw.strip() or u"  " in raw:
         out.append(u"spaces")
     if usage is not None:
-        shape, parts = _shape(raw)
+        parts = re.findall(r"\d+", raw or u"")
         for i, d in enumerate(parts):
-            pad, unpad = usage.get((shape, i), (0, 0))
-            if len(d) > 1 and d[0] == u"0" and unpad > pad:
-                out.append(u"leading zero in '%s' (the project writes %s)" % (d, u"%d" % int(d)))
+            if len(d) > 1 and d[0] == u"0" and (prefix(raw), tuple(int(x) for x in parts[:i + 1])) in usage:
+                shown = u".".join(u"%d" % int(x) for x in parts[:i + 1])
+                out.append(u"leading zero in '%s': the same series is written %s%s elsewhere in this model"
+                           % (d, prefix(raw), shown))
     if pattern and not re.match(pattern, (raw or u"").strip()):
         out.append(u"doesn't match %s" % pattern)
     return out
