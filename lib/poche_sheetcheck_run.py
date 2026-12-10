@@ -96,7 +96,7 @@ def _run(doc, out, accent, quick, script_file):
 
     if quick:
         _quick_view(out, accent, folder, latest, res, runs, locked)
-        _offer_schedule(doc)
+        _offer_schedule(doc, folder)
         return
 
     # ---- 5. show it: Discipline > Model > Sheet -------------------------------------------------------
@@ -178,12 +178,13 @@ def _run(doc, out, accent, quick, script_file):
     if locked:
         msg += u" The history workbook was open, so the new one is saved beside it as '... new copy.xlsx'."
     nxt = D.choose(u"Sheet Clash saved", [
+        (u"page", u"Open the Sheet Clash page", u"Today, since the last issue, timeline, trend, compare runs"),
         (u"xlsx", u"Open the history in Excel", os.path.basename(hist_path)),
         (u"settings", u"Open the settings", u"Roster, number pattern, issue labels, run labels"),
         (u"folder", u"Open the folder", folder),
         (u"close", u"Done", u"The results stay in the Poché window"),
     ], message=msg, eyebrow=u"Sheet Clash", section=SEC, width=560)
-    target = {u"xlsx": hist_path, u"settings": os.path.join(folder, IO.SETTINGS), u"folder": folder}.get(nxt)
+    target = {u"page": os.path.join(folder, IO.PAGE), u"xlsx": hist_path, u"settings": os.path.join(folder, IO.SETTINGS), u"folder": folder}.get(nxt)
     if target:
         os.startfile(target)
 
@@ -273,7 +274,7 @@ def _quick_view(out, accent, folder, latest, res, runs, locked):
         u"".join(u'<p class="dt-meta">%s</p>' % ui.esc(t) for t in tail)))
 
 
-def _offer_schedule(doc):
+def _offer_schedule(doc, folder=None):
     """After Quick Check: open POCHÉ - ALL SHEETS, or offer to make it. Quick Check itself stays read only;
     the schedule is only made when the person clicks for it."""
     import poche_allsheets as A
@@ -281,10 +282,13 @@ def _offer_schedule(doc):
     opts = [(u"open", u"Open %s" % A.NAME, u"Every sheet, linked models included, sorted by number")] if have else \
         [(u"make", u"Make the all-sheets schedule", u"Adds one schedule, %s: every sheet, linked models "
                                                   u"included, sorted by number" % A.NAME)]
+    opts.append((u"page", u"Open the Sheet Clash page", u"Today, since the last issue, timeline, trend, compare runs"))
     opts.append((u"done", u"Done", u"The results stay in the Poché window"))
     what = D.choose(u"Quick Check done", opts, eyebrow=u"Sheet Clash", section=SEC, width=540,
                     message=u"Nothing in the model was changed.")
-    if what == u"open":
+    if what == u"page" and folder:
+        os.startfile(os.path.join(folder, IO.PAGE))
+    elif what == u"open":
         revit.uidoc.ActiveView = have[0]
     elif what == u"make":
         try:

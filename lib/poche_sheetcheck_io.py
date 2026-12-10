@@ -7,6 +7,7 @@ Folder (one per project, keyed by the host model):
     SheetClash_Settings.xlsx    roster, number pattern, issue labels, run labels (edit in Excel)
     SheetClash_History.xlsx     rebuilt from runs/ after every run (for people)
     SheetClash_Data.js          rebuilt from runs/ after every run (for the HTML page)
+    SheetClash.html             the page: open it in a browser (reads SheetClash_Data.js beside it)
 
 Where the Poché folder is lives in ONE place, poche_folder(), so moving Poché's files
 to a shared project folder later is a one-line change.
@@ -22,6 +23,8 @@ import poche_xlsx as X
 SETTINGS = u"SheetClash_Settings.xlsx"
 HISTORY = u"SheetClash_History.xlsx"
 DATAJS = u"SheetClash_Data.js"
+PAGE = u"SheetClash.html"
+HERE = os.path.dirname(os.path.abspath(__file__))
 KEEP_RUN_SHEETS = 12          # newest runs that get a worksheet of their own in the history workbook
 
 ROSTER_HEAD = [u"Match (file name or path, * wildcards)", u"Discipline", u"Owner (code, not a person)",
@@ -257,6 +260,23 @@ def write_data_js(folder, evaluated, st):
     path = os.path.join(folder, DATAJS)
     with io.open(path + u".tmp", "w", encoding="utf-8") as f:
         f.write(u"window.SHEETCLASH = " + json.dumps(data, ensure_ascii=False) + u";\n")
+    if os.path.exists(path):
+        os.remove(path)
+    os.rename(path + u".tmp", path)
+    write_page(folder)
+    return path
+
+
+def write_page(folder):
+    """SheetClash.html beside the data: lib/sheetclash/page.html with engines.js inlined (one file, works from disk)."""
+    d = os.path.join(HERE, u"sheetclash")
+    with io.open(os.path.join(d, u"page.html"), encoding="utf-8") as f:
+        page = f.read()
+    with io.open(os.path.join(d, u"engines.js"), encoding="utf-8") as f:
+        page = page.replace(u"/*ENGINES*/", f.read())
+    path = os.path.join(folder, PAGE)
+    with io.open(path + u".tmp", "w", encoding="utf-8") as f:
+        f.write(page)
     if os.path.exists(path):
         os.remove(path)
     os.rename(path + u".tmp", path)

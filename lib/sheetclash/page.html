@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poché · Sheet Clash</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500&family=Lexend:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+/* Poché style guide v0.4: flat paper, graphite lines, letter-spaced caps, hairline rows.
+   Line, not fill: a state is a coloured edge or dot, never a filled block.
+   Colour meanings (kept from the TP4.2 timeline): blue number changed · amber name changed ·
+   red removed · purple duplicate / clash / missing · green agrees · dashed faded = carried forward. */
+:root{--paper:#F7F6F3;--card:#FFFDF9;--line:#E6E0D7;--line2:#F0EBE3;--ink:#1B2430;--t2:#5D6168;--t3:#8A8E95;--lab:#6B6F76;
+--acc:#C4552D;--num:#3563B5;--nam:#C98A0B;--gone:#B42318;--cf:#7A3FB8;--ok:#4E8A5B;--ready:#9FB8A3;--none:#C9C4BB}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);font:300 15px/1.5 Lexend,"Segoe UI",Arial,sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding:40px 48px 64px}
+.bub{display:flex;align-items:center;margin-bottom:26px}.bub span.b{width:26px;height:26px;border-radius:50%;border:1px solid #A9A49B;font:500 11px Jost,"Segoe UI";color:var(--lab);display:flex;align-items:center;justify-content:center}
+.bub span.l{flex:1;border-top:1px dashed #B9B4AB}
+.eyebrow{font:500 12px Jost,"Segoe UI";letter-spacing:.24em;color:var(--lab);display:inline-flex;align-items:center;gap:10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
+h1{font:500 38px Lexend,"Segoe UI";margin:12px 0 4px;letter-spacing:-.01em}
+.sub{color:var(--t2);margin:0}
+.caps{font:500 12px Jost,"Segoe UI";letter-spacing:.22em;color:var(--lab);text-transform:uppercase}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(27,36,48,.06)}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);margin:28px 0}
+.stats div{padding:18px 22px;border-right:1px solid var(--line2)}.stats div:last-child{border:0}
+.stats b{display:flex;align-items:center;gap:10px;font:300 30px Lexend}.stats span{font:500 11px Jost;letter-spacing:.2em;color:var(--lab)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
+nav{display:flex;gap:26px;border-bottom:1px solid var(--line);margin:8px 0 22px}
+nav button{background:none;border:0;padding:10px 0;font:500 12px Jost,"Segoe UI";letter-spacing:.2em;color:var(--t3);cursor:pointer;border-bottom:2px solid transparent;text-transform:uppercase}
+nav button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--acc)}
+.grp{margin:26px 0 8px;display:flex;align-items:baseline;gap:12px}
+.grp .caps{color:var(--ink)}.grp small{color:var(--t3);font-size:13px}
+.rows{border-top:1px solid var(--line)}
+.row{display:flex;align-items:flex-start;gap:16px;padding:12px 0;border-bottom:1px solid var(--line)}
+.row .n{width:120px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row .m{flex:1}.row .m small{display:block;color:var(--t2);font-size:13px}
+.row .r{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t2);white-space:nowrap}
+.sub2{margin:6px 0 0 0;color:var(--t3);font-size:13px}
+.empty{padding:22px 0;color:var(--t2)}
+.tl-head{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.tl-head input{flex:1;font:inherit;font-size:17px;padding:11px 14px;border:1px solid #CFC9BF;border-radius:10px;background:var(--card);color:var(--ink)}
+.tl-head input:focus{outline:none;border-color:var(--acc)}
+button.sec{font:inherit;font-size:14px;border:1px solid #CFC9BF;background:var(--card);border-radius:8px;padding:9px 14px;cursor:pointer;color:var(--ink)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 16px}
+.chips button{font:400 13px Lexend;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px;cursor:pointer;color:var(--t2)}
+.chips button[aria-pressed=true]{border-color:var(--acc);color:var(--ink);box-shadow:inset 0 -2px 0 var(--acc)}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:12.5px;color:var(--t2);margin:4px 0 14px}
+.key span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px;border:1px solid var(--line);border-left:3px solid var(--k)}
+.scroll{overflow-x:auto}
+table.tl{border-collapse:separate;border-spacing:6px 0;width:100%;min-width:1000px;font-size:13px}
+.tl th{text-align:left;font:500 11px Jost;letter-spacing:.18em;color:var(--lab);padding:8px 4px;border-bottom:1px solid var(--ink);white-space:nowrap;text-transform:uppercase;position:sticky;top:0;background:var(--paper)}
+.tl th small{display:block;font:300 12px Lexend;letter-spacing:0;color:var(--t3);text-transform:none}
+.tl th.today{border-bottom:2px solid var(--acc);color:var(--ink)}
+.tl td{vertical-align:top;padding:6px 0}
+.tl tr.g td{padding:18px 4px 6px}.tl tr.g td .caps{color:var(--ink)}
+.c{border:1px solid var(--line);border-left:3px solid var(--line);border-radius:6px;padding:7px 9px;min-height:62px;background:var(--card);line-height:1.3}
+.c b{display:block;font-weight:500;font-variant-numeric:tabular-nums}
+.c i{display:block;font:500 10.5px Jost;letter-spacing:.14em;text-transform:uppercase;color:var(--t3);margin-bottom:2px;font-style:normal}
+.c.num{border-left-color:var(--num)}.c.num b{color:var(--num)}
+.c.nam{border-left-color:var(--nam)}
+.c.gone{border-left-color:var(--gone)}.c.gone i{color:var(--gone)}
+.c.new{border-left-color:var(--cf)}
+.c.clash{border-left-color:var(--cf)}.c.clash i{color:var(--cf)}
+.c.carry{border-style:dashed;border-left-width:1px;opacity:.5;background:transparent}
+.c.none{border:0;background:transparent;min-height:0;color:var(--t3)}
+.c.today{border-color:var(--ink)}.c.today.ok{border-left-color:var(--ok)}.c.today.clash{border-left-color:var(--cf)}.c.today.gone{border-left-color:var(--gone)}.c.today.num{border-left-color:var(--num)}.c.today.nam{border-left-color:var(--nam)}.c.today.carry{border-color:var(--line);border-style:dashed}
+.c.two{padding:0}.c.two .tp{padding:7px 9px}.c.two .tp+.tp{border-top:1px dashed var(--line)}
+del{color:var(--gone);text-decoration-thickness:1.5px}
+mark{background:none;color:inherit;font-weight:500;text-decoration:underline;text-decoration-color:var(--nam);text-decoration-thickness:2px;text-underline-offset:2px}
+tr.note td{padding:0 4px 12px;font-size:12.5px;color:var(--t2)}
+tr.note button{border:0;background:none;padding:0;font:inherit;color:var(--cf);text-decoration:underline;cursor:pointer}
+select{font:inherit;font-size:14px;padding:8px 10px;border:1px solid #CFC9BF;border-radius:8px;background:var(--card);color:var(--ink)}
+svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
+.foot{margin-top:40px;text-align:center;color:var(--t3);font-size:12px}
+.load{max-width:620px;margin:80px auto;text-align:center}
+.drop{border:1px dashed #B9B4AB;border-radius:14px;padding:30px;margin-top:20px;color:var(--t2)}
+@media print{
+  @page{size:Letter landscape;margin:12mm}
+  body{background:#fff}.wrap{padding:0}nav,.tl-head,.chips,.noprint{display:none!important}
+  .view{display:block!important;break-before:page}.view:first-of-type{break-before:auto}
+  tr,.row,.c{break-inside:avoid}.card{box-shadow:none}
+}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script src="SheetClash_Data.js"></script>
+<script>
+/*ENGINES*/
+</script>
+<script>
+(function () {
+  var D = window.SHEETCLASH, E = SC.esc, app = document.getElementById("app");
+  var COLOR = { Block: "var(--ink)", Warn: "#E0960F", Info: "var(--none)" };
+  var DUPS = ["NUM-DUP-DISC", "NUM-DUP-X", "NUM-DUP-IN"];
+
+  if (!D || !D.runs || !D.runs.length) {
+    app.innerHTML = '<div class="load"><div class="eyebrow">POCHÉ · SHEET CLASH</div><h1>No runs found</h1>' +
+      '<p class="sub">This page reads SheetClash_Data.js from the same folder. Run Sheet Clash in Revit, or drop the file here.</p>' +
+      '<div class="drop" id="drop">Drop SheetClash_Data.js here, or <input type="file" id="pick" accept=".js"></div></div>';
+    var load = function (file) {
+      var r = new FileReader();
+      r.onload = function () { try { (0, eval)(r.result); location.hash = ""; start(); } catch (e) { alert("That file couldn't be read."); } };
+      r.readAsText(file);
+    };
+    document.getElementById("pick").onchange = function (e) { load(e.target.files[0]); };
+    document.addEventListener("dragover", function (e) { e.preventDefault(); });
+    document.addEventListener("drop", function (e) { e.preventDefault(); load(e.dataTransfer.files[0]); });
+    return;
+  }
+  start();
+
+  function start() {
+    D = window.SHEETCLASH;
+    var runs = D.runs, last = runs[runs.length - 1], all = SC.runAll(runs);
+    var rules = {}; (D.rules || []).forEach(function (r) { rules[r[0]] = { sev: r[1], text: r[3] }; });
+    var flags = last.result.flags || [];
+    var sev = function (s) { return flags.filter(function (x) { return x.severity === s; }).length; };
+    var loaded = last.models.filter(function (m) { return m.loaded !== false; });
+    var bi = SC.baselineIndex(runs);
+    var lab = function (r) { return r.label || r.local.slice(0, 10); };
+    var when = function (r) { return r.local.slice(0, 16).replace("T", " "); };
+
+    var html = '<div class="bub"><span class="b">A</span><span class="l"></span><span class="b">B</span><span class="l"></span>' +
+      '<span class="b">C</span><span class="l"></span><span class="b">D</span></div>' +
+      '<div class="eyebrow"><svg width="18" height="10" viewBox="0 0 18 10" stroke="#1B2430" stroke-width="1"><rect x=".5" y="3" width="6.5" height="4" fill="#E0960F"/><rect x="11" y="3" width="6.5" height="4" fill="#E0960F"/></svg>POCHÉ · SHEET CLASH</div>' +
+      '<h1>' + E(last.models[0] ? last.models[0].name : "Sheet Clash") + '</h1>' +
+      '<p class="sub">' + runs.length + ' run' + (runs.length === 1 ? "" : "s") + ' kept · latest ' + E(when(last)) +
+      (last.label ? ' · ' + E(last.label) : '') + (bi >= 0 ? ' · last issue ' + E(lab(runs[bi])) : '') + '</p>' +
+      '<div class="card stats">' +
+      stat(sev("Block"), "Block", sev("Block") ? "var(--ink)" : null) + stat(sev("Warn"), "Warn", sev("Warn") ? "#E0960F" : null) +
+      stat(last.sheets.length, "Sheets") + stat(loaded.length, "Models") + stat(runs.length, "Runs") + '</div>' +
+      '<nav role="tablist">' + ["Today", "Since last issue", "Timeline", "Trend", "Compare runs"].map(function (t, i) {
+        return '<button role="tab" data-v="' + i + '" aria-selected="' + (i === 0) + '">' + t + '</button>'; }).join("") + '</nav>' +
+      '<section class="view" data-v="0">' + today() + '</section>' +
+      '<section class="view" data-v="1" hidden>' + since() + '</section>' +
+      '<section class="view" data-v="2" hidden>' + timelineShell() + '</section>' +
+      '<section class="view" data-v="3" hidden>' + trend() + '</section>' +
+      '<section class="view" data-v="4" hidden>' + compareShell() + '</section>' +
+      '<p class="foot">Read only: nothing here changes a model. Rules: ' + (D.rules || []).length + ' · checked against Revit API 25.5 · Poché</p>';
+    app.innerHTML = html;
+
+    app.querySelector("nav").onclick = function (e) {
+      var b = e.target.closest("button"); if (!b) return;
+      app.querySelectorAll("nav button").forEach(function (x) { x.setAttribute("aria-selected", x === b); });
+      app.querySelectorAll(".view").forEach(function (v) { v.hidden = v.dataset.v !== b.dataset.v; });
+    };
+    timelineInit(); compareInit();
+
+    function stat(n, label, dot) {
+      return '<div><b>' + n + (dot ? '<span class="dot" style="background:' + dot + '"></span>' : '') + '</b><span>' + label.toUpperCase() + '</span></div>';
+    }
+    function row(num, main, small, right, dot) {
+      return '<div class="row"><div class="n">' + num + '</div><div class="m">' + main + (small ? '<small>' + small + '</small>' : '') +
+        '</div><div class="r">' + (right || '') + (dot ? '<span class="dot" style="background:' + dot + '"></span>' : '') + '</div></div>';
+    }
+    function sheetOf(run, m, u) {
+      for (var i = 0; i < run.sheets.length; i++) if (run.sheets[i].model === m && run.sheets[i].uid === u) return run.sheets[i];
+      return null;
+    }
+    function byDiscipline(items, getModel) {
+      var g = {};
+      items.forEach(function (x) { var m = getModel(x); var d = SC.discipline(last, m); (g[d] = g[d] || {})[m] = (g[d][m] || []).concat([x]); });
+      return Object.keys(g).sort(function (a, b) { return (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b); })
+        .map(function (d) { return [d, g[d]]; });
+    }
+
+    /* ---- Today: numbers used twice first, then everything else by discipline > model ---- */
+    function today() {
+      var out = '', dup = {};
+      flags.forEach(function (x) { if (DUPS.indexOf(x.rule) >= 0) { var s = sheetOf(last, x.model, x.uid); if (s) (dup[SC.norm(s.number)] = dup[SC.norm(s.number)] || []).push([x, s]); } });
+      var nums = Object.keys(dup).sort(SC.natural);
+      out += '<div class="grp"><span class="caps">Numbers used twice</span><small>' + nums.length + '</small></div><div class="rows">';
+      out += nums.length ? nums.map(function (n) {
+        var hits = dup[n], block = hits.some(function (h) { return h[0].severity === "Block"; });
+        var what = hits.some(function (h) { return h[0].rule === "NUM-DUP-DISC"; }) ? "same discipline" : hits.some(function (h) { return h[0].rule === "NUM-DUP-IN"; }) ? "same model" : "different disciplines";
+        return row(E(hits.map(function (h) { return h[1].number; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(" / ")),
+          hits.map(function (h) { return E(h[1].name); }).join(' <span style="color:var(--t3)">·</span> '),
+          hits.map(function (h) { return E(SC.modelName(last, h[1].model)) + ' (' + E(SC.discipline(last, h[1].model)) + ')'; }).join(" · "),
+          what, block ? "var(--ink)" : "#E0960F");
+      }).join("") : '<div class="empty">None: every sheet number is used once across all models.</div>';
+      out += '</div>';
+      var rest = flags.filter(function (x) { return DUPS.indexOf(x.rule) < 0; });
+      byDiscipline(rest.filter(function (x) { return x.model; }), function (x) { return x.model; }).forEach(function (pair) {
+        var d = pair[0], models = pair[1];
+        out += '<div class="grp"><span class="caps">' + E(d) + '</span><small>' + Object.keys(models).length + ' model' + (Object.keys(models).length === 1 ? '' : 's') + '</small></div><div class="rows">';
+        Object.keys(models).forEach(function (m) {
+          models[m].sort(function (a, b) { return ["Block", "Warn", "Info"].indexOf(a.severity) - ["Block", "Warn", "Info"].indexOf(b.severity); }).forEach(function (x) {
+            var s = x.uid ? sheetOf(last, m, x.uid) : null;
+            out += row(E(s ? s.number : ""), E(s ? s.name : (rules[x.rule] || {}).text || x.rule),
+              E(SC.modelName(last, m)) + ' · ' + E(x.msg), E(x.rule), COLOR[x.severity]);
+          });
+        });
+        out += '</div>';
+      });
+      var gen = flags.filter(function (x) { return !x.model; });
+      if (gen.length) out += '<div class="grp"><span class="caps">Models</span></div><div class="rows">' +
+        gen.map(function (x) { return row("", E((rules[x.rule] || {}).text || x.rule), E(x.msg), E(x.rule), COLOR[x.severity]); }).join("") + '</div>';
+      if ((last.result.na || []).length) out += '<p class="sub2">Not checked: ' + E(last.result.na.join(", ")) + ' (no sheet collections, or no issue labels yet).</p>';
+      var un = last.models.filter(function (m) { return m.loaded === false; }).map(function (m) { return m.name; });
+      if (un.length) out += '<p class="sub2">Not loaded, so not checked: ' + E(un.join(", ")) + '.</p>';
+      return out;
+    }
+
+    /* ---- Since last issue: what changed since the last labelled run ---- */
+    function since() {
+      if (bi < 0) return '<div class="empty">No run is labelled yet. Use Sheet Clash › Check and Label Run on issue day (Bid, Add 1 …); this tab then lists everything renumbered, renamed, added or removed since.</div>';
+      var d = SC.diff(runs, bi, runs.length - 1);
+      return '<p class="sub2">Compared with ' + E(lab(runs[bi])) + ' (' + E(when(runs[bi])) + '). Anything here has changed in the models since that issue.</p>' + changes(d, runs.length - 1);
+    }
+    function changes(d, j) {
+      if (!d.length) return '<div class="empty">No sheet was renumbered, renamed, added or removed.</div>';
+      var out = '';
+      byDiscipline(d, function (x) { return x.model; }).forEach(function (pair) {
+        out += '<div class="grp"><span class="caps">' + E(pair[0]) + '</span></div><div class="rows">';
+        Object.keys(pair[1]).forEach(function (m) {
+          pair[1][m].forEach(function (x) {
+            var a = x.before, b = x.after, num, name;
+            if (x.kind === "added") { num = E(b.number); name = E(b.name); }
+            else if (x.kind === "removed") { num = '<del>' + E(a.number) + '</del>'; name = '<del>' + E(a.name) + '</del>'; }
+            else {
+              num = SC.norm(a.number) !== SC.norm(b.number) ? '<del>' + E(a.number) + '</del> <mark>' + E(b.number) + '</mark>' : E(b.number);
+              name = a.name.trim() !== b.name.trim() ? SC.wdiff(a.name, b.name) : E(b.name);
+            }
+            var c = { added: "var(--cf)", removed: "var(--gone)", renamed: "var(--nam)" }[x.kind] || "var(--num)";
+            out += row(num, name, E(SC.modelName(runs[j], m)), E(x.kind), c);
+          });
+        });
+        out += '</div>';
+      });
+      return out;
+    }
+
+    /* ---- Timeline: one row per sheet, one column per labelled run (or recent runs), ending in Today ---- */
+    function timelineShell() {
+      return '<div class="tl-head noprint"><input id="q" type="search" placeholder="Sheet number or any part of a name, old ones too" autocomplete="off"><button class="sec" id="clr">Clear</button></div>' +
+        '<div class="chips noprint" id="chips"></div>' +
+        '<div class="key"><span style="--k:var(--num)">Number changed</span><span style="--k:var(--nam)">Name changed (new words underlined, old struck)</span>' +
+        '<span style="--k:var(--gone)">Removed</span><span style="--k:var(--cf)">Duplicate, clash or new</span><span style="--k:var(--ok)">Today: same as the last issue</span>' +
+        '<span style="--k:var(--line)">Dashed: not changed, carried forward</span></div><p class="sub2" id="rc"></p>' +
+        '<div class="scroll"><table class="tl"><thead id="th"></thead><tbody id="tb"></tbody></table></div>';
+    }
+    function timelineInit() {
+      var labelled = runs.map(function (r, i) { return i; }).filter(function (i) { return runs[i].label && i < runs.length - 1; });
+      var cols = (labelled.length ? labelled : runs.map(function (r, i) { return i; }).slice(0, -1)).slice(-8);
+      var ids = SC.identities(runs);
+      var hist = {}; [].concat(all.identity, all.reuse, all.moved).forEach(function (x) { (hist[x.model + "|" + x.uid] = hist[x.model + "|" + x.uid] || []).push(x); });
+      var cur = {}; flags.forEach(function (x) { if (x.uid) (cur[x.model + "|" + x.uid] = cur[x.model + "|" + x.uid] || []).push(x); });
+      var TAG = { "Number changed": function (k) { return (hist[k] || []).some(function (x) { return x.rule === "HIST-RENUM"; }); },
+                  "Name changed": function (k) { return (hist[k] || []).some(function (x) { return x.rule === "HIST-RENAME"; }); },
+                  "Number reused": function (k) { return (hist[k] || []).some(function (x) { return x.rule === "HIST-REUSE"; }); },
+                  "Used twice today": function (k) { return (cur[k] || []).some(function (x) { return DUPS.indexOf(x.rule) >= 0; }); },
+                  "Removed": function (k, id) { return !id.hist[runs.length - 1]; },
+                  "Changed since last issue": function (k, id) { var a = bi >= 0 ? id.hist[bi] : null, b = id.hist[runs.length - 1]; return bi >= 0 && (!a || !b || a.norm !== b.norm || a.name.trim() !== b.name.trim()); } };
+      ids.forEach(function (id) { id.tags = Object.keys(TAG).filter(function (t) { return TAG[t](id.key, id); }); });
+      var q = "", tag = null;
+      document.getElementById("th").innerHTML = '<tr>' + cols.map(function (i) { return '<th>' + E(lab(runs[i])) + '<small>' + E(when(runs[i])) + '</small></th>'; }).join("") +
+        '<th class="today">Today<small>' + E(when(last)) + '</small></th></tr>';
+      function chips() {
+        document.getElementById("chips").innerHTML = Object.keys(TAG).map(function (t) {
+          var n = ids.filter(function (id) { return id.tags.indexOf(t) >= 0; }).length;
+          return n ? '<button data-tag="' + E(t) + '" aria-pressed="' + (tag === t) + '">' + E(t) + ' · ' + n + '</button>' : '';
+        }).join("");
+      }
+      function matches(id) {
+        if (tag && id.tags.indexOf(tag) < 0) return false;
+        if (!q) return tag ? true : id.tags.length > 0;
+        var qq = q.toLowerCase(), qn = SC.norm(q);
+        return id.hist.some(function (h) { return h && (h.number.toLowerCase().indexOf(qq) >= 0 || h.name.toLowerCase().indexOf(qq) >= 0 || h.norm.indexOf(qn) >= 0); });
+      }
+      function wasLoaded(model, i) { return runs[i].models.some(function (m) { return m.key === model && m.loaded !== false; }); }
+      function cell(h, p, i, model, first) {
+        if (!h && p && !wasLoaded(model, i))
+          return '<div class="c carry"><i>Link not loaded</i><b>' + E(p.number) + '</b>' + E(p.name) + '</div>';
+        if (!h) return '<div class="c none">' + (p ? 'Removed' : '–') + '</div>';
+        if (!p && first) return '<div class="c"><i>As in ' + E(lab(runs[i])) + '</i><b>' + E(h.number) + '</b>' + E(h.name) + '</div>';
+        var n = p && p.norm !== h.norm, t = p && p.name.trim() !== h.name.trim();
+        var clash = (cur[h.sheet.model + "|" + h.sheet.uid] || []).some(function (x) { return DUPS.indexOf(x.rule) >= 0; }) && i === runs.length - 1;
+        var cls = !p ? "new" : n ? "num" : t ? "nam" : "carry";
+        var ev = !p ? (i === 0 ? "First run" : "New") : n && t ? "Renumbered, renamed" : n ? "Renumbered" : t ? "Renamed" : "";
+        return '<div class="c ' + cls + '"><i>' + ev + '</i><b>' + (n ? '<del>' + E(p.number) + '</del> <mark>' + E(h.number) + '</mark>' : E(h.number)) + '</b>' +
+          (t ? SC.wdiff(p.name, h.name) : E(h.name)) + '</div>';
+      }
+      function render() {
+        var m = ids.filter(matches).sort(function (a, b) {
+          var da = SC.discipline(last, a.model), db = SC.discipline(last, b.model);
+          var na = (a.hist[runs.length - 1] || a.hist.filter(Boolean).pop()).number, nb = (b.hist[runs.length - 1] || b.hist.filter(Boolean).pop()).number;
+          return da.localeCompare(db) || SC.modelName(last, a.model).localeCompare(SC.modelName(last, b.model)) || SC.natural(na, nb);
+        });
+        document.getElementById("rc").textContent = q ? m.length + ' sheet' + (m.length === 1 ? '' : 's') + ' match “' + q + '”' :
+          tag ? m.length + ' sheets: ' + tag : m.length + ' sheets changed number or name, are used twice, or were removed. Type to look up any other sheet.';
+        var out = "", g = "";
+        m.forEach(function (id) {
+          var head = SC.discipline(last, id.model) + " · " + SC.modelName(last, id.model);
+          if (head !== g) { out += '<tr class="g"><td colspan="' + (cols.length + 1) + '"><span class="caps">' + E(head) + '</span></td></tr>'; g = head; }
+          var prev = null, cells = "";
+          var gone = false;
+          cols.forEach(function (i, ci) {
+            var h = id.hist[i];
+            if (gone && !h) { cells += '<td><div class="c none">–</div></td>'; return; }
+            cells += '<td>' + (h || prev ? cell(h, prev, i, id.model, ci === 0) : '<div class="c none">Not yet</div>') + '</td>';
+            if (h) { prev = h; gone = false; } else if (prev && wasLoaded(id.model, i)) gone = true;
+          });
+          var now = id.hist[runs.length - 1], base = bi >= 0 ? id.hist[bi] : null, todayCell;
+          var clashNow = (cur[id.key] || []).filter(function (x) { return DUPS.indexOf(x.rule) >= 0; });
+          var lastSeen = id.hist.filter(Boolean).pop();
+          if (!now && !wasLoaded(id.model, runs.length - 1))
+            todayCell = '<div class="c today carry"><i>Link not loaded</i><b>' + E(lastSeen.number) + '</b>' + E(lastSeen.name) + '</div>';
+          else if (!now) todayCell = '<div class="c today gone"><i>Removed</i><b><del>' + E(lastSeen.number) + '</del></b><del>' + E(lastSeen.name) + '</del></div>';
+          else if (base && (base.norm !== now.norm || base.name.trim() !== now.name.trim()))
+            todayCell = '<div class="c today two ' + (clashNow.length ? 'clash' : base.norm !== now.norm ? 'num' : 'nam') + '"><div class="tp"><i>Issued · ' + E(lab(runs[bi])) + '</i><b>' + E(base.number) + '</b>' + E(base.name) + '</div>' +
+              '<div class="tp"><i>In the model now</i><b>' + (base.norm !== now.norm ? '<mark>' + E(now.number) + '</mark>' : E(now.number)) + '</b>' + (base.name.trim() !== now.name.trim() ? SC.wdiff(base.name, now.name) : E(now.name)) + '</div></div>';
+          else todayCell = '<div class="c today ' + (clashNow.length ? 'clash' : 'ok') + '"><i>' + (clashNow.length ? 'Used twice' : base ? 'Same as ' + E(lab(runs[bi])) : 'Now') + '</i><b>' + E(now.number) + '</b>' + E(now.name) + '</div>';
+          out += '<tr>' + cells + '<td>' + todayCell + '</td></tr>';
+          var notes = (hist[id.key] || []).filter(function (x) { return x.rule === "HIST-REUSE" || x.rule === "HIST-MOVED-MODEL" || x.rule === "HIST-RENUM-NOREV"; }).map(function (x) { return E(x.msg); });
+          var twins = clashNow.length ? ids.filter(function (o) { return o !== id && o.hist[runs.length - 1] && now && o.hist[runs.length - 1].norm === now.norm; }) : [];
+          if (twins.length) notes.unshift('Shares its number with: ' + twins.map(function (o) { return '<button data-go="' + E(o.key) + '">' + E(o.hist[runs.length - 1].number + " " + o.hist[runs.length - 1].name) + ' (' + E(SC.modelName(last, o.model)) + ')</button>'; }).join("; "));
+          if (notes.length) out += '<tr class="note"><td colspan="' + (cols.length + 1) + '">' + notes.join(" · ") + '</td></tr>';
+        });
+        document.getElementById("tb").innerHTML = out || '<tr><td colspan="' + (cols.length + 1) + '" class="empty">No sheet has ever had that number or name.</td></tr>';
+      }
+      document.getElementById("q").oninput = function (e) { q = e.target.value.trim(); render(); };
+      document.getElementById("clr").onclick = function () { q = ""; tag = null; document.getElementById("q").value = ""; chips(); render(); };
+      document.getElementById("chips").onclick = function (e) { var b = e.target.closest("[data-tag]"); if (!b) return; tag = tag === b.dataset.tag ? null : b.dataset.tag; chips(); render(); };
+      document.getElementById("tb").onclick = function (e) {
+        var b = e.target.closest("[data-go]"); if (!b) return;
+        var id = ids.filter(function (x) { return x.key === b.dataset.go; })[0]; if (!id) return;
+        q = (id.hist[runs.length - 1] || id.hist.filter(Boolean).pop()).number; tag = null; document.getElementById("q").value = q; chips(); render();
+      };
+      chips(); render();
+    }
+
+    /* ---- Trend: Block / Warn / sheets per run ---- */
+    function trend() {
+      if (runs.length < 2) return '<div class="empty">The trend appears from the second run on.</div>';
+      var W = 1100, H = 260, P = 40, n = runs.length;
+      var series = [["Block", "var(--ink)", function (r) { return r.result.flags.filter(function (x) { return x.severity === "Block"; }).length; }],
+                    ["Warn", "#E0960F", function (r) { return r.result.flags.filter(function (x) { return x.severity === "Warn"; }).length; }]];
+      var max = Math.max(1, Math.max.apply(null, [].concat.apply([], series.map(function (s) { return runs.map(s[2]); }))));
+      var x = function (i) { return P + i * (W - 2 * P) / Math.max(1, n - 1); }, y = function (v) { return H - P - v * (H - 2 * P) / max; };
+      var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Flags per run">' +
+        '<line x1="' + P + '" x2="' + (W - P) + '" y1="' + (H - P) + '" y2="' + (H - P) + '" stroke="#1B2430" stroke-width="1"/>';
+      series.forEach(function (s) {
+        svg += '<polyline fill="none" stroke="' + s[1] + '" stroke-width="1.6" points="' + runs.map(function (r, i) { return x(i) + "," + y(s[2](r)); }).join(" ") + '"/>';
+        runs.forEach(function (r, i) { svg += '<circle cx="' + x(i) + '" cy="' + y(s[2](r)) + '" r="2.5" fill="' + s[1] + '"><title>' + E(lab(r)) + ': ' + s[2](r) + ' ' + s[0] + '</title></circle>'; });
+      });
+      runs.forEach(function (r, i) { if (r.label || i === 0 || i === n - 1) svg += '<text x="' + x(i) + '" y="' + (H - P + 16) + '" text-anchor="middle">' + E(lab(r)) + '</text>'; });
+      svg += '<text x="' + P + '" y="' + (P - 12) + '">' + max + '</text></svg>';
+      return '<div class="card" style="padding:20px">' + svg + '<div class="key" style="margin-top:8px"><span style="--k:var(--ink)">Block</span><span style="--k:#E0960F">Warn</span></div></div>' +
+        '<div class="rows" style="margin-top:20px">' + runs.slice().reverse().map(function (r) {
+          var b = r.result.flags.filter(function (x) { return x.severity === "Block"; }).length, w = r.result.flags.filter(function (x) { return x.severity === "Warn"; }).length;
+          return row(E(lab(r)), r.sheets.length + ' sheets in ' + r.models.filter(function (m) { return m.loaded !== false; }).length + ' models', E(when(r)), b + ' Block · ' + w + ' Warn', b ? "var(--ink)" : w ? "#E0960F" : "var(--ready)");
+        }).join("") + '</div>';
+    }
+
+    /* ---- Compare any two runs ---- */
+    function compareShell() {
+      if (runs.length < 2) return '<div class="empty">Comparing needs at least two runs.</div>';
+      var opts = runs.map(function (r, i) { return '<option value="' + i + '">' + E(lab(r)) + ' · ' + E(when(r)) + '</option>'; }).join("");
+      return '<div class="tl-head noprint"><select id="ca">' + opts + '</select><span style="color:var(--t3)">→</span><select id="cb">' + opts + '</select></div><div id="cmp"></div>';
+    }
+    function compareInit() {
+      var a = document.getElementById("ca"), b = document.getElementById("cb"); if (!a) return;
+      a.value = String(bi >= 0 ? bi : runs.length - 2); b.value = String(runs.length - 1);
+      var go = function () { document.getElementById("cmp").innerHTML = changes(SC.diff(runs, +a.value, +b.value), +b.value); };
+      a.onchange = b.onchange = go; go();
+    }
+  }
+})();
+</script>
+</body>
+</html>
