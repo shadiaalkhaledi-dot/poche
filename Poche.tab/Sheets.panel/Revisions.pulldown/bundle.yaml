@@ -1,0 +1,4 @@
+title: Revisions
+tooltip: "Revision tools. Combine Revisions moves the clouds of several revisions onto one, so sheets list one revision instead of many."
+layout:
+  - Combine Revisions
