@@ -19,9 +19,8 @@ API, checked against Revit API 25.5 (dll2llm, 10 Dec 2026):
   SHEET_CURRENT_REVISION_DATE, RVT_LINK_FILE_NAME_WITHOUT_EXT ..... db-b-c.md
 """
 __title__ = "All Sheets\nSchedule"
-__doc__ = (u"Makes one sheet list with the sheets of this model AND every linked model, sorted by sheet "
-           u"number, with the model each sheet comes from and its sheet collection. Numbers used twice land "
-           u"next to each other.\n\n"
+__doc__ = (u"Makes one sheet list with the sheets of this model AND every linked model, grouped by model "
+           u"(each consultant's set, with a count), then by sheet collection, sorted by number.\n\n"
            u"Use when: you want the whole sheet set in one native Revit list, to read or place on a sheet.\n"
            u"Changes in the model: adds one schedule, POCHÉ - ALL SHEETS (or opens it if it exists). "
            u"Sheets with Appears In Sheet List turned off never show in sheet lists; Quick Check lists them.")
@@ -38,7 +37,7 @@ existing = A.find(doc)
 if existing:
     what = D.choose(u"%s already exists" % A.NAME, [
         (u"open", u"Open it", u"Revit keeps it up to date by itself"),
-        (u"rebuild", u"Rebuild it", u"Deletes it and makes it again with Poché's columns and sorting"),
+        (u"rebuild", u"Rebuild it", u"Makes it again with Poché's latest grouping, sorting and columns"),
     ], eyebrow=u"Sheet Clash", section=SEC, width=520)
     if what == u"open":
         uidoc.ActiveView = existing[0]
