@@ -1,5 +1,7 @@
 # Poché
 
+**Building or changing a tool? Read [docs/BUILD_RULES.md](docs/BUILD_RULES.md) first** (IronPython traps, Revit API rules, Poché UI). `tests/test_scripts.py` enforces the tested ones.
+
 Small Revit tools for pyRevit. Poché is French for *pocket*, and the architect's word for the solid fill in a cut wall: tools you keep in your pocket, and the solid stuff that holds a drawing set together.
 
 Every tool is checked against a verified reference (Revit API 2025, the Revit SDK samples, Autodesk's help, the pyRevit docs). **Poché tab → Help → About** lists the sources and which tool relies on which.
