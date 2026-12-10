@@ -30,8 +30,8 @@ assert plan[2][u"new"] == u"WT9C - SECTION A" and plan[2][u"set_title"] is None
 assert plan[3][u"status"] == u"already" and plan[3][u"new"] is None
 # no prefix: left alone
 assert plan[4][u"status"] == u"skip" and plan[4][u"new"] is None
-# rerun with a new prefix: replaces, doesn't stack; the title gets the name without the old prefix
-assert plan[5][u"new"] == u"WT1D - LEVEL 3 PLAN" and plan[5][u"set_title"] == u"LEVEL 3 PLAN"
+# rerun with a new prefix: replaces, doesn't stack; an empty title gets the name exactly as it prints today
+assert plan[5][u"new"] == u"WT1D - LEVEL 3 PLAN" and plan[5][u"set_title"] == u"OLD - LEVEL 3 PLAN"
 
 # two views that would end up with the same name
 p2 = VN.plan([it(1, u"PLAN", u"A"), it(2, u"PLAN", u"B")], {u"A": u"X", u"B": u"X"})

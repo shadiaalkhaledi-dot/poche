@@ -76,7 +76,8 @@ def plan(items, prefixes, old_prefixes=None, other_names=()):
         taken.add(n.upper())
         r[u"new"] = n
         title = (r.get(u"title") or u"").strip()
-        r[u"set_title"] = None if title else r[u"base"]
+        # the exact name the sheet prints today (old prefix and all): the sheet must not change
+        r[u"set_title"] = None if title else r[u"name"]
     return out
 
 
