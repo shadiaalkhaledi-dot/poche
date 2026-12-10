@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check files: runs never overwritten, settings round trip, history + page data rebuilt."""
+"""Sheet Clash files: runs never overwritten, settings round trip, history + page data rebuilt."""
 import io, json, os, shutil, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -50,8 +50,8 @@ try:
     assert zone[3] == u"M42.7.60" and u"NUM-FMT" in zone[9]
     js = IO.write_data_js(d, ev, back)
     txt = io.open(js, encoding="utf-8").read()
-    assert txt.startswith(u"window.SHEETCHECK = ")
-    data = json.loads(txt[len(u"window.SHEETCHECK = "):].rstrip().rstrip(u";"))
+    assert txt.startswith(u"window.SHEETCLASH = ")
+    data = json.loads(txt[len(u"window.SHEETCLASH = "):].rstrip().rstrip(u";"))
     assert len(data["runs"]) == 2 and data["runs"][1]["result"]["flags"]
 
     # history workbook open in Excel: simulate a lock, nothing lost
@@ -62,6 +62,6 @@ try:
     finally:
         os.remove = real
     assert locked and hp2.endswith("new copy.xlsx") and os.path.exists(hp2)
-    print("SHEETCHECK IO PASSED")
+    print("SHEETCLASH IO PASSED")
 finally:
     shutil.rmtree(tmp)

@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check files. Pure Python (no Revit), so it can be tested on its own.
+"""Sheet Clash files. Pure Python (no Revit), so it can be tested on its own.
 
 Folder (one per project, keyed by the host model):
   <Poché folder>/sheetcheck/<project>/
     runs/<run id>.json          one file per run, never changed again: the source of truth
-    SheetCheck_Settings.xlsx    roster, number pattern, issue labels, run labels (edit in Excel)
-    SheetCheck_History.xlsx     rebuilt from runs/ after every run (for people)
-    SheetCheck_Data.js          rebuilt from runs/ after every run (for the HTML page)
+    SheetClash_Settings.xlsx    roster, number pattern, issue labels, run labels (edit in Excel)
+    SheetClash_History.xlsx     rebuilt from runs/ after every run (for people)
+    SheetClash_Data.js          rebuilt from runs/ after every run (for the HTML page)
 
 Where the Poché folder is lives in ONE place, poche_folder(), so moving Poché's files
 to a shared project folder later is a one-line change.
@@ -19,9 +19,9 @@ import re
 import poche_sheetcheck as SC
 import poche_xlsx as X
 
-SETTINGS = u"SheetCheck_Settings.xlsx"
-HISTORY = u"SheetCheck_History.xlsx"
-DATAJS = u"SheetCheck_Data.js"
+SETTINGS = u"SheetClash_Settings.xlsx"
+HISTORY = u"SheetClash_History.xlsx"
+DATAJS = u"SheetClash_Data.js"
 KEEP_RUN_SHEETS = 12          # newest runs that get a worksheet of their own in the history workbook
 
 ROSTER_HEAD = [u"Match (file name or path, * wildcards)", u"Discipline", u"Owner (code, not a person)",
@@ -44,7 +44,7 @@ def slug(text):
 
 
 def project_dir(exchange, project_name):
-    d = os.path.join(poche_folder(exchange), u"sheetcheck", slug(project_name))
+    d = os.path.join(poche_folder(exchange), u"sheetclash", slug(project_name))
     for sub in (d, os.path.join(d, u"runs")):
         if not os.path.isdir(sub):
             os.makedirs(sub)
@@ -247,7 +247,7 @@ def write_history(folder, evaluated, st):
 
 
 def write_data_js(folder, evaluated, st):
-    """window.SHEETCHECK = {...}: the HTML page loads this with a <script> tag (works from disk)."""
+    """window.SHEETCLASH = {...}: the HTML page loads this with a <script> tag (works from disk)."""
     data = {u"rules": [list(r) for r in SC.RULES], u"settings": {k: st[k] for k in (u"pattern", u"issue_labels")},
             u"runs": [dict(r, result={u"flags": res[u"flags"], u"na": res[u"na"],
                                       u"models": dict((k, {u"discipline": v[u"discipline"], u"owner": v.get(u"owner", u""),
@@ -256,7 +256,7 @@ def write_data_js(folder, evaluated, st):
                       for r, res in evaluated]}
     path = os.path.join(folder, DATAJS)
     with io.open(path + u".tmp", "w", encoding="utf-8") as f:
-        f.write(u"window.SHEETCHECK = " + json.dumps(data, ensure_ascii=False) + u";\n")
+        f.write(u"window.SHEETCLASH = " + json.dumps(data, ensure_ascii=False) + u";\n")
     if os.path.exists(path):
         os.remove(path)
     os.rename(path + u".tmp", path)

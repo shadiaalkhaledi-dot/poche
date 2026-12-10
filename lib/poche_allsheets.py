@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """POCHÉ - ALL SHEETS: one native sheet list that includes the sheets of every linked model,
 sorted by sheet number so a number used twice sits on two rows side by side.
-Used by Sheet Check > All Sheets Schedule and offered at the end of Quick Check.
+Used by Sheet Clash > All Sheets Schedule and offered at the end of Quick Check.
 
 API, checked against Revit API 25.5 (dll2llm, 10 Dec 2026):
   ViewSchedule.CreateSheetList ................................... db-u-v.md

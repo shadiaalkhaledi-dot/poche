@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheets > Sheet Check > Quick Check.  READ ONLY: never changes the model. Logic in lib/poche_sheetcheck_run.py."""
+"""Sheets > Sheet Clash > Quick Check.  READ ONLY: never changes the model. Logic in lib/poche_sheetcheck_run.py."""
 __title__ = "Quick\nCheck"
 __doc__ = (u"One click, no questions: are any sheet numbers used twice across this model and its links, "
            u"and which sheets aren't in a sheet collection. Everything else is counted.\n\n"

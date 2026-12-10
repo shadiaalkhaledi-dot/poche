@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check single-run rules against the brief's failure cases (fixture shared with the HTML)."""
+"""Sheet Clash single-run rules against the brief's failure cases (fixture shared with the HTML)."""
 import io, json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -61,4 +61,4 @@ S2 = json.loads(json.dumps(S)); S2["roster"][1]["blocks"] = ["M42.8.01-M42.8.99"
 p4 = set((f["rule"], f["uid"]) for f in SC.check(run2, S2, [run1])["flags"])
 assert ("NUM-BLOCK", "b-vent") in p4
 assert set(r[0] for r in SC.RULES) >= set(r for r, _ in E["run2"] + E["case2"])
-print("SHEETCHECK PASSED (%d flags in run 2)" % len(got["flags"]))
+print("SHEETCLASH PASSED (%d flags in run 2)" % len(got["flags"]))

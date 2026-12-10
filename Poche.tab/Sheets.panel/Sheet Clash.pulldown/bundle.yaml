@@ -1,0 +1,6 @@
+title: Sheet Clash
+tooltip: "Clash detection for sheets: finds sheet numbers used twice across this model and its linked models, sheets outside collections, sheets that claim an issue they weren't in, and more. Quick Check is one click and read only; Check and Label Run tags an issue (Bid, Add 1) so later checks compare against it; All Sheets Schedule makes one native sheet list that includes linked sheets."
+layout:
+  - Quick Check
+  - Check and Label Run
+  - All Sheets Schedule

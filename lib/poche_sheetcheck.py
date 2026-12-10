@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check: single-run rules over sheets read from the host model and its links.
+"""Sheet Clash: single-run rules over sheets read from the host model and its links.
 
 Read-only by design: this module only looks at plain data. The button script reads Revit
 (never writes to it) and hands over a run:

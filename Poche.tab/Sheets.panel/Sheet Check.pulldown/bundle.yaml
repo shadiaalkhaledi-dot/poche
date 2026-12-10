@@ -1,6 +1,0 @@
-title: Sheet Check
-tooltip: "Checks of the sheets in this model and its linked models: numbers used twice across models, sheets outside collections, and more. Quick Check is one click and read only (it offers to open or make the all-sheets schedule at the end); Check and Label Run tags an issue; All Sheets Schedule makes one native sheet list that includes linked sheets."
-layout:
-  - Quick Check
-  - Check and Label Run
-  - All Sheets Schedule

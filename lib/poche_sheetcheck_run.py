@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check, shared by both buttons.  READ ONLY: never opens a transaction.
+"""Sheet Clash, shared by both buttons.  READ ONLY: never opens a transaction.
 
 main(quick=True)   Quick Check: one click, no questions. Shows numbers used twice across models
                    and sheets outside collections first, everything else as counts. Still saves the run.
@@ -23,12 +23,12 @@ COL_RULES = (u"COL-NONE",)
 def main(quick=True, script_file=None):
     doc = revit.doc
     out = script.get_output()
-    accent = ui.setup(out, u"Poché · Sheet Check", SEC, width=1000)
+    accent = ui.setup(out, u"Poché · Sheet Clash", SEC, width=1000)
     _run(doc, out, accent, quick, script_file or __file__)
 
 
 def note(title, msg, detail=None):
-    D.notice(title, msg, detail=detail, eyebrow=u"Sheet Check", section=SEC)
+    D.notice(title, msg, detail=detail, eyebrow=u"Sheet Clash", section=SEC)
 
 
 def _run(doc, out, accent, quick, script_file):
@@ -43,8 +43,8 @@ def _run(doc, out, accent, quick, script_file):
     label = u"" if quick else D.ask_text(u"Label this run?", u"Label (leave empty to keep just the date)", default=u"",
                        button=u"Run the check", allow_empty=True, chips=[(u"Issues", labels)],
                        message=u"Tag it when this run matches an issue (Bid, Add 1 ...). Later runs compare against "
-                               u"the last tagged run. You can change a label later in SheetCheck_Settings.xlsx.",
-                       eyebrow=u"Sheet Check", section=SEC)
+                               u"the last tagged run. You can change a label later in SheetClash_Settings.xlsx.",
+                       eyebrow=u"Sheet Clash", section=SEC)
     if label is None:
         return
 
@@ -70,8 +70,8 @@ def _run(doc, out, accent, quick, script_file):
                         button=u"Add the ticked ones", noun=u"models", lead_width=120,
                         message=u"Proposed from each model's sheet numbers and file name. Ticked ones join the roster "
                                 u"as confirmed; the rest are checked under the proposal and flagged as unassigned. "
-                                u"Edit disciplines, owners and number blocks in SheetCheck_Settings.xlsx.",
-                        eyebrow=u"Sheet Check", section=SEC)
+                                u"Edit disciplines, owners and number blocks in SheetClash_Settings.xlsx.",
+                        eyebrow=u"Sheet Clash", section=SEC)
         picked = set(picked or [])
         for m, d, conf, why in new:
             st[u"roster"].append({u"match": u"*%s*" % m[u"name"].lower(), u"discipline": d, u"owner": u"",
@@ -165,7 +165,7 @@ def _run(doc, out, accent, quick, script_file):
         latest[u"local"][:16].replace(u"T", u" "), (u" · " + latest[u"label"]) if latest[u"label"] else u"",
         len(loaded), latest.get(u"seconds", u"?"))
     out.print_html(u'<div class="dt-page">%s%s%s%s<p class="dt-meta">%s</p><p class="dt-meta">Saved to %s</p>%s</div>' % (
-        ui.header(u"Sheets", u"Sheet Check", sub),
+        ui.header(u"Sheets", u"Sheet Clash", sub),
         ui.stats([(count(res[u"flags"], u"Block"), u"Block", "blocked" if count(res[u"flags"], u"Block") else None),
                   (count(res[u"flags"], u"Warn"), u"Warn", "attention" if count(res[u"flags"], u"Warn") else None),
                   (len(latest[u"sheets"]), u"Sheets", None), (len(runs), u"Runs kept", None)]),
@@ -177,12 +177,12 @@ def _run(doc, out, accent, quick, script_file):
         count(res[u"flags"], u"Block"), count(res[u"flags"], u"Warn"), len(latest[u"sheets"]), len(loaded))
     if locked:
         msg += u" The history workbook was open, so the new one is saved beside it as '... new copy.xlsx'."
-    nxt = D.choose(u"Sheet Check saved", [
+    nxt = D.choose(u"Sheet Clash saved", [
         (u"xlsx", u"Open the history in Excel", os.path.basename(hist_path)),
         (u"settings", u"Open the settings", u"Roster, number pattern, issue labels, run labels"),
         (u"folder", u"Open the folder", folder),
         (u"close", u"Done", u"The results stay in the Poché window"),
-    ], message=msg, eyebrow=u"Sheet Check", section=SEC, width=560)
+    ], message=msg, eyebrow=u"Sheet Clash", section=SEC, width=560)
     target = {u"xlsx": hist_path, u"settings": os.path.join(folder, IO.SETTINGS), u"folder": folder}.get(nxt)
     if target:
         os.startfile(target)
@@ -262,7 +262,7 @@ def _quick_view(out, accent, folder, latest, res, runs, locked):
     tail = []
     if unloaded:
         tail.append(u"Not loaded, so not checked: " + u", ".join(unloaded) + u".")
-    tail.append(u"Every flag in detail: SheetCheck_History.xlsx in %s%s" % (
+    tail.append(u"Every flag in detail: SheetClash_History.xlsx in %s%s" % (
         folder, u" (it was open, so the new one is the 'new copy')" if locked else u""))
     out.print_html(u'<div class="dt-page">%s%s%s%s%s%s</div>' % (
         ui.header(u"Sheets", u"Quick Check", sub),
@@ -282,7 +282,7 @@ def _offer_schedule(doc):
         [(u"make", u"Make the all-sheets schedule", u"Adds one schedule, %s: every sheet, linked models "
                                                   u"included, sorted by number" % A.NAME)]
     opts.append((u"done", u"Done", u"The results stay in the Poché window"))
-    what = D.choose(u"Quick Check done", opts, eyebrow=u"Sheet Check", section=SEC, width=540,
+    what = D.choose(u"Quick Check done", opts, eyebrow=u"Sheet Clash", section=SEC, width=540,
                     message=u"Nothing in the model was changed.")
     if what == u"open":
         revit.uidoc.ActiveView = have[0]
@@ -291,7 +291,7 @@ def _offer_schedule(doc):
             vs, linked, missing = A.create(doc)
         except Exception as e:
             D.notice(u"Nothing was changed", u"Revit didn't accept the schedule.", detail=u"%s" % e,
-                     eyebrow=u"Sheet Check", section=SEC)
+                     eyebrow=u"Sheet Clash", section=SEC)
             return
         revit.uidoc.ActiveView = vs
-        D.notice(A.NAME, A.summary(linked, missing), eyebrow=u"Sheet Check", section=SEC)
+        D.notice(A.NAME, A.summary(linked, missing), eyebrow=u"Sheet Clash", section=SEC)

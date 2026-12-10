@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Sheets > Sheet Check > All Sheets Schedule.
+"""Sheets > Sheet Clash > All Sheets Schedule.
 
 Creates one native sheet list, POCHÉ - ALL SHEETS, that includes the sheets of every linked
 model, sorted by sheet number so numbers used twice sit next to each other. Revit keeps it
 up to date by itself; run the button again only to open it (or rebuild it).
 
-The one Sheet Check tool that writes to the model: a single schedule view, nothing else.
+The one Sheet Clash tool that writes to the model: a single schedule view, nothing else.
 
 Logic in lib/poche_allsheets.py.
 
@@ -39,7 +39,7 @@ if existing:
     what = D.choose(u"%s already exists" % A.NAME, [
         (u"open", u"Open it", u"Revit keeps it up to date by itself"),
         (u"rebuild", u"Rebuild it", u"Deletes it and makes it again with Poché's columns and sorting"),
-    ], eyebrow=u"Sheet Check", section=SEC, width=520)
+    ], eyebrow=u"Sheet Clash", section=SEC, width=520)
     if what == u"open":
         uidoc.ActiveView = existing[0]
     if what != u"rebuild":
@@ -48,7 +48,7 @@ try:
     vs, linked, missing = A.create(doc, replace=existing)
 except Exception as e:
     D.notice(u"Nothing was changed", u"Revit didn't accept the schedule.", detail=u"%s" % e,
-             eyebrow=u"Sheet Check", section=SEC)
+             eyebrow=u"Sheet Clash", section=SEC)
     script.exit()
 uidoc.ActiveView = vs
-D.notice(A.NAME, A.summary(linked, missing), eyebrow=u"Sheet Check", section=SEC)
+D.notice(A.NAME, A.summary(linked, missing), eyebrow=u"Sheet Clash", section=SEC)

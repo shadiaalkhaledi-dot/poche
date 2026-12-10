@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sheet Check: read sheets from the host model and every loaded Revit link. READ ONLY.
+"""Sheet Clash: read sheets from the host model and every loaded Revit link. READ ONLY.
 
 Nothing here opens a transaction or sets a value. Link documents are read-only anyway.
 
