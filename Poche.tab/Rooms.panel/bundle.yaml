@@ -1,12 +1,10 @@
-# Poché section colour: Blueprint (see claude/Poche_Style_Guide.md, sections 4 and 8)
-# Light title tone, same visual weight as the brass Help bar.
+# Poché section colour: Blueprint (see claude/Poche_Style_Guide.md, section 4)
+# Ribbon stays neutral like Revit's own panels; only the panel-name bar carries the colour
+# (the design board's coloured line under the panel name). Icons carry it in one action stroke.
+# Source: pyRevit docs, build-extensions/bundles/ui-bundles.md "Panel Background"
 background:
-  panel: '#edf1fa'
-  title: '#9db4e0'
-  slideout: '#edf1fa'
+  title: '#c3d1ee'
 background_dark:
-  panel: '#252b38'
   title: '#2c4a86'
-  slideout: '#252b38'
 layout:
   - Rooms

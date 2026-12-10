@@ -1,13 +1,11 @@
 # Poché section colour: Terracotta (see claude/Poche_Style_Guide.md, section 4)
+# Ribbon stays neutral like Revit's own panels; only the panel-name bar carries the colour
+# (the design board's coloured line under the panel name). Icons carry it in one action stroke.
 # Source: pyRevit docs, build-extensions/bundles/ui-bundles.md "Panel Background"
 background:
-  panel: '#fbefe9'
-  title: '#e9aa92'   # lighter terracotta: same visual weight as the brass bar
-  slideout: '#fbefe9'
+  title: '#efc3b1'
 background_dark:
-  panel: '#3a2a24'
-  title: '#a5441f'
-  slideout: '#3a2a24'
+  title: '#8a3a1c'
 layout:
   - Print Sets
   - Rename Views
