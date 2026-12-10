@@ -52,4 +52,19 @@ assert VN.has_prefix(u"STP4 X", u"TP4") is False and VN.has_prefix(u"cd_tp2_x", 
 assert VN.detect_prefix([u"TP4.2 - A", u"TP4.2 - B", u"TP4.2_C", u"LEVEL 1"]) == u"TP4.2"
 assert VN.detect_prefix([u"LEVEL 1", u"LEVEL 2", u"TP4.2 - A"]) == u""
 assert VN.tally([u"TP4.2 - A", u"B"], u"TP4.2") == (1, 1) and VN.tally([u"A"], u"") == (0, 0)
+# the project's own form wins, per collection (real names from a TP2 collection, after a mixed earlier run)
+P2 = [u"CD_TP2_ENLARGED ELEVATION - DEMO EXT", u"CD_TP2_SHAFT INFILL AT CORE", u"CD_TP2_STAIR ENCLOSURE",
+      u"TP2 - CD_PH2_DEMO_ELEVATION_NORTH_20", u"TP2 - CD_PH2_DEMO_ELEVATION_SOUTH_20", u"LEVEL 1 PLAN"]
+P42 = [u"TP4.2 - PLAN DETAIL 1", u"TP4.2 - SECTION", u"TP4.2 - ELEV", u"LEVEL 2 PLAN"]
+proj = VN.detect_style(P2 + P42)
+styles = {u"P2": VN.pick_style(P2, proj), u"P42": VN.pick_style(P42, proj)}
+assert styles[u"P2"][u"form"] == u"lead" and styles[u"P2"][u"lead"] == u"CD" and styles[u"P42"][u"form"] == u"dash"
+assert VN.detect_prefix(P2) == u"TP2" and VN.detect_prefix(P42) == u"TP4.2"
+items7 = [it(i, n, u"P2") for i, n in enumerate(P2)] + [it(10 + i, n, u"P42") for i, n in enumerate(P42)]
+got = dict((r[u"name"], r[u"new"]) for r in VN.plan(items7, {u"P2": u"TP2", u"P42": u"TP4.2"}, style=styles))
+assert got[u"CD_TP2_SHAFT INFILL AT CORE"] is None                                   # already right
+assert got[u"TP2 - CD_PH2_DEMO_ELEVATION_NORTH_20"] == u"CD_TP2_DEMO_ELEVATION_NORTH_20"   # earlier mix repaired
+assert got[u"LEVEL 1 PLAN"] == u"CD_TP2_LEVEL 1 PLAN"
+assert got[u"TP4.2 - SECTION"] is None and got[u"LEVEL 2 PLAN"] == u"TP4.2 - LEVEL 2 PLAN"   # 4.2 keeps its own form
+assert VN.tally(P2, u"TP2", styles[u"P2"]) == (3, 3)
 print("VIEWNAMES PASSED")

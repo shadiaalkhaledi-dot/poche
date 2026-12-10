@@ -18,8 +18,8 @@ API used, checked against Revit API 25.5 (dll2llm, 9 Dec 2026):
   View.Name (set), View.ViewType, ViewType.Legend .......... db-u-v.md
 """
 __title__ = "Rename\nViews"
-__doc__ = (u"Renames the views on your sheets to  <prefix> - <current name>, with one prefix per sheet "
-           u"collection that you type in a table. Each view's current name is copied into Title on Sheet first "
+__doc__ = (u"Renames the views on your sheets so each collection's views carry its package tag, in the form the "
+           u"project already uses (CD_TP2_<name> or TP2 - <name>), with one tag per sheet collection typed in a table. Each view's current name is copied into Title on Sheet first "
            u"(only where Title on Sheet is empty), so the sheets print exactly as before.\n\n"
            u"Use when: tidying the Project Browser so views sort by package, before an issue or a handover.\n"
            u"Changes in the model: view names, and Title on Sheet where it was empty. One undo step, after a preview.")
@@ -90,6 +90,11 @@ except Exception:
     system, N = None, None
 
 
+# the project's own naming form, read from every view on its sheets; each collection keeps its own when it has one
+project_style = VN.detect_style([it[u"name"] for it in items])
+styles = dict((c, VN.pick_style([it[u"name"] for it in per_col[c]], project_style)) for c in cols)
+
+
 def suggest(col):
     """Pre-filled only when there's a reason: last time's prefix, the tag the views already carry, or the
     naming system's code. Otherwise empty, and an empty box leaves the collection alone."""
@@ -109,7 +114,7 @@ def sample(col, prefix):
     """A view this prefix would actually change, else the first one."""
     p, _bad = VN.clean_prefix(prefix)
     for it in per_col[col]:
-        if p and not VN.has_prefix(it[u"name"], p):
+        if p and VN.compose(styles[col], p, it[u"name"]).upper() != it[u"name"].strip().upper():
             return it[u"name"]
     return per_col[col][0][u"name"]
 
@@ -117,22 +122,25 @@ def sample(col, prefix):
 def live(col, typed):
     """The grey line under each box: what this prefix will do to this collection."""
     names = [it[u"name"] for it in per_col[col]]
-    todo, have = VN.tally(names, typed)
-    if not VN.clean_prefix(typed)[0]:
+    p, _bad = VN.clean_prefix(typed)
+    if not p:
         return u"Skipped: left as it is"
+    todo, have = VN.tally(names, p, styles[col])
+    form = VN.style_text(styles[col]).replace(u"<package>", p)
     if not todo:
-        return u"All %d already have it: nothing to rename" % have
-    return u"%d to rename%s · e.g. %s" % (todo, (u" · %d already have it" % have) if have else u"",
-                                       VN.example(typed, sample(col, typed)))
+        return u"%s · all %d already in this form" % (form, have)
+    return u"%s · %d to rename%s · e.g. %s" % (form, todo, (u", %d already right" % have) if have else u"",
+                                            VN.compose(styles[col], p, sample(col, typed)))
 
 
 rows = [(c, c, u"%d sheet%s · %d view%s" % (sheet_count.get(c, 0), u"" if sheet_count.get(c, 0) == 1 else u"s",
                                           len(per_col[c]), u"" if len(per_col[c]) == 1 else u"s"), suggest(c))
         for c in cols]
 got = D.fill_in(rows, u"Prefix for each sheet collection",
-                message=u"Views become  <prefix> - <current name>. Empty = skip that collection. Views that already "
-                        u"carry the prefix (TP4.2 - …, CD_TP2_…) are left as they are. Each current name goes into "
-                        u"Title on Sheet first (where it's empty), so the sheets don't change.",
+                message=u"Names follow the form this project already uses (%s on %d of %d views); a collection with "
+                        u"its own clear form keeps it. Empty = skip that collection. Each current name goes into "
+                        u"Title on Sheet first (where it's empty), so the sheets don't change."
+                        % (VN.style_text(project_style), project_style[u"count"], project_style[u"of"]),
                 button=u"Preview", column=u"Prefix",
                 example=live,
                 eyebrow=u"Rename Views", section=SEC)
@@ -151,7 +159,7 @@ if not any(prefixes.values()):
 ids = set(it[u"id"].ToString() for it in items)
 others = [name_of(v) for v in DB.FilteredElementCollector(doc).OfClass(DB.View) if v.Id.ToString() not in ids]
 old = dict((c, [remembered[c]]) for c in remembered if remembered.get(c))
-plan = VN.plan(items, prefixes, old, others)
+plan = VN.plan(items, prefixes, old, others, style=styles)
 ren = [r for r in plan if r[u"status"] == u"rename"]
 titles = [r for r in ren if r[u"set_title"]]
 
