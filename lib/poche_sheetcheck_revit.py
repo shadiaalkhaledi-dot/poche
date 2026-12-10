@@ -25,6 +25,22 @@ def _s(v):
     return u"%s" % v if v is not None else u""
 
 
+def type_name(el):
+    """Name of an element TYPE (RevitLinkType, FamilySymbol...). IronPython can't always read .Name on types
+    ("AttributeError: Name"): try it, then the type-name parameter, then the Element.Name property itself."""
+    for get in (lambda: el.Name,
+                lambda: el.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString(),
+                lambda: el.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM).AsString(),
+                lambda: DB.Element.Name.__get__(el)):
+        try:
+            v = get()
+            if v:
+                return u"%s" % v
+        except Exception:
+            pass
+    return u""
+
+
 def model_path(doc):
     """A stable identity for a model: its cloud GUID, else its central (or file) path."""
     try:
@@ -127,7 +143,9 @@ def read_run(doc, label=u"", revit_version=u""):
            u"label": label or u"", u"revit": revit_version, u"models": [], u"sheets": []}
     started = time.time()
     hp = model_path(doc)
-    host = {u"key": model_key(hp), u"name": doc.Title, u"path": hp, u"is_host": True, u"loaded": True,
+    # the central model's file name, not the local copy's title (which ends in the user's name)
+    hname = doc.Title if hp.startswith(u"cloud:") else (os.path.splitext(os.path.basename(hp))[0] or doc.Title)
+    host = {u"key": model_key(hp), u"name": hname, u"path": hp, u"is_host": True, u"loaded": True,
             u"link_type": u"", u"modified": _modified(doc.PathName)}
     run[u"models"].append(host)
     run[u"sheets"].extend(read_doc(doc, host))
@@ -152,13 +170,13 @@ def read_run(doc, label=u"", revit_version=u""):
                         break
         if ldoc is not None:
             path = model_path(ldoc) or path
-        key = model_key(path or lt.Name)
+        key = model_key(path or type_name(lt))
         if key in seen:                # the same file loaded twice: one model
             continue
         seen.add(key)
-        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path))[0]) or lt.Name
+        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path))[0]) or type_name(lt)
         m = {u"key": key, u"name": name, u"path": path, u"is_host": False, u"loaded": ldoc is not None,
-             u"link_type": lt.Name, u"nested": bool(nested), u"modified": _modified(path)}
+             u"link_type": type_name(lt), u"nested": bool(nested), u"modified": _modified(path)}
         run[u"models"].append(m)
         if ldoc is not None:
             run[u"sheets"].extend(read_doc(ldoc, m))
