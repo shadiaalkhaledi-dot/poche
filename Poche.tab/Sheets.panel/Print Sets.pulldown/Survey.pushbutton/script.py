@@ -20,6 +20,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
 __title__ = "Survey"
 __doc__ = (u"Lists every print set, its sheets, revisions and sheet collections, and exports it all to Excel.\n\nUse when: before cleaning up print sets, or to see what is in a model.\nChanges in the model: nothing (read only).")
 
+from poche_names import name_of
 import io
 import os
 import json
@@ -71,7 +72,7 @@ def param_values(el):
 
 
 sets = sorted(DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet),
-              key=lambda s: s.Name.lower())
+              key=lambda s: name_of(s).lower())
 all_sheets = sorted([s for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet)
                      if not s.IsPlaceholder], key=lambda v: v.SheetNumber)
 
@@ -115,13 +116,13 @@ for i, s in enumerate(sets):
         order = u""
 
     snap_sets.append({
-        "id": key(s.Id), "name": s.Name, "order": order,
+        "id": key(s.Id), "name": name_of(s), "order": order,
         "sheets": [key(sh.Id) for sh in sheets],
         "revisions": dict(__import__("collections").Counter(
             rid for sh in sheets for rid in sheet_revs.get(key(sh.Id), []))),
         "collections": dict(__import__("collections").Counter(
             c for c in (SH.collection_name(doc, sh) for sh in sheets) if c)),
-        "other_views": [{"id": key(v.Id), "name": v.Name,
+        "other_views": [{"id": key(v.Id), "name": name_of(v),
                          "type": str(v.ViewType)} for v in others],
     })
 
@@ -150,13 +151,13 @@ for i, s in enumerate(sets):
     row = (u'<div class="dt-row"%s>%s<div class="dt-ico">%s</div><div class="dt-main">'
            u'<div class="dt-title">%s</div><div class="dt-meta">%s</div></div>'
            u'<div class="dt-right">%s</div></div>'
-           % (toggle, chev, ui.glyph("inventory", accent, empty=is_empty), ui.esc(s.Name),
+           % (toggle, chev, ui.glyph("inventory", accent, empty=is_empty), ui.esc(name_of(s)),
               ui.esc(u" · ".join(meta) or u"no views"), right))
     if sheets:
         row += (u'<div class="dt-sheets dt-fold" id="dt-s%d" style="display:%s">%s</div>'
                 % (i, u"none" if START_COLLAPSED else u"block", u"".join(
                     u'<div class="dt-sheet"><span class="dt-sn">%s</span>%s</div>'
-                    % (ui.esc(sh.SheetNumber), ui.esc(sh.Name)) for sh in sheets)))
+                    % (ui.esc(sh.SheetNumber), ui.esc(name_of(sh))) for sh in sheets)))
     rows.append(row)
 
 loose = [sh for sh in all_sheets if key(sh.Id) not in sheet_sets]
@@ -179,7 +180,7 @@ if SAVE_SNAPSHOT:
             "revisions": [rev_info(r) for r in revisions],
             "naming_system": project_system,
             "sheets": [{
-                "id": key(sh.Id), "number": sh.SheetNumber, "name": sh.Name,
+                "id": key(sh.Id), "number": sh.SheetNumber, "name": name_of(sh),
                 "in_sets": sheet_sets.get(key(sh.Id), []),
                 "revisions": sheet_revs.get(key(sh.Id), []),
                 "collection": SH.collection_name(doc, sh),
@@ -259,7 +260,7 @@ if loose:
     html.append(u'<div class="dt-label">Sheets in no set · %d</div><div class="dt-card"><div class="dt-sheets" '
                 u'style="margin:0;border:none;background:none">%s</div></div>' % (len(loose), u"".join(
                     u'<div class="dt-sheet"><span class="dt-sn">%s</span>%s</div>'
-                    % (ui.esc(sh.SheetNumber), ui.esc(sh.Name)) for sh in loose)))
+                    % (ui.esc(sh.SheetNumber), ui.esc(name_of(sh))) for sh in loose)))
 
 # ---- the survey as an Excel workbook ---------------------------------------------
 xlsx_path = None
@@ -295,7 +296,7 @@ if SAVE_EXCEL and ui.exchange_dir(__file__):
             k = key(sh.Id)
             in_sets = [set_name.get(x, u"") for x in sheet_sets.get(k, [])]
             revs = [rev_by_id[r] for r in sheet_revs.get(k, []) if r in rev_by_id]
-            sheet_rows.append([k, sh.SheetNumber, sh.Name, colname[k], pvals[k].get(stage_param, u""),
+            sheet_rows.append([k, sh.SheetNumber, name_of(sh), colname[k], pvals[k].get(stage_param, u""),
                                len(in_sets), u"; ".join(sorted(in_sets)),
                                u"; ".join(u"%d %s" % (r.SequenceNumber, r.Description or u"") for r in revs)]
                               + [pvals[k].get(c, u"") for c in extra])

@@ -14,6 +14,7 @@ API used, checked against Revit API 25.5 (dll2llm):
   ScheduleSheetInstance.IsTitleblockRevisionSchedule, OwnerViewId ......... db-s.md
   ViewSheetSet.Views; BuiltInParameter.SHEET_SCHEDULED ................... db-u-v.md, db-b-c.md
 """
+from poche_names import name_of
 import datetime
 import os
 import time
@@ -23,22 +24,6 @@ from pyrevit import DB
 
 def _s(v):
     return u"%s" % v if v is not None else u""
-
-
-def type_name(el):
-    """Name of an element TYPE (RevitLinkType, FamilySymbol...). IronPython can't always read .Name on types
-    ("AttributeError: Name"): try it, then the type-name parameter, then the Element.Name property itself."""
-    for get in (lambda: el.Name,
-                lambda: el.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString(),
-                lambda: el.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM).AsString(),
-                lambda: DB.Element.Name.__get__(el)):
-        try:
-            v = get()
-            if v:
-                return u"%s" % v
-        except Exception:
-            pass
-    return u""
 
 
 def model_path(doc):
@@ -84,7 +69,7 @@ def read_doc(doc, model):
         if not s.IsTitleblockRevisionSchedule:
             k = s.OwnerViewId.ToString()
             sch[k] = sch.get(k, 0) + 1
-    cols = dict((c.Id.ToString(), c.Name) for c in DB.FilteredElementCollector(doc).OfClass(DB.SheetCollection))
+    cols = dict((c.Id.ToString(), name_of(c)) for c in DB.FilteredElementCollector(doc).OfClass(DB.SheetCollection))
     model[u"has_collections"] = bool(cols)
     model[u"collections"] = sorted(cols.values())
     revs = dict((r.Id.ToString(), r) for r in DB.FilteredElementCollector(doc).OfClass(DB.Revision))
@@ -111,7 +96,7 @@ def read_doc(doc, model):
         p = sh.get_Parameter(DB.BuiltInParameter.SHEET_SCHEDULED)
         sheets.append({
             u"model": key, u"uid": sh.UniqueId, u"eid": sid,
-            u"number": _s(sh.SheetNumber), u"name": _s(sh.Name),
+            u"number": _s(sh.SheetNumber), u"name": _s(name_of(sh)),
             u"placeholder": bool(sh.IsPlaceholder),
             u"in_list": (p.AsInteger() == 1) if p is not None else True,
             u"collection": col,
@@ -126,7 +111,7 @@ def read_doc(doc, model):
         for v in vss.Views:
             if isinstance(v, DB.ViewSheet):
                 uids.append(v.UniqueId)
-        psets[vss.Name] = uids
+        psets[name_of(vss)] = uids
     model[u"print_sets"] = psets
     return sheets
 
@@ -170,13 +155,13 @@ def read_run(doc, label=u"", revit_version=u""):
                         break
         if ldoc is not None:
             path = model_path(ldoc) or path
-        key = model_key(path or type_name(lt))
+        key = model_key(path or name_of(lt))
         if key in seen:                # the same file loaded twice: one model
             continue
         seen.add(key)
-        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path))[0]) or type_name(lt)
+        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path))[0]) or name_of(lt)
         m = {u"key": key, u"name": name, u"path": path, u"is_host": False, u"loaded": ldoc is not None,
-             u"link_type": type_name(lt), u"nested": bool(nested), u"modified": _modified(path)}
+             u"link_type": name_of(lt), u"nested": bool(nested), u"modified": _modified(path)}
         run[u"models"].append(m)
         if ldoc is not None:
             run[u"sheets"].extend(read_doc(ldoc, m))

@@ -14,6 +14,7 @@ __doc__ = (u"Deletes every room in the project that is not placed (“Not Placed
            u"Use when: cleaning up after deleting or re-placing rooms.\n"
            u"Changes in the model: deletes those rooms. One undo step.")
 
+from poche_names import name_of
 from pyrevit import revit, DB, script
 from System.Collections.Generic import List
 import poche_dialogs as D
@@ -30,7 +31,7 @@ def rname(r):
 def phase(r):
     p = r.get_Parameter(DB.BuiltInParameter.ROOM_PHASE)
     try:
-        return doc.GetElement(p.AsElementId()).Name if p else u""
+        return name_of(doc.GetElement(p.AsElementId())) if p else u""
     except Exception:
         return u""
 

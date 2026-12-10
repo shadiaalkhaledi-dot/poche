@@ -13,6 +13,7 @@ __doc__ = (u"Tags the rooms in this plan view that have no tag yet, with the tag
            u"Use when: after placing rooms (e.g. Place Rooms).\n"
            u"Changes in the model: adds room tags in this view. One undo step.")
 
+from poche_names import name_of
 from pyrevit import revit, DB, script
 import poche_dialogs as D
 import poche_tags as TG
@@ -33,7 +34,7 @@ have = TG.tagged_room_ids(doc, view)
 rooms = [r for r in DB.FilteredElementCollector(doc, view.Id).OfCategory(DB.BuiltInCategory.OST_Rooms)
          if r.Location is not None and r.Id.ToString() not in have]
 if not rooms:
-    note(u"Every room is tagged", u"All rooms visible in %s already have a tag." % view.Name)
+    note(u"Every room is tagged", u"All rooms visible in %s already have a tag." % name_of(view))
     script.exit()
 
 
@@ -45,7 +46,7 @@ def rname(r):
 rooms.sort(key=lambda r: r.Number or u"")
 picked = D.pick([(r.Id.ToString(), None, u"%s  %s" % (r.Number, rname(r)),
                   u"not enclosed" if r.Area <= 0 else None) for r in rooms],
-                u"Which rooms get a tag?", message=u"Rooms in %s without a tag." % view.Name,
+                u"Which rooms get a tag?", message=u"Rooms in %s without a tag." % name_of(view),
                 multiselect=True, preselect=[r.Id.ToString() for r in rooms], button=u"Tag these",
                 noun=u"rooms", eyebrow=u"Rooms", section=SEC)
 if not picked:
@@ -74,4 +75,4 @@ except Exception as e:
              section=SEC, ok=u"Close")
     script.exit()
 D.notice(u"%d room%s tagged" % (made, u"" if made == 1 else u"s"),
-         u"In %s. Ctrl+Z undoes them all." % view.Name, eyebrow=u"Rooms", section=SEC)
+         u"In %s. Ctrl+Z undoes them all." % name_of(view), eyebrow=u"Rooms", section=SEC)

@@ -15,6 +15,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026) and Revit 2025 he
 __title__ = "Create from\nRevision"
 __doc__ = (u"Makes a print set from every sheet that carries a revision, named by this project's naming system (or typed).\n\nUse when: issuing a revision.\nChanges in the model: adds or updates one print set.")
 
+from poche_names import name_of
 import collections
 
 from pyrevit import revit, DB, script, forms
@@ -63,7 +64,7 @@ if not sheets:
 stages, cols = SH.counts(doc, sheets, stage_param)
 
 prefix, item, notes = N.suggest_parts(system, rev.Description or u"", stages, cols)
-existing = dict((s.Name.strip().lower(), s) for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet))
+existing = dict((name_of(s).strip().lower(), s) for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet))
 
 # ---- 3. one window: Prefix / Name / Description + live preview ---------------------
 CODES = [c.get(u"code") for c in (system or {}).get(u"codes", [])]
@@ -216,7 +217,7 @@ except Exception as e:
     script.exit()
 
 rows = u"".join(u'<div class="dt-sheet"><span class="dt-sn">%s</span>%s</div>'
-                % (ui.esc(s.SheetNumber), ui.esc(s.Name)) for s in sheets)
+                % (ui.esc(s.SheetNumber), ui.esc(name_of(s))) for s in sheets)
 out.print_html(u'<div class="dt-page">%s%s<div class="dt-label">Sheets</div>'
                u'<div class="dt-card"><div class="dt-sheets" style="margin:0;border:none;background:none">%s</div></div>%s</div>'
                % (ui.header(u"Print Sets", u"%s: %s" % (did, name),

@@ -19,6 +19,7 @@ __doc__ = (u"Lists rooms that are not enclosed or not placed, and says why (link
            u"Use when: after placing rooms, or when Revit warns about unenclosed rooms.\n"
            u"Changes in the model: nothing (read only).")
 
+from poche_names import name_of
 from pyrevit import revit, DB, script
 import poche_ui as ui
 import poche_dialogs as D
@@ -49,7 +50,7 @@ links_off = [(li, lt) for li, lt, rb in links if rb is False]
 def link_name(li):
     """'Model.rvt' from an instance name like 'Model.rvt : 1 : location <Not Shared>'."""
     try:
-        return (li.Name or u"link").split(u" : ")[0]
+        return (name_of(li) or u"link").split(u" : ")[0]
     except Exception:
         return u"link"
 
@@ -86,14 +87,14 @@ for r in rooms:
         why.append(u"%d walls and %d separation lines nearby, but there is a gap somewhere" % (len(walls), len(seps)))
     problems.append((r, num, name, why))
 
-problems.sort(key=lambda x: (x[0].Level.Name if x[0].Level else u"", x[1]))
+problems.sort(key=lambda x: (name_of(x[0].Level) if x[0].Level else u"", x[1]))
 rows = []
 for r, num, name, why in problems:
     rows.append(u'<div class="dt-row"><div class="dt-ico">%s</div><div class="dt-main">'
                 u'<div class="dt-title">%s  %s</div><div class="dt-meta">%s · %s</div></div>'
                 u'<div class="dt-right">%s%s</div></div>'
                 % (ui.glyph("sheet", accent), ui.esc(num), ui.esc(name),
-                   ui.esc(r.Level.Name if r.Level else u""), ui.esc(u"; ".join(why)),
+                   ui.esc(name_of(r.Level) if r.Level else u""), ui.esc(u"; ".join(why)),
                    ui.dot("attention"), out.linkify(r.Id)))
 fix = []
 if links_off:

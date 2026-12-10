@@ -23,12 +23,22 @@ for path in scripts:
     assert "Element.Name.GetValue" not in src, "%s: use instance .Name or a parameter" % path
 print("NAME ACCESS CHECKS PASSED")
 
-# element TYPES: IronPython can raise "AttributeError: Name" on .Name (seen on RevitLinkType in Sheet Clash).
-# Read type names through poche_sheetcheck_revit.type_name() or a type-name parameter instead.
+# IronPython can raise "AttributeError: Name" when reading .Name (seen on RevitLinkType in Sheet Clash).
+# Every read goes through poche_names.name_of(); only assignments (x.Name = ...) and parameter
+# definitions (.Definition.Name) may use .Name directly.
 import re as _re
-libs = glob.glob(os.path.join(HERE, "..", "lib", "*.py"))
+libs = [p for p in glob.glob(os.path.join(HERE, "..", "lib", "*.py")) if not p.endswith("poche_names.py")]
 for path in scripts + libs:
-    src = open(path, encoding="utf-8").read()
-    bad = _re.findall(r"\b(lt|ltype|link_type_el|sym|symbol|tag_type|vft|ftype)\.Name\b", src)
-    assert not bad, "%s: .Name on an element type (%s); use type_name()" % (path, ", ".join(bad))
-print("TYPE NAME CHECKS PASSED")
+    in_doc = False
+    for i, line in enumerate(open(path, encoding="utf-8").read().splitlines()):
+        if line.count('"""') % 2 == 1:
+            in_doc = not in_doc
+            continue
+        code = _re.sub(r"u?\"[^\"]*\"|u?'[^']*'", "", line.split("#")[0])
+        if in_doc or ".Name" not in code:
+            continue
+        for m in _re.finditer(r"(\S+)\.Name\b(\s*=(?!=))?", code):
+            if m.group(2) or m.group(1).endswith("Definition"):
+                continue
+            raise AssertionError("%s line %d: read names with name_of(), not .Name" % (path, i + 1))
+print("NAME READ CHECKS PASSED")

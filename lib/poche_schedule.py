@@ -10,6 +10,7 @@ One row per code / kind:
   Poché Keywords  words in a revision description that mean this code          (; separated)
 
 Needs 4 text project parameters on the schedule's category (created once,
+from poche_names import name_of
 from a temporary shared-parameter file; the user's own file is restored).
 A key schedule also gives that category's elements a key parameter; Poché
 uses a category the project barely uses (see CATEGORY_PREFERENCE).
@@ -41,7 +42,7 @@ CATEGORY_PREFERENCE = ["OST_Parking", "OST_Planting", "OST_SpecialityEquipment",
 def find_schedule(doc):
     for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewSchedule):
         try:
-            if v.IsKeySchedule and v.Name == SCHEDULE_NAME:
+            if v.IsKeySchedule and name_of(v) == SCHEDULE_NAME:
                 return v
         except Exception:
             pass
@@ -65,7 +66,7 @@ def _bound_names(doc):
     names = set()
     it = doc.ParameterBindings.ForwardIterator()
     while it.MoveNext():
-        names.add(it.Key.Name)
+        names.add(name_of(it.Key))
     return names
 
 
@@ -84,7 +85,7 @@ def _ensure_params(doc, cat):
         dfile = app.OpenSharedParameterFile()
         grp = None
         for g in dfile.Groups:
-            if g.Name == u"Poche":
+            if name_of(g) == u"Poche":
                 grp = g
         if grp is None:
             grp = dfile.Groups.Create(u"Poche")

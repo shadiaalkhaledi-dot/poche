@@ -4,6 +4,7 @@
 Sheet Collections arrived in Revit 2025 (ViewSheet.SheetCollectionId, SheetCollection
 element). Where a project uses them they are the clearest grouping, so they are
 matched before Stage. Where it doesn't (or on older Revit), everything still works
+from poche_names import name_of
 from Stage alone.
 
 API (Revit API 25.5): ViewSheet.SheetCollectionId, SheetCollection, ElementId.InvalidElementId
@@ -21,7 +22,7 @@ def collection_name(doc, sheet):
     if cid is None or cid == DB.ElementId.InvalidElementId:
         return None
     el = doc.GetElement(cid)
-    return el.Name if el is not None else None
+    return name_of(el) if el is not None else None
 
 
 def text_param(sheet, name):

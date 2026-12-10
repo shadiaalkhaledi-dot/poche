@@ -12,6 +12,7 @@ API, checked against Revit API 25.5 (dll2llm, 10 Dec 2026):
   BuiltInParameter SHEET_NUMBER, SHEET_NAME, SHEET_COLLECTION, SHEET_CURRENT_REVISION,
   SHEET_CURRENT_REVISION_DATE, RVT_LINK_FILE_NAME_WITHOUT_EXT ..... db-b-c.md
 """
+from poche_names import name_of
 from pyrevit import DB
 
 NAME = u"POCHÉ - ALL SHEETS"
@@ -19,7 +20,7 @@ BIP = DB.BuiltInParameter
 
 
 def find(doc):
-    return [v for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewSchedule) if v.Name == NAME]
+    return [v for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewSchedule) if name_of(v) == NAME]
 
 
 def create(doc, replace=()):

@@ -20,6 +20,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
 __title__ = "Place\nRooms"
 __doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Can fill in every CAD room the model doesn't have yet.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
+from poche_names import name_of
 import glob
 import math
 import os
@@ -64,10 +65,10 @@ if not cad_rows:
     script.exit()
 # ---- 2. level -----------------------------------------------------------------------
 levels = sorted(DB.FilteredElementCollector(doc).OfClass(DB.Level), key=lambda l: l.Elevation)
-by_name = dict((l.Name.strip().upper(), l) for l in levels)
+by_name = dict((name_of(l).strip().upper(), l) for l in levels)
 level = by_name.get((meta[u"level"] or u"").strip().upper())
 if level is None:
-    lid = D.pick([(l.Id.ToString(), None, l.Name, None) for l in levels], u"Which level?",
+    lid = D.pick([(l.Id.ToString(), None, name_of(l), None) for l in levels], u"Which level?",
                  message=u"Rooms from %s" % (meta[u"source"] or os.path.basename(src)),
                  eyebrow=u"Rooms", section=SEC, button=u"Use this level", noun=u"levels")
     if not lid:
@@ -90,7 +91,7 @@ how = D.choose(u"Which rooms?", [
     (u"list", u"Load a room list", u"Excel or CSV with number and name (and level): place exactly those"),
     (u"pick", u"Pick from the CAD rooms", u"%d room numbers found in %s" % (len(cad_by_num), meta[u"source"] or u"the file")),
 ], eyebrow=u"Rooms", section=SEC, width=560,
-    message=u"Level: %s · %d CAD room numbers are already placed rooms in the model." % (level.Name, len(cad_by_num) - len(todo)))
+    message=u"Level: %s · %d CAD room numbers are already placed rooms in the model." % (name_of(level), len(cad_by_num) - len(todo)))
 if not how:
     script.exit()
 wanted = []    # (number, name)
@@ -99,7 +100,7 @@ if how == u"list":
     if not lp:
         script.exit()
     for num, name, lvl in R.read_room_list(lp):
-        if not lvl or lvl.strip().upper() == level.Name.strip().upper() or norm(lvl) in norm(level.Name):
+        if not lvl or lvl.strip().upper() == name_of(level).strip().upper() or norm(lvl) in norm(name_of(level)):
             wanted.append((num, name))
 elif how == u"rest":
     if not todo:
@@ -121,13 +122,13 @@ else:
         script.exit()
     wanted = [(cad_by_num[k][u"number"], cad_by_num[k][u"name"]) for k in keys]
 if not wanted:
-    note(u"No rooms for this level", u"The list has no rooms on %s." % level.Name)
+    note(u"No rooms for this level", u"The list has no rooms on %s." % name_of(level))
     script.exit()
 
 # ---- 4. line up CAD with Revit ------------------------------------------------------
 #   a) two named grid intersections from POCHEROOMS (shift + rotation + units), or
 #   b) a linked DWG: its placement in Revit (ImportInstance.GetTotalTransform) + drawing units
-grids = dict((g.Name.strip().upper(), g) for g in DB.FilteredElementCollector(doc).OfClass(DB.Grid))
+grids = dict((name_of(g).strip().upper(), g) for g in DB.FilteredElementCollector(doc).OfClass(DB.Grid))
 
 
 def grid_geom(g):
@@ -263,7 +264,7 @@ else:
             if bb is not None and bb.Min.X - 1 <= x <= bb.Max.X + 1 and bb.Min.Y - 1 <= y <= bb.Max.Y + 1:
                 inside += 1
         scale_msg = u"Lined up through the link %s (%s): %d of %d room numbers fall inside it." % (
-            inst.Category.Name, R.UNIT_NAME.get(meta[u"units"], u"mm"), inside, len(cad_rows))
+            name_of(inst.Category), R.UNIT_NAME.get(meta[u"units"], u"mm"), inside, len(cad_rows))
         if inside < 0.8 * len(cad_rows) and not D.confirm(
                 u"The positions don't fit the link", scale_msg + u" The file may belong to another drawing, "
                 u"or its units differ.", yes=u"Place anyway", eyebrow=u"Rooms", section=SEC):
@@ -286,7 +287,7 @@ if missing:
     choice = D.choose(u"%d room%s to place by hand" % (len(missing), u"" if len(missing) == 1 else u"s"),
                       ([(u"pick", u"Click their spots now", u"One click inside each room, in this plan view")]
                        if on_level else []) + [(u"skip", u"Skip them", u"Place only the rooms the CAD has")],
-                      message=msg + (u"" if on_level else u" Open a %s floor plan to click spots." % level.Name),
+                      message=msg + (u"" if on_level else u" Open a %s floor plan to click spots." % name_of(level)),
                       eyebrow=u"Rooms", section=SEC, width=540)
     if not choice:
         script.exit()
@@ -357,7 +358,7 @@ def render(title, sub):
                    % (ui.header(u"Rooms", title, sub),
                       ui.stats([(len(new), u"To place", None), (len(exists), u"Already a room", None),
                                 (len(items) - len(new) - len(exists), u"No position", None)]),
-                      ui.esc(level.Name), u"".join(rows), ui.esc(scale_msg), sim.rotation_deg, ui.esc(src),
+                      ui.esc(name_of(level)), u"".join(rows), ui.esc(scale_msg), sim.rotation_deg, ui.esc(src),
                       ui.footer([u"NewRoom", u"GetRoomAtPoint", u"Grid.Curve"])))
 
 
@@ -365,7 +366,7 @@ render(u"Check before anything changes", u"Nothing is placed until you confirm."
 if not new:
     note(u"Nothing to place", u"Every room already has a room at its spot, or has no position.")
     script.exit()
-go = D.choose(u"Place %d room%s on %s?" % (len(new), u"" if len(new) == 1 else u"s", level.Name), [
+go = D.choose(u"Place %d room%s on %s?" % (len(new), u"" if len(new) == 1 else u"s", name_of(level)), [
     (u"enclosed", u"Place the enclosed ones", u"Rooms that land outside walls are left out and listed. One undo step."),
     (u"go", u"Place all of them", u"Also places rooms that aren't enclosed yet. One undo step."),
 ], message=u"%d already have a room at their spot and are skipped.%s The full list is in the Poché window."
@@ -435,7 +436,7 @@ placed = len([it for it in new if it.get(u"result") == u"placed"])
 loose = [it[u"number"] for it in new if it.get(u"result") == u"not enclosed"]
 left = [it[u"number"] for it in new if it.get(u"result") == u"left out"]
 made = placed + len(loose)
-render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, level.Name, placed))
+render(u"Rooms placed", u"%d placed on %s (%d enclosed). Ctrl+Z undoes all of them." % (made, name_of(level), placed))
 if left:
     body = (u"Left out, no walls around their spot: %s. Draw walls or separation lines there and run "
             u"Place Rooms again; they'll be offered again." % u", ".join(left[:60])
@@ -459,7 +460,7 @@ if done_rooms and isinstance(av, DB.ViewPlan) and av.GenLevel is not None and av
     import poche_tags as TG
     if D.choose(u"Tag them in this view?", [(u"tag", u"Tag the %d new rooms" % len(done_rooms),
                                                u"Default room tag, at each room's point. One undo step.")],
-                message=u"In %s. For another tag type, use Rooms from CAD > Tag Rooms." % av.Name,
+                message=u"In %s. For another tag type, use Rooms from CAD > Tag Rooms." % name_of(av),
                 eyebrow=u"Rooms", section=SEC, width=480) == u"tag":
         t2 = DB.Transaction(doc, u"Poch\u00e9: tag rooms")
         t2.Start()

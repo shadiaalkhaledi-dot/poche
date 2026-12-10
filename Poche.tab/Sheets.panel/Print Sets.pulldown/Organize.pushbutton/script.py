@@ -16,6 +16,7 @@ Revit 2025 help + SDK ViewPrinter sample:
 __title__ = "Organize"
 __doc__ = (u"Renames, prefixes, finds and replaces, or deletes print sets: by hand, or from an Excel plan anyone can fill in.\n\nUse when: cleaning up or renaming many print sets at once.\nChanges in the model: print set names (after a preview). One undo step.")
 
+from poche_names import name_of
 import os
 
 from pyrevit import revit, DB, script, forms
@@ -60,7 +61,7 @@ if not sets:
     D.notice(u"No print sets yet", u"This model has no saved print sets to organize.", ok=u"Close")
     script.exit()
 
-names = dict((k, s.Name) for k, s in sets.items())
+names = dict((k, name_of(s)) for k, s in sets.items())
 changes = sorted([P.Change(k, n) for k, n in names.items()], key=lambda c: c.current.lower())
 by_id = dict((c.id, c) for c in changes)
 warnings = []

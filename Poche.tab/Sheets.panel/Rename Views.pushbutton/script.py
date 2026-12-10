@@ -24,6 +24,7 @@ __doc__ = (u"Renames the views on your sheets to  <prefix> - <current name>, wit
            u"Use when: tidying the Project Browser so views sort by package, before an issue or a handover.\n"
            u"Changes in the model: view names, and Title on Sheet where it was empty. One undo step, after a preview.")
 
+from poche_names import name_of
 import json
 
 from pyrevit import revit, DB, script
@@ -64,7 +65,7 @@ for sh in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
             continue
         seen.add(v.Id.ToString())
         tp = title_param(v)
-        items.append({u"id": v.Id, u"name": v.Name, u"collection": col,
+        items.append({u"id": v.Id, u"name": name_of(v), u"collection": col,
                       u"title": (tp.AsString() or u"") if tp is not None else u"", u"sheet": sh.SheetNumber})
 if not items:
     note(u"No views on sheets", u"This model has no views placed on sheets (legends and schedules aside).")
@@ -126,7 +127,7 @@ if not any(prefixes.values()):
 
 # ---- 3. plan ----------------------------------------------------------------------------------
 ids = set(it[u"id"].ToString() for it in items)
-others = [v.Name for v in DB.FilteredElementCollector(doc).OfClass(DB.View) if v.Id.ToString() not in ids]
+others = [name_of(v) for v in DB.FilteredElementCollector(doc).OfClass(DB.View) if v.Id.ToString() not in ids]
 old = dict((c, [remembered[c]]) for c in remembered if remembered.get(c))
 plan = VN.plan(items, prefixes, old, others)
 ren = [r for r in plan if r[u"status"] == u"rename"]
