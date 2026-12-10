@@ -184,6 +184,52 @@ def _text(el):
     return u"".join(_u(t.text) for t in el.iter("{%s}t" % NS))
 
 
+def read_tables(path):
+    """Every worksheet: {sheet name: rows (lists of text)}, in workbook order as a list of pairs."""
+    z = zipfile.ZipFile(path, "r")
+    try:
+        names = z.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            shared = [_text(si) for si in root.findall("{%s}si" % NS)]
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rels = dict((r.get("Id"), r.get("Target"))
+                    for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")))
+        out = []
+        for sh in wb.findall("{%s}sheets/{%s}sheet" % (NS, NS)):
+            target = rels.get(sh.get("{%s}id" % RNS), "").lstrip("/")
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            out.append((_u(sh.get("name")), _rows(ET.fromstring(z.read(target)), shared)))
+        return out
+    finally:
+        z.close()
+
+
+def _rows(sheet, shared):
+    table = []
+    for row in sheet.iter("{%s}row" % NS):
+        vals = {}
+        for c in row.findall("{%s}c" % NS):
+            ref, t = c.get("r"), c.get("t")
+            v = c.find("{%s}v" % NS)
+            if t == "inlineStr":
+                isel = c.find("{%s}is" % NS)
+                val = _text(isel) if isel is not None else (_u(v.text) if v is not None else u"")
+            elif t == "s" and v is not None:
+                val = shared[int(v.text)]
+            elif v is not None:
+                val = _u(v.text)
+            else:
+                val = u""
+            vals[_col_index(ref)] = val
+        table.append([vals.get(i, u"") for i in range(max(vals) + 1)] if vals else [])
+    while table and not any(table[-1]):
+        table.pop()
+    return table
+
+
 def read_table(path):
     z = zipfile.ZipFile(path, "r")
     try:

@@ -30,6 +30,7 @@ Tools (hover any button in Revit for what it does and what it changes)
   Print Sets > Create from Revision  a print set from a revision's sheets, named by the project system
   Print Sets > Naming System ..... the project's codes and kinds (Excel or a key schedule)
   Rename Views .................. views on sheets get a prefix per sheet collection; sheet titles kept
+  Sheet Check ................... read-only check of sheets across the model and its links; keeps every run
   Rooms from CAD > Place Rooms .... rooms placed where the CAD has room numbers; preview, one undo
   Rooms from CAD > Tag Rooms ...... tags untagged rooms in the plan view
   Rooms from CAD > Check Rooms .... rooms not enclosed or not placed, and why

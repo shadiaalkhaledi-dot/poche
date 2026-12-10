@@ -15,6 +15,7 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Print Sets ▼ Create from Revision | Pick a revision (searchable); one window with Prefix · Name · Description, suggested from the revision, its sheets' collection or Stage, and the project's naming system. Codes and kinds are one-click chips; typing anything also works. |
 | Sheets | Print Sets ▼ Naming System | This project's naming system, defined by a person (never guessed): in Excel, or in a key schedule `POCHÉ - NAMING SYSTEM` edited in Revit. Its codes and kinds become chips wherever print sets are named. |
 | Sheets | Rename Views | Views on sheets become `<prefix> - <current name>`, one prefix per sheet collection typed in a table. The current name goes into Title on Sheet first (only where it's empty), so sheets print the same. Preview, one undo step. |
+| Sheets | Sheet Check | Read only. Checks the sheets in the host and every loaded link: same number in two models of one discipline, sheets outside collections, issue revisions that don't match the issued run or print set, and more. Each run is kept (runs/*.json); the history Excel and the page data are rebuilt after every run. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 

@@ -162,7 +162,8 @@ def check(run, settings, labelled_runs=None):
         sheets = by_model.get(m[u"key"], [])
         if row:
             info[m[u"key"]] = {u"discipline": row.get(u"discipline", u""), u"owner": row.get(u"owner", u""),
-                               u"blocks": row.get(u"blocks") or [], u"assigned": True, u"model": m}
+                               u"blocks": row.get(u"blocks") or [], u"assigned": True,
+                               u"confirmed": row.get(u"confirmed", True), u"model": m}
         else:
             d, conf, why = propose(m, sheets, disciplines)
             info[m[u"key"]] = {u"discipline": d, u"owner": u"", u"blocks": [], u"assigned": False,
