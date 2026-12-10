@@ -36,7 +36,10 @@ try:
     assert len(back["roster"]) == 5 and back["roster"][4]["confirmed"] is False and back["roster"][0]["expected"]
     back["run_labels"] = {runs[1]["run_id"]: u"Add 1 issued"}
 
+    assert back["has_ignore_tab"] and u"Z*" in back["ignore"]
+    runs[1]["sheets"].append(dict(runs[1]["sheets"][0], uid="z-1", number=u"Z.WP", name=u"Working"))
     ev = IO.evaluate(runs, back)
+    assert [u"mech-a", u"Z.WP"] in ev[1][0]["ignored"] and not [s for s in ev[1][0]["sheets"] if s["uid"] == "z-1"]
     assert ev[1][0]["label"] == u"Add 1 issued"
     # the unknown link is now in the roster (unconfirmed): no longer unassigned
     assert "MODEL-UNASSIGNED" not in [f["rule"] for f in ev[1][1]["flags"]]

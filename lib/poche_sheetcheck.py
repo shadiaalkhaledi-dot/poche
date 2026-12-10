@@ -110,6 +110,33 @@ def fmt_problems(raw, pattern, usage=None):
     return out
 
 
+# ---- working sheets (not real drawings) -------------------------------------------------------
+# Patterns match the sheet NUMBER, case-insensitive, * = anything. "(no digits)" = a number without a digit
+# (SMP, SMP - PROJECT, AXX.XX). Editable per project in SheetClash_Settings.xlsx, tab "Ignore sheets".
+DEFAULT_IGNORE = [
+    (u"Z*", u"working sheets: Z.WP, ZZZ"),
+    (u"X*", u"working or superseded sheets: XXX, xED6.11"),
+    (u"*XX*", u"placeholders: SK-XXX, AXX.XX"),
+    (u"*ZZ*", u"placeholders"),
+    (u"000*", u"placeholders: 000"),
+    (u"(no digits)", u"numbers without a digit: SMP, SMP - PROJECT"),
+]
+
+
+def is_working(number, patterns):
+    n = (number or u"").strip().upper()
+    for pat in patterns:
+        p = (pat or u"").strip().upper()
+        if not p:
+            continue
+        if p == u"(NO DIGITS)":
+            if not re.search(r"\d", n):
+                return True
+        elif fnmatch.fnmatchcase(n, p):
+            return True
+    return False
+
+
 # ---- roster ----------------------------------------------------------------------------------
 def roster_row(model, roster):
     for row in roster or []:

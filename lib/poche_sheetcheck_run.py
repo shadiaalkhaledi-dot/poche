@@ -34,8 +34,23 @@ def note(title, msg, detail=None):
 def _run(doc, out, accent, quick, script_file):
     # ---- where: one folder per project (named after the host's central model, not the local copy) ----
     host_path = RV.model_path(doc)
-    project = os.path.splitext(os.path.basename(host_path.replace(u"cloud:", u"")))[0] or doc.Title
-    folder = IO.project_dir(ui.exchange_dir(script_file), project)
+    exchange = ui.exchange_dir(script_file)
+    if host_path.startswith(u"cloud:"):
+        # cloud (ACC) model: its title, without a local-copy suffix like "_username"
+        project = doc.Title
+        user = os.environ.get("USERNAME") or u""
+        if user and project.lower().endswith(u"_" + user.lower()):
+            project = project[:-(len(user) + 1)]
+        old_dir = os.path.join(IO.poche_folder(exchange), u"sheetclash", IO.slug(host_path[len(u"cloud:"):]))
+        new_dir = os.path.join(IO.poche_folder(exchange), u"sheetclash", IO.slug(project))
+        if os.path.isdir(old_dir) and not os.path.exists(new_dir):
+            try:
+                os.rename(old_dir, new_dir)      # first runs went to a folder named by the cloud ID
+            except Exception:
+                pass
+    else:
+        project = os.path.splitext(os.path.basename(host_path))[0] or doc.Title
+    folder = IO.project_dir(exchange, project)
     st = IO.load_settings(folder)
 
     # ---- 1. label: the date by default; the person running it can tag an issue ----------------------
@@ -82,7 +97,7 @@ def _run(doc, out, accent, quick, script_file):
         unconfirmed = [(u"*%s*" % m[u"name"].lower(), d, why) for m, d, conf, why in new if m[u"key"] not in picked]
     else:
         unconfirmed = []
-    if new or not st[u"exists"]:
+    if new or not st[u"exists"] or not st.get(u"has_ignore_tab"):
         IO.write_settings(folder, st, proposals=unconfirmed)
         st = IO.load_settings(folder)
 
@@ -261,6 +276,11 @@ def _quick_view(out, accent, folder, latest, res, runs, locked):
     sub = u"%d sheets in %d models (this one and %d link%s) · %ss · nothing in the model was changed." % (
         len(latest[u"sheets"]), len(loaded), len(loaded) - 1, u"" if len(loaded) == 2 else u"s", latest.get(u"seconds", u"?"))
     tail = []
+    ign = latest.get(u"ignored") or []
+    if ign:
+        ex = sorted(set(n for _m, n in ign))
+        tail.append(u"Skipped %d working sheet%s (%s%s): edit the patterns in SheetClash_Settings.xlsx, tab Ignore sheets." % (
+            len(ign), u"" if len(ign) == 1 else u"s", u", ".join(ex[:8]), u" …" if len(ex) > 8 else u""))
     if unloaded:
         tail.append(u"Not loaded, so not checked: " + u", ".join(unloaded) + u".")
     tail.append(u"Every flag in detail: SheetClash_History.xlsx in %s%s" % (

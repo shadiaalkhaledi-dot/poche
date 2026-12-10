@@ -90,7 +90,8 @@ def _yes(v):
 
 def load_settings(folder):
     path = os.path.join(folder, SETTINGS)
-    st = {u"roster": [], u"pattern": u"", u"issue_labels": [], u"run_labels": {}, u"exists": False}
+    st = {u"roster": [], u"pattern": u"", u"issue_labels": [], u"run_labels": {}, u"exists": False,
+          u"ignore": [p for p, _w in SC.DEFAULT_IGNORE], u"has_ignore_tab": False}
     if not os.path.exists(path):
         return st
     st[u"exists"] = True
@@ -107,6 +108,9 @@ def load_settings(folder):
                     st[u"pattern"] = r[1].strip()
         elif name == u"Issue labels":
             st[u"issue_labels"] = [r[0].strip() for r in body if r[0].strip()]
+        elif name == u"Ignore sheets":
+            st[u"ignore"] = [r[0].strip() for r in body if r[0].strip()]
+            st[u"has_ignore_tab"] = True
         elif name == u"Run labels":
             st[u"run_labels"] = dict((r[0].strip(), r[1].strip()) for r in body if r[0].strip())
     return st
@@ -132,6 +136,10 @@ def write_settings(folder, st, proposals=()):
         {u"name": u"Issue labels", u"headers": LABEL_HEAD, u"widths": [20, 60],
          u"rows": [[l, u"Runs tagged with it, revisions whose description contains it, print sets with that name"]
                    for l in labels]},
+        {u"name": u"Ignore sheets", u"headers": [u"Sheet number pattern (* = anything)", u"What it skips"],
+         u"widths": [32, 60],
+         u"rows": [[p_, dict(SC.DEFAULT_IGNORE).get(p_, u"")] for p_ in st.get(u"ignore") or
+                   [p_ for p_, _w in SC.DEFAULT_IGNORE]]},
         {u"name": u"Run labels", u"headers": RUNLAB_HEAD, u"widths": [24, 40],
          u"rows": [[k, v] for k, v in sorted(st[u"run_labels"].items())]},
     ]
@@ -170,6 +178,15 @@ def label_of(run, st):
 def evaluate(runs, st):
     """Check every run against the runs labelled before it. Returns [(run, result)]."""
     out = []
+    pats = st.get(u"ignore")
+    if pats is None:
+        pats = [p_ for p_, _w in SC.DEFAULT_IGNORE]
+    for r in runs:
+        # working sheets (Z.WP, XXX, SMP ...) are kept in the run file but not checked or shown
+        keep, skip = [], []
+        for s_ in r[u"sheets"]:
+            (skip if SC.is_working(s_[u"number"], pats) else keep).append(s_)
+        r[u"sheets"], r[u"ignored"] = keep, [[s_[u"model"], s_[u"number"]] for s_ in skip]
     for i, r in enumerate(runs):
         r[u"label"] = label_of(r, st)
         before = [p for p in runs[:i] if p.get(u"label")]
