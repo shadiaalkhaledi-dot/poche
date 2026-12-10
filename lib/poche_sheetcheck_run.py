@@ -96,6 +96,7 @@ def _run(doc, out, accent, quick, script_file):
 
     if quick:
         _quick_view(out, accent, folder, latest, res, runs, locked)
+        _offer_schedule(doc)
         return
 
     # ---- 5. show it: Discipline > Model > Sheet -------------------------------------------------------
@@ -270,3 +271,27 @@ def _quick_view(out, accent, folder, latest, res, runs, locked):
                   (len(latest[u"sheets"]), u"Sheets", None), (len(loaded), u"Models", None)]),
         sec1, sec2, sec3,
         u"".join(u'<p class="dt-meta">%s</p>' % ui.esc(t) for t in tail)))
+
+
+def _offer_schedule(doc):
+    """After Quick Check: open POCHÉ - ALL SHEETS, or offer to make it. Quick Check itself stays read only;
+    the schedule is only made when the person clicks for it."""
+    import poche_allsheets as A
+    have = A.find(doc)
+    opts = [(u"open", u"Open %s" % A.NAME, u"Every sheet, linked models included, sorted by number")] if have else \
+        [(u"make", u"Make the all-sheets schedule", u"Adds one schedule, %s: every sheet, linked models "
+                                                  u"included, sorted by number" % A.NAME)]
+    opts.append((u"done", u"Done", u"The results stay in the Poché window"))
+    what = D.choose(u"Quick Check done", opts, eyebrow=u"Sheet Check", section=SEC, width=540,
+                    message=u"Nothing in the model was changed.")
+    if what == u"open":
+        revit.uidoc.ActiveView = have[0]
+    elif what == u"make":
+        try:
+            vs, linked, missing = A.create(doc)
+        except Exception as e:
+            D.notice(u"Nothing was changed", u"Revit didn't accept the schedule.", detail=u"%s" % e,
+                     eyebrow=u"Sheet Check", section=SEC)
+            return
+        revit.uidoc.ActiveView = vs
+        D.notice(A.NAME, A.summary(linked, missing), eyebrow=u"Sheet Check", section=SEC)
