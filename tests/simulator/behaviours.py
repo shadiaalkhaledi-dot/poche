@@ -1,0 +1,1446 @@
+# -*- coding: utf-8 -*-
+"""What each Revit call does in the simulator. One rule per call, each with its label.
+Error texts are Revit's own words only where a real run showed them. The rest are ours.
+
+edits=True means Revit needs an open transaction for it (that part is from the reference)."""
+import math
+import sys
+
+import formula as F
+import model as M
+from formula import NotKnown
+from model import Rec
+from standin import rule
+
+FACTOR = {"UnitTypeId.Millimeters": M.MM, "UnitTypeId.Centimeters": 10 * M.MM, "UnitTypeId.Meters": 1000 * M.MM,
+          "UnitTypeId.Inches": 25.4 * M.MM, "UnitTypeId.Feet": 1.0, "UnitTypeId.Degrees": math.pi / 180,
+          "UnitTypeId.Radians": 1.0, "UnitTypeId.SquareMillimeters": M.MM ** 2, "UnitTypeId.SquareMeters": 1e6 * M.MM ** 2,
+          "UnitTypeId.CubicMillimeters": M.MM ** 3, "UnitTypeId.General": 1.0}
+KINDS = {"SpecTypeId.Length": "length", "SpecTypeId.Angle": "angle", "SpecTypeId.Number": "number",
+         "SpecTypeId.Int.Integer": "integer", "SpecTypeId.Boolean.YesNo": "yesno", "SpecTypeId.String.Text": "text",
+         "SpecTypeId.Reference.Material": "material", "SpecTypeId.Area": "area", "SpecTypeId.Volume": "volume"}
+STORAGE = {"length": "Double", "angle": "Double", "number": "Double", "area": "Double", "volume": "Double",
+           "integer": "Integer", "yesno": "Integer", "text": "String", "material": "ElementId"}
+GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Construction", "": "Other",       # FRM_02
+          "GroupTypeId.Visibility": "Visibility", "GroupTypeId.Constraints": "Constraints",
+          "GroupTypeId.Materials": "Materials and Finishes"}
+SOLIDS = ("Extrusion", "Revolution")
+CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
+# settings an element has: {class: {built-in name: storage}}
+SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"},
+            "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
+                       "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
+            "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer"},
+            "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
+for _c in SOLIDS:
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
+SETTINGS["Extrusion"].update(EXTRUSION_START_PARAM="Double", EXTRUSION_END_PARAM="Double")
+for _c in CURVES:
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
+TYPE_NAME = ("SYMBOL_NAME_PARAM", "ALL_MODEL_TYPE_NAME")
+
+
+# ================================================================== plain values
+@rule("new", "XYZ", label="reference")
+def _(sim, o, *v):
+    o._v = tuple(float(c) for c in v) if v else (0.0, 0.0, 0.0)
+
+
+for _i, _n in enumerate(("X", "Y", "Z")):
+    rule("get", "XYZ." + _n, label="reference")(lambda sim, o, i=_i: o._v[i])
+    rule("get", "XYZ.Basis" + _n, label="reference")(lambda sim, o, i=_i: sim.xyz([1.0 if k == i else 0.0 for k in range(3)]))
+rule("get", "XYZ.Zero", label="reference")(lambda sim, o: sim.xyz((0, 0, 0)))
+rule("call", "XYZ.Add", label="reference")(lambda sim, a, b: a + b)
+rule("call", "XYZ.Subtract", label="reference")(lambda sim, a, b: a - b)
+rule("call", "XYZ.Multiply", label="reference")(lambda sim, a, k: a * k)
+rule("call", "XYZ.Divide", label="reference")(lambda sim, a, k: a / k)
+rule("call", "XYZ.Negate", label="reference")(lambda sim, a: -a)
+rule("call", "XYZ.DotProduct", label="reference")(lambda sim, a, b: M.dot(a._v, b._v))
+rule("call", "XYZ.CrossProduct", label="reference")(lambda sim, a, b: sim.xyz(M.cross(a._v, b._v)))
+rule("call", "XYZ.GetLength", label="reference")(lambda sim, a: M.length(a._v))
+rule("call", "XYZ.DistanceTo", label="reference")(lambda sim, a, b: M.length(M.sub(a._v, b._v)))
+
+
+@rule("call", "XYZ.Normalize", label="reference")
+def _(sim, a):
+    n = M.length(a._v)
+    return a / n if n > 1e-9 else sim.xyz((0, 0, 0))
+
+
+@rule("call", "XYZ.IsAlmostEqualTo", label="reference")
+def _(sim, a, b, tolerance=1e-9):
+    return M.length(M.sub(a._v, b._v)) <= tolerance
+
+
+@rule("new", "ElementId", label="reference")
+def _(sim, o, v):
+    if hasattr(v, "_value"):                         # a built-in category or parameter
+        cat = next((c for c in sim.state.categories.values() if c.builtin == str(v)), None)
+        o._id = cat.id if cat else v._value
+    else:
+        o._id = int(v)
+
+
+rule("get", "ElementId.IntegerValue", "ElementId.Value", label="reference")(lambda sim, o: o._id)
+rule("get", "ElementId.InvalidElementId", label="reference")(lambda sim, o: sim.eid(-1))
+
+
+@rule("new", "ForgeTypeId", label="revit")
+def _(sim, o, text=""):
+    o._text = text
+
+
+rule("get", "ForgeTypeId.TypeId", label="reference")(lambda sim, o: o._text)
+rule("call", "ForgeTypeId.Empty", label="reference")(lambda sim, o: o._text == "")
+
+
+@rule("call", "UnitUtils.ConvertToInternalUnits", label="revit")
+def _(sim, o, v, unit):
+    return v * factor(unit)
+
+
+@rule("call", "UnitUtils.ConvertFromInternalUnits", label="revit")
+def _(sim, o, v, unit):
+    return v / factor(unit)
+
+
+def factor(unit):
+    if unit._text not in FACTOR:
+        raise NotKnown("the unit " + unit._text)
+    return FACTOR[unit._text]
+
+
+@rule("new", "Color", label="reference")
+def _(sim, o, r, g, b):
+    o._v = (r, g, b)
+
+
+rule("get", "Color.Red", label="reference")(lambda sim, o: o._v[0])
+rule("get", "Color.Green", label="reference")(lambda sim, o: o._v[1])
+rule("get", "Color.Blue", label="reference")(lambda sim, o: o._v[2])
+
+
+@rule("new", "CurveArray", "CurveArrArray", "ReferenceArray", "CurveLoop", label="reference")
+def _(sim, o):
+    o._items = []
+
+
+@rule("call", "CurveArray.Append", "CurveArrArray.Append", "ReferenceArray.Append", label="reference")
+def _(sim, o, item):
+    o._items.append(item)
+
+
+@rule("call", "CurveArray.get_Item", "CurveArrArray.get_Item", "ReferenceArray.get_Item", "FaceArray.get_Item", label="reference")
+def _(sim, o, i):
+    return o._items[i]
+
+
+@rule("call", "CurveLoop.Append", label="reference")
+def _(sim, o, curve):
+    if o._items and M.length(M.sub(o._items[-1]._b, curve._a)) > 1e-6:
+        sim.fail("ArgumentException", "This line doesn't start where the last one ended.")
+    o._items.append(curve)
+
+
+# ================================================================== lines and arcs
+def curve(sim, cls, a, b, mid=None, owner=None):
+    size = M.length(M.sub(a, b)) if mid is None else sum(
+        M.length(M.sub(p, q)) for p, q in zip(M.arc_points(a, b, mid)[:-1], M.arc_points(a, b, mid)[1:]))
+    if size < M.SHORT and owner is None:
+        sim.fail("ArgumentsInconsistentException", "Curve length is too small for Revit's tolerance (as identified by "
+                 "Application.ShortCurveTolerance).", "a size that breaks")
+    return sim.make(cls, _a=list(a), _b=list(b), _mid=mid and list(mid), _owner=owner, _size=size)
+
+
+rule("call", "Line.CreateBound", label="reference")(lambda sim, o, a, b: curve(sim, "Line", a._v, b._v))
+
+
+@rule("call", "Arc.Create", label="reference")
+def _(sim, o, a, b, c, *more):
+    if not more:
+        return curve(sim, "Arc", a._v, b._v, c._v)
+    if len(more) == 1:
+        raise NotKnown("Arc.Create with a plane")
+    at = lambda t: [a._v[i] + b * (math.cos(t) * more[1]._v[i] + math.sin(t) * more[2]._v[i]) for i in range(3)]
+    if more[0] - c > 2 * math.pi - 1e-9:
+        raise NotKnown("a full circle in one arc", "Draw it as two half circles")
+    return curve(sim, "Arc", at(c), at(more[0]), at((c + more[0]) / 2.0))
+
+
+rule("call", "Curve.GetEndPoint", label="reference")(lambda sim, o, i: sim.xyz(o._b if i else o._a))
+rule("get", "Curve.Length", "Curve.ApproximateLength", label="reference")(lambda sim, o: o._size)
+rule("get", "Curve.IsBound", label="reference")(lambda sim, o: True)
+
+
+@rule("get", "Curve.Reference", label="assumed")
+def _(sim, o):
+    return None if o._owner is None else sim.make("Reference", _ref=("curve", o._owner))
+
+
+@rule("call", "Curve.GetEndPointReference", label="assumed")
+def _(sim, o, i):
+    return None if o._owner is None else sim.make("Reference", _ref=("end", o._owner, i))
+
+
+# ================================================================== document
+rule("get", "Document.IsFamilyDocument", label="revit")(lambda sim, d: True)
+rule("get", "Document.FamilyManager", label="revit")(lambda sim, d: sim.make("FamilyManager", _text="FamilyManager"))
+rule("get", "Document.FamilyCreate", label="revit")(lambda sim, d: sim.make("FamilyItemFactory", _text="FamilyCreate"))
+rule("get", "Document.Settings", label="reference")(lambda sim, d: sim.make("Settings", _text="Settings"))
+rule("get", "Document.Application", label="revit")(lambda sim, d: sim.make("Application", _text="Application"))
+rule("get", "Document.PathName", label="assumed")(lambda sim, d: "")
+rule("get", "Document.Title", label="assumed")(lambda sim, d: "Family1")
+rule("get", "Document.IsModifiable", label="reference")(lambda sim, d: bool(sim.open))
+rule("get", "Document.IsReadOnly", label="reference")(lambda sim, d: False)
+rule("get", "Application.VersionNumber", label="revit")(lambda sim, a: "2025")
+rule("get", "Application.ShortCurveTolerance", label="assumed")(lambda sim, a: M.SHORT)
+rule("get", "Document.OwnerFamily", label="reference")(
+    lambda sim, d: sim.proxy(next(f for f in sim.state.all("Family") if f.owner)))
+
+
+@rule("get", "Document.ActiveView", label="assumed")
+def _(sim, d):
+    return sim.proxy(sim.state.elements[sim.state.active_view])
+
+
+@rule("call", "Document.GetElement", label="reference")
+def _(sim, d, key):
+    if not hasattr(key, "_id"):
+        raise NotKnown("GetElement from a text or a reference")
+    return sim.proxy(sim.state.elements.get(key._id))
+
+
+@rule("call", "Document.Regenerate", label="revit", edits=True)
+def _(sim, d):
+    regenerate(sim)
+
+
+def regenerate(sim):
+    try:
+        M.regenerate(sim.state, sim.note)
+    except M.SizeError as ex:
+        sim.note("how Revit words a size that breaks the family", "Any build that fails on a size shows it")
+        sim.fail("RegenerationFailedException", str(ex), "a size that breaks")
+    except F.FormulaError as ex:
+        sim.fail("InvalidOperationException", str(ex), "a formula")
+    for rec in sim.state.elements.values():
+        rec.fresh = False
+
+
+@rule("call", "Document.Delete", label="reference", edits=True)
+def _(sim, d, what):
+    ids = [what] if hasattr(what, "_id") else list(what)
+    for i in ids:
+        if i._id not in sim.state.elements:
+            sim.fail("ArgumentException", "The id %s can't be deleted: no such element." % i._id)
+        sim.state.remove(i._id)
+    for dim in sim.state.all("Dimension"):
+        if any(r[1] not in sim.state.elements for r in dim.refs):
+            sim.state.remove(dim.id)
+    return ids
+
+
+rule("get", "Element.Document", "Document.Document")(lambda sim, o: sim.document)
+rule("call", "Document.GetUnits", label="reference")(lambda sim, d: sim.make("Units", _text="Units"))
+rule("call", "Document.SetUnits", label="reference", edits=True)(lambda sim, d, u: None)
+rule("call", "Units.SetFormatOptions", label="reference")(lambda sim, u, spec, options: None)
+rule("new", "FormatOptions", label="reference")(lambda sim, o, *a: None)
+rule("set", "FormatOptions.Accuracy", label="reference")(lambda sim, o, v: None)
+
+
+@rule("call", "Document.EditFamily", "Document.LoadFamily", label="seen")
+def _(sim, d, *args):
+    if sim.open:
+        from standin import Crash
+        text = "Revit crashes: a script loaded or edited a family while a change was open"
+        sim.refused(sim.now[-1], text, "wrong call")
+        raise Crash(text)
+    raise NotKnown("loading a family from a script", "The rules say to load families by hand")
+
+
+# ================================================================== transactions
+def push(sim, o, kind, name):
+    sim.open.append({"kind": kind, "before": sim.state.copy(), "object": o, "made": len(sim.made), "name": name})
+    o._status = "Started"
+    return sim.value("TransactionStatus", "Started")
+
+
+def pop(sim, o, keep):
+    if o._status != "Started":
+        sim.fail("InvalidOperationException", "This change is not open, so it can't be kept or undone.", "script fault")
+    if sim.open[-1]["object"] is not o:
+        sim.fail("InvalidOperationException", "A transaction inside this one is still open.", "script fault")
+    t = sim.open[-1]
+    if keep and sim.state.stale:
+        regenerate(sim)
+    sim.open.pop()
+    if not keep:
+        now = sim.state.next_id
+        sim.state = t["before"]
+        sim.state.next_id = now                       # an undone element never comes back under its number
+        del sim.made[t["made"]:]
+    o._status = "Committed" if keep else "RolledBack"
+    return sim.value("TransactionStatus", o._status)
+
+
+@rule("new", "Transaction", "SubTransaction", label="revit")
+def _(sim, o, doc, name=""):
+    o._status, o._name = "Uninitialized", name
+
+
+@rule("call", "Transaction.Start", label="reference")
+def _(sim, o, name=None):
+    if sim.open:
+        sim.fail("InvalidOperationException", "Another change is still open, so a new one can't start.", "script fault")
+    if not (name or o._name):
+        sim.fail("InvalidOperationException", "The change has no name.", "script fault")
+    return push(sim, o, "main", name or o._name)
+
+
+@rule("call", "SubTransaction.Start", label="reference")
+def _(sim, o):
+    if not sim.open:
+        sim.fail("InvalidOperationException", "A sub-transaction can only be started inside an open transaction.",
+                 "script fault")
+    return push(sim, o, "sub", "")
+
+
+rule("call", "Transaction.Commit", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, True))
+
+
+@rule("call", "Transaction.RollBack", "SubTransaction.RollBack", label="revit")
+def _(sim, o):
+    ex = sys.exc_info()[1]
+    if len(sim.open) == 1 and isinstance(ex, Exception):
+        sim.broke(ex)
+    return pop(sim, o, False)
+
+
+for _k in ("Transaction", "SubTransaction"):
+    rule("call", _k + ".HasStarted", label="reference")(lambda sim, o: o._status != "Uninitialized")
+    rule("call", _k + ".HasEnded", label="reference")(lambda sim, o: o._status in ("Committed", "RolledBack"))
+    rule("call", _k + ".GetStatus", label="reference")(lambda sim, o: sim.value("TransactionStatus", o._status))
+    rule("call", _k + ".Dispose", label="reference")(lambda sim, o: None)
+rule("call", "Transaction.GetName", label="reference")(lambda sim, o: o._name)
+
+
+# ================================================================== finding things
+@rule("new", "FilteredElementCollector", label="revit")
+def _(sim, o, doc, *more):
+    if more:
+        raise NotKnown("a collector for one view or a list of ids")
+    o._items = [sim.proxy(sim.state.elements[i]) for i in sorted(sim.state.elements)]
+
+
+@rule("call", "FilteredElementCollector.OfClass", label="revit")
+def _(sim, o, cls):
+    if not sim.calls.is_a(cls._sim_type, "Element"):
+        sim.fail("ArgumentException", "Only elements can be collected.", "wrong call")
+    if cls._sim_type in CURVES:
+        sim.fail("ArgumentException", "This kind of line can't be collected. Collect CurveElement instead.", "wrong call")
+    o._items = [e for e in o._items if isinstance(e, cls)]
+    return o
+
+
+@rule("call", "FilteredElementCollector.WhereElementIsNotElementType", label="reference")
+def _(sim, o):
+    o._items = [e for e in o._items if not isinstance(e, sim.cls("ElementType"))]
+    return o
+
+
+@rule("call", "FilteredElementCollector.WhereElementIsElementType", label="reference")
+def _(sim, o):
+    o._items = [e for e in o._items if isinstance(e, sim.cls("ElementType"))]
+    return o
+
+
+rule("call", "FilteredElementCollector.FirstElement", label="reference")(lambda sim, o: o._items[0] if o._items else None)
+rule("call", "FilteredElementCollector.ToElements", label="reference")(lambda sim, o: list(o._items))
+rule("call", "FilteredElementCollector.GetElementCount", label="reference")(lambda sim, o: len(o._items))
+rule("call", "FilteredElementCollector.ToElementIds", label="reference")(lambda sim, o: [sim.eid(e._id) for e in o._items])
+rule("call", "FilteredElementCollector.FirstElementId", label="reference")(
+    lambda sim, o: sim.eid(o._items[0]._id if o._items else -1))
+
+
+# ================================================================== every element
+rule("get", "Element.Id", label="reference")(lambda sim, e: sim.eid(e._id))
+rule("get", "Element.IsValidObject", label="reference")(lambda sim, e: e._id in sim.state.elements)
+rule("get", "Element.Pinned", label="reference")(lambda sim, e: getattr(sim.rec(e), "pinned", False))
+rule("set", "Element.Pinned", label="reference", edits=True)(lambda sim, e, v: setattr(sim.rec(e), "pinned", v))
+rule("call", "Element.GetTypeId", label="reference")(lambda sim, e: sim.eid(getattr(sim.rec(e), "type", -1)))
+rule("get", "Element.TypeName", label="assumed")(lambda sim, e: sim.rec(e).name)
+
+
+@rule("get", "Element.Name", "ReferencePlane.Name", label="revit")
+def _(sim, e):
+    rec = sim.rec(e)
+    if not hasattr(rec, "name"):
+        raise NotKnown("the name of a " + rec.cls)
+    return rec.name
+
+
+@rule("set", "Element.Name", "ReferencePlane.Name", "ElementType.Name", label="reference", edits=True)
+def _(sim, e, v):
+    rec = sim.rec(e)
+    if any(c in v for c in F.NAME_REFUSED):
+        sim.fail("ArgumentException", "The name has a sign that names can't hold.")
+    rec.name = v
+    for m in sim.made:
+        if m["id"] == rec.id:
+            m["name"] = v
+
+
+@rule("get", "Element.Category", label="reference")
+def _(sim, e):
+    return category(sim, sim.state.family_category)
+
+
+# ------------------------------------------------------------------ settings of an element
+@rule("call", "Element.get_Parameter", label="revit")
+def _(sim, e, key):
+    rec = sim.rec(e)
+    if key._sim_type != "BuiltInParameter":
+        raise NotKnown("get_Parameter with a definition")
+    name = str(key)
+    if name in TYPE_NAME and sim.calls.is_a(rec.cls, "ElementType"):
+        return sim.make("Parameter", _eid=rec.id, _key=("typename", name), _text=name)
+    known = SETTINGS.get(rec.cls)
+    if known is None or name not in known:
+        raise NotKnown("whether a %s has the setting %s" % (rec.cls, name))
+    return sim.make("Parameter", _eid=rec.id, _key=("setting", name), _text=name)
+
+
+@rule("call", "Element.LookupParameter", label="reference")
+def _(sim, e, name):
+    rec = sim.rec(e)
+    if rec.cls != "FamilyInstance":
+        raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
+    p = rec.nested.param_named(name)
+    if p is None or not p.instance:                  # a type size sits on the symbol, not on the placed part
+        return None
+    return sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=name)
+
+
+def setting(sim, p):
+    """(record, storage, value) behind an element's Parameter."""
+    rec = sim.state.elements.get(p._eid)
+    if rec is None:
+        sim.fail("InvalidObjectException", "The referenced object is not valid, possibly because it has been deleted "
+                 "from the database, or its creation was undone.")
+    if p._key[0] == "typename":
+        return rec, "String", rec.name
+    if p._key[0] == "nested":
+        q = rec.nested.params[p._key[1]]
+        return rec, STORAGE.get(q.kind, "Double"), rec.nested.value(q.id)
+    name = p._key[1]
+    kind = SETTINGS[rec.cls][name]
+    if name == "ELEM_REFERENCE_NAME":
+        return rec, kind, rec.is_ref
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+
+
+def reads(want):
+    def read(sim, p):
+        rec, kind, v = setting(sim, p)
+        return v if kind == want else {"Double": 0.0, "Integer": 0, "String": None}[want]
+    return read
+
+
+rule("call", "Parameter.AsDouble", label="reference")(reads("Double"))
+rule("call", "Parameter.AsInteger", label="revit")(reads("Integer"))
+rule("call", "Parameter.AsString", label="reference")(reads("String"))
+rule("call", "Parameter.AsElementId", label="reference")(lambda sim, p: sim.eid(setting(sim, p)[2]))
+rule("get", "Parameter.StorageType", label="reference")(lambda sim, p: sim.value("StorageType", setting(sim, p)[1]))
+rule("get", "Parameter.HasValue", label="reference")(lambda sim, p: setting(sim, p)[2] is not None)
+rule("get", "Parameter.Definition", label="reference")(lambda sim, p: sim.make("InternalDefinition", _name=p._text, _pid=None))
+
+
+@rule("get", "Parameter.IsReadOnly", label="assumed")
+def _(sim, p):
+    return p._key[0] == "typename" or (p._eid, p._key) in sim.state.assoc
+
+
+@rule("call", "Parameter.Set", label="reference", edits=True)
+def _(sim, p, v):
+    rec, kind, now = setting(sim, p)
+    if (p._eid, p._key) in sim.state.assoc or p._key[0] == "typename":
+        sim.fail("InvalidOperationException", "The parameter is read-only.")
+    given = {"ElementId": "ElementId"}.get(getattr(v, "_sim_type", None)) or \
+        ("String" if isinstance(v, (str, type(u""))) else "Double" if isinstance(v, float) else "Integer")
+    if given != kind:
+        if (given, kind) != ("Integer", "Double"):
+            sim.note("whether setting %s with the wrong kind of value fails" % p._text)
+            return False
+        raise NotKnown("a whole number set on the size %s" % p._text, "Write it as a decimal, such as 3.0")
+    if p._key[0] == "nested":
+        q = rec.nested.params[p._key[1]]
+        if q.formula:
+            sim.fail("InvalidOperationException", "The parameter is read-only.")
+        for t in rec.nested.types:
+            rec.nested.values[t.id][q.id] = v
+    elif p._key[1] == "ELEM_REFERENCE_NAME":
+        set_is_reference(sim, rec, v)
+    else:
+        rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
+    sim.state.stale = True
+    return True
+
+
+def set_is_reference(sim, rec, v):
+    if v >= 12:
+        sim.note("which number means Strong, Weak or Not a Reference in a plane's Is Reference setting (12, 13 and 14 used)",
+                 "Read the setting back from one plane set by hand")
+    if v < 9 and any(q.is_ref == v and q.id != rec.id for q in sim.state.all("ReferencePlane")):
+        sim.note("what happens when a second plane is set to Left, Right, Front, Back, Top, Bottom or a centre",
+                 "Known: Revit allows one of each. Not known: whether it refuses or takes it from the first plane")
+        sim.fail("ArgumentException", "Another reference plane already has this Is Reference value.")
+    rec.is_ref = v
+
+
+# ================================================================== views, planes, level
+rule("get", "View.IsTemplate", label="reference")(lambda sim, v: False)
+rule("get", "View.ViewType", label="reference")(lambda sim, v: sim.value("ViewType", sim.rec(v).kind))
+rule("get", "View.ViewDirection", label="assumed")(lambda sim, v: sim.xyz(sim.rec(v).n))
+rule("get", "Level.Elevation", "Level.ProjectElevation", label="reference")(lambda sim, l: sim.rec(l).elevation)
+rule("call", "Level.GetPlaneReference", label="reference")(lambda sim, l: sim.make("Reference", _ref=("level", sim.rec(l).id)))
+rule("call", "ReferencePlane.GetReference", label="reference")(
+    lambda sim, p: sim.make("Reference", _ref=("plane", sim.rec(p).id)))
+rule("get", "ReferencePlane.BubbleEnd", label="reference")(lambda sim, p: sim.xyz(sim.rec(p).bubble))
+rule("get", "ReferencePlane.FreeEnd", label="reference")(lambda sim, p: sim.xyz(sim.rec(p).free))
+rule("get", "ReferencePlane.Normal", label="reference")(lambda sim, p: sim.xyz(sim.rec(p).n))
+
+
+@rule("new", "Reference", label="reference")
+def _(sim, o, e):
+    rec = sim.rec(e)
+    if rec.cls != "ReferencePlane":
+        raise NotKnown("Reference( ) of a whole %s" % rec.cls)
+    o._ref = ("plane", rec.id)
+
+
+@rule("call", "ItemFactoryBase.NewReferencePlane", label="reference", edits=True)
+def _(sim, o, a, b, cut, view):
+    d = M.sub(b._v, a._v)
+    n = M.cross(d, cut._v)
+    if M.length(d) < M.SHORT or M.length(n) < 1e-9:
+        sim.fail("InvalidOperationException", "The two ends and the cut direction don't make a plane.", "a size that breaks")
+    return sim.create(new_plane("", a._v, b._v, M.unit(n)))
+
+
+def new_plane(name, a, b, n, is_ref=12, origin=False):
+    ax = M.main_axis(n)
+    return Rec("ReferencePlane", name=name, bubble=list(a), free=list(b), n=list(n), axis=ax,
+               pos=a[ax] if ax is not None else None, is_ref=is_ref, origin=origin, settings={})
+
+
+rule("call", "Plane.CreateByNormalAndOrigin", label="revit")(
+    lambda sim, o, n, p: sim.make("Plane", _n=M.unit(n._v), _o=list(p._v)))
+rule("get", "Plane.Normal", label="reference")(lambda sim, p: sim.xyz(p._n))
+rule("get", "Plane.Origin", label="reference")(lambda sim, p: sim.xyz(p._o))
+
+
+@rule("call", "SketchPlane.Create", label="revit", edits=True)
+def _(sim, o, doc, on):
+    if on._sim_type == "Plane":
+        n, at = on._n, on._o
+    elif on._sim_type == "Reference":
+        if on._ref[0] not in ("level", "plane"):
+            raise NotKnown("a sketch plane on a face")
+        sim.note("whether a sketch plane can be made from a level's or a plane's reference",
+                 "The reference only names flat faces. The first solid built this way shows it")
+        rec = sim.state.elements[on._ref[1]]
+        n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
+    else:
+        rec = sim.state.elements.get(on._id)
+        if rec is None or rec.cls not in ("Level", "ReferencePlane"):
+            sim.fail("ArgumentException", "A sketch plane needs a level or a reference plane.")
+        n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
+    return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at)))
+
+
+# ================================================================== dimensions and locks
+@rule("call", "ItemFactoryBase.NewDimension", label="seen", edits=True)
+def _(sim, o, view, line, refs, *more):
+    refs = [r._ref for r in refs._items]
+    if len(refs) < 2:
+        sim.fail("ArgumentException", "A dimension needs two or more references.")
+    if any(r[0] not in ("plane", "level") for r in refs):
+        raise NotKnown("a dimension to something other than a plane or a level", "The rules dimension planes only")
+    if any(getattr(sim.state.elements[r[1]], "fresh", False) for r in refs):
+        sim.note("whether a dimension can be made to a plane before Regenerate", "The rules regenerate first")
+    at = [M.where(sim.state, r) for r in refs]
+    if any(a is None for a in at) or len(set(a[0] for a in at)) != 1:
+        sim.fail("ArgumentException", "The references are not parallel.")
+    axis = at[0][0]
+    run = M.unit(M.sub(line._b, line._a))
+    if M.main_axis(run) != axis:
+        sim.fail("ArgumentException", "The dimension line does not cross the references.")
+    if abs(sim.rec(view).n[axis]) > 0.5:
+        sim.fail("ArgumentException", "The references can't be seen in this view.")
+    pos = [a[1] for a in at]
+    kept = [b - a for a, b in zip(pos[:-1], pos[1:])]
+    if any(abs(k) < 1e-7 for k in kept):
+        sim.fail("ArgumentException", "Two of the references are in the same place.", "a size that breaks")
+    sign = 1.0 if pos[-1] > pos[0] else -1.0
+    if any(k * sign < 0 for k in kept):
+        raise NotKnown("a dimension whose references are not in order")
+    return sim.create(Rec("Dimension", sub="linear", axis=axis, refs=refs, signs=[sign] * len(kept), kept=kept,
+                          label=None, eq=False, locked=False))
+
+
+@rule("set", "Dimension.FamilyLabel", label="seen", edits=True)
+def _(sim, d, p):
+    rec = sim.rec(d)
+    if p is None:
+        rec.label = None
+        return
+    q = family_param(sim, p)
+    if q.kind != "length":
+        sim.fail("InvalidOperationException", "The parameter can't label this dimension: it is not a length.")
+    if len(rec.refs) > 2:
+        raise NotKnown("a size label on a dimension with more than two references", "Label a dimension of its own")
+    rec.label = q.id
+    if q.id in sim.state.unset and not q.formula:
+        for t in sim.state.types:
+            sim.state.values[t.id][q.id] = abs(rec.kept[0])
+        sim.note("that a size with no value takes the dimension's length when it labels one")
+    sim.state.stale = True
+
+
+@rule("get", "Dimension.FamilyLabel", label="reference")
+def _(sim, d):
+    pid = sim.rec(d).label
+    return None if pid is None else sim.make("FamilyParameter", _id=pid)
+
+
+@rule("set", "Dimension.AreSegmentsEqual", label="seen", edits=True)
+def _(sim, d, v):
+    rec = sim.rec(d)
+    if len(rec.refs) < 3:
+        sim.fail("InvalidOperationException", "A dimension with one segment can't be set equal.")
+    rec.eq = v
+    sim.state.stale = True
+
+
+rule("get", "Dimension.AreSegmentsEqual", label="reference")(lambda sim, d: sim.rec(d).eq)
+rule("get", "Dimension.IsLocked", label="reference")(lambda sim, d: sim.rec(d).locked)
+
+
+@rule("set", "Dimension.IsLocked", label="seen", edits=True)
+def _(sim, d, v):
+    rec = sim.rec(d)
+    if rec.sub == "linear" and v and rec.label is not None:
+        raise NotKnown("a padlock on a dimension that already has a label", "Lock or label, not both")
+    if rec.sub == "align" and v:
+        for other in sim.state.all("Dimension"):
+            if other.id != rec.id and other.sub == "align" and other.locked and set(other.refs) & set(
+                    r for r in rec.refs if r[0] not in ("plane", "level")):
+                sim.note("what Revit does with a face, line or part locked twice in the same direction",
+                         "Often refused as over-constrained. Lock it once")
+    rec.locked = v
+    sim.state.stale = True
+
+
+@rule("call", "ItemFactoryBase.NewAlignment", label="seen", edits=True)
+def _(sim, o, view, a, b):
+    if a is None or b is None:
+        sim.fail("ArgumentNullException", "One of the two things to align is missing.")
+    refs = [a._ref, b._ref]
+    for r in refs:
+        if r[1] not in sim.state.elements:
+            sim.fail("ArgumentException", "One of the two things to align no longer exists.")
+        if getattr(sim.state.elements[r[1]], "fresh", False):
+            sim.note("whether something can be locked before Regenerate", "The rules regenerate first")
+    if refs[0][0] == "end" or refs[1][0] == "end":
+        sim.note("whether the end of a line can be locked to a plane",
+                 "The reference names a line, a face or a point. The first 2D family shows it")
+        end, plane = refs if refs[0][0] == "end" else (refs[1], refs[0])
+        other = M.where(sim.state, plane)
+        rec = sim.state.elements[end[1]]
+        at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
+    else:
+        at = [M.where(sim.state, r) for r in refs]
+    if None in at:
+        raise NotKnown("a lock on something slanted or curved")
+    if at[0][0] != at[1][0] or abs(at[0][1] - at[1][1]) > 1e-6:
+        sim.fail("ArgumentException", "The two references are not lined up, so they can't be aligned.")
+    if abs(sim.rec(view).n[at[0][0]]) > 0.5:
+        sim.note("whether a lock works in a view that looks straight at the plane", "Lock heights in the Front view")
+    return sim.create(Rec("Dimension", sub="align", axis=at[0][0], refs=refs, label=None, eq=False, locked=False))
+
+
+# ================================================================== solids and lines
+def loops_of(sim, profile, n, at):
+    out = []
+    for loop in profile:
+        items = loop._items
+        v, mid = [], []
+        for i, c in enumerate(items):
+            if M.length(M.sub(c._b, items[(i + 1) % len(items)]._a)) > 1e-6:
+                sim.fail("InvalidOperationException", "The outline is not closed: line %d doesn't meet the next one." % (i + 1))
+            for p in (c._a, c._b):
+                if abs(M.dot(M.sub(p, at), n)) > 1e-6:
+                    sim.fail("InvalidOperationException", "The outline is not on its sketch plane.")
+            v.append(list(c._a))
+            mid.append(c._mid and list(c._mid))
+        if len(items) < 2:
+            sim.fail("ArgumentException", "The profile is empty.")
+        out.append({"v": v, "mid": mid})
+    if not out:
+        sim.fail("ArgumentException", "The profile is empty.")
+    if len(out) == 1 and crosses(M.outline(out[0]), n):
+        sim.fail("InvalidOperationException", "The outline crosses itself.", "a size that breaks")
+    return out
+
+
+def crosses(p, n):
+    ax = max(range(3), key=lambda i: abs(n[i]))
+    q = [[c for i, c in enumerate(pt) if i != ax] for pt in p]
+    side = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    k = len(q)
+    for i in range(k):
+        for j in range(i + 2, k):
+            if i == 0 and j == k - 1:
+                continue
+            a, b, c, d = q[i], q[(i + 1) % k], q[j], q[(j + 1) % k]
+            if side(a, b, c) * side(a, b, d) < -1e-18 and side(c, d, a) * side(c, d, b) < -1e-18:
+                return True
+    return False
+
+
+@rule("call", "FamilyItemFactory.NewExtrusion", label="revit", edits=True)
+def _(sim, o, solid, profile, plane, end):
+    if sim.state.flat:
+        sim.fail("InvalidOperationException", "Extrusions can't be created in a 2D family.")
+    if abs(end) < M.SHORT:
+        sim.fail("InvalidOperationException", "The extrusion is too thin.", "a size that breaks")
+    p = sim.rec(plane)
+    if end < 0:
+        raise NotKnown("an extrusion with a negative depth")
+    return sim.create(Rec("Extrusion", loops=loops_of(sim, profile, p.n, p.at), n=list(p.n), start=0.0, end=end,
+                          settings={}, solid=solid, visibility=None))
+
+
+for _n, _a in (("StartOffset", "start"), ("EndOffset", "end")):
+    rule("get", "Extrusion." + _n, label="reference")(lambda sim, e, a=_a: getattr(sim.rec(e), a))
+
+    @rule("set", "Extrusion." + _n, label="assumed", edits=True)
+    def _(sim, e, v, a=_a):
+        rec = sim.rec(e)
+        setattr(rec, a, v)
+        sim.state.stale = True
+        if a == "start" and rec.end - rec.start < M.SHORT:
+            sim.note("whether setting StartOffset past the old EndOffset is refused, before EndOffset is set",
+                     "Set EndOffset first when the solid moves up")
+
+
+@rule("call", "FamilyItemFactory.NewRevolution", label="reference", edits=True)
+def _(sim, o, solid, profile, plane, axis, a0, a1):
+    if sim.state.flat:
+        sim.fail("InvalidOperationException", "Revolutions can't be created in a 2D family.")
+    if abs(abs(a1 - a0) - 2 * math.pi) > 1e-9 or M.main_axis(M.unit(M.sub(axis._b, axis._a))) != 2:
+        raise NotKnown("a revolve that isn't a full turn about a vertical axis")
+    p = sim.rec(plane)
+    loops = loops_of(sim, profile, p.n, p.at)
+    if len(loops) != 1 or any(loops[0]["mid"]):
+        raise NotKnown("a revolve with holes or arcs in its outline")
+    at = axis._a
+    flat = [i for i in (0, 1) if i != M.main_axis(p.n)][0]
+    return sim.create(Rec("Revolution", profile=[(v[flat] - at[flat], v[2]) for v in loops[0]["v"]], at=(at[0], at[1]),
+                          settings={}, solid=solid, visibility=None))
+
+
+@rule("call", "ItemFactoryBase.NewDetailCurve", label="seen", edits=True)
+def _(sim, o, view, c):
+    if not sim.state.flat:
+        sim.fail("InvalidOperationException", "Detail lines can only be created in a 2D detail family.")
+    n = sim.rec(view).n
+    if any(abs(M.dot(p, n)) > 1e-6 for p in (c._a, c._b)):
+        sim.fail("ArgumentException", "The curve is not in the plane of the view.")
+    return sim.create(new_line("DetailCurve", c, n))
+
+
+@rule("call", "FamilyItemFactory.NewSymbolicCurve", "ItemFactoryBase.NewModelCurve", label="reference", edits=True)
+def _(sim, o, c, plane):
+    return sim.create(new_line("SymbolicCurve" if sim.now[-1].endswith("SymbolicCurve") else "ModelCurve", c, sim.rec(plane).n))
+
+
+def new_line(cls, c, n):
+    return Rec(cls, a=list(c._a), b=list(c._b), mid=c._mid, view_n=list(n), settings={}, style=None, visibility=None)
+
+
+@rule("get", "CurveElement.GeometryCurve", label="reference")
+def _(sim, e):
+    rec = sim.rec(e)
+    return curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, owner=rec.id)
+
+
+@rule("set", "CurveElement.LineStyle", label="reference", edits=True)
+def _(sim, e, style):
+    if style._sim_type != "GraphicsStyle":
+        sim.fail("ArgumentException", "The line style is not valid for this line.")
+    sim.rec(e).style = style._id
+
+
+rule("get", "CurveElement.LineStyle", label="reference")(lambda sim, e: sim.make("GraphicsStyle", _id=sim.rec(e).style))
+
+
+@rule("call", "FilledRegion.CreateMaskingRegion", label="reference", edits=True)
+def _(sim, o, doc, view, loops):
+    return new_region(sim, None, view, loops)
+
+
+@rule("call", "FilledRegion.Create", label="reference", edits=True)
+def _(sim, o, doc, tid, view, loops):
+    return new_region(sim, tid, view, loops)
+
+
+def new_region(sim, tid, view, loops):
+    if not sim.state.flat or view._sim_type == "SketchPlane":
+        raise NotKnown("a filled or masking region in a 3D family")
+    if tid is None:
+        tid = sim.eid(next((t.id for t in sim.state.all("FilledRegionType")), -1))
+    t = sim.state.elements.get(tid._id)
+    if t is None or t.cls != "FilledRegionType":
+        sim.fail("ArgumentException", "That is not a filled region type.")
+    n = sim.rec(view).n
+    rec = Rec("FilledRegion", loops=loops_of(sim, [l for l in loops], n, [0, 0, 0]), n=list(n), type=tid._id, settings={})
+    out = sim.create(rec)
+    rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id)).id
+    return out
+
+
+rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)(lambda sim, r, i: setattr(sim.rec(r), "style", i._id))
+rule("new", "ElementClassFilter", label="reference")(lambda sim, o, cls, *a: setattr(o, "_cls", cls._sim_type))
+
+
+@rule("call", "Element.GetDependentElements", label="assumed")
+def _(sim, e, how):
+    rec = sim.rec(e)
+    if rec.cls == "FilledRegion" and getattr(how, "_cls", None) == "Sketch":
+        return [sim.eid(rec.sketch)]
+    raise NotKnown("what depends on a " + rec.cls)
+
+
+@rule("new", "SketchEditScope", label="reference")
+def _(sim, o, doc, name):
+    sim.fail("ArgumentException", "Sketches can't be opened from a script in a family, only in a project.")
+
+
+@rule("call", "SolidSolidCutUtils.CutExistsBetweenElements", label="assumed")
+def _(sim, o, a, b):
+    if a._id == b._id:
+        return False, False
+    sim.note("whether a new void cuts the solids around it by itself, when a script makes it",
+             "Look for a hole in the solid after the first build with a void")
+    return False, False
+
+
+# ------------------------------------------------------------------ measuring
+@rule("new", "Options", label="revit")
+def _(sim, o, *a):
+    o._refs = False
+
+
+rule("get", "Options.ComputeReferences", label="reference")(lambda sim, o: o._refs)
+rule("set", "Options.ComputeReferences", label="reference")(lambda sim, o, v: setattr(o, "_refs", v))
+rule("set", "Options.DetailLevel", "Options.IncludeNonVisibleObjects", "Options.View", label="reference")(lambda sim, o, v: None)
+
+
+def built(sim, rec):
+    if getattr(rec, "loose", False):
+        sim.note("the measured size of a solid with slanted or unlocked sides, once its locked sides have moved",
+                 "Don't trust a PASS or a FAIL that reads it")
+    if getattr(rec, "fresh", False):
+        raise NotKnown("measuring a new part before Regenerate", "Call doc.Regenerate() first")
+    if sim.state.stale:
+        sim.note("whether sizes read before Regenerate are the old ones", "Regenerate after every change, then measure")
+    if rec.cls in SOLIDS and rec.settings.get("IS_VISIBLE_PARAM", 1) == 0:
+        sim.note("whether a hidden solid still gives its size in the family editor", "Turn it on, then measure")
+
+
+@rule("call", "Element.get_Geometry", label="assumed")
+def _(sim, e, options):
+    rec = sim.rec(e)
+    built(sim, rec)
+    if rec.cls == "FamilyInstance":
+        return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _text="nested")])
+    if rec.cls in CURVES:
+        return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
+    if rec.cls not in SOLIDS:
+        raise NotKnown("the geometry of a " + rec.cls)
+    faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
+    return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec))])
+
+
+rule("get", "Solid.Volume", label="reference")(lambda sim, s: s._volume)
+rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray", _items=s._faces))
+rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
+rule("get", "PlanarFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
+rule("get", "Face.Reference", label="reference")(lambda sim, f: f._ref and sim.make("Reference", _ref=f._ref))
+
+
+@rule("call", "Element.get_BoundingBox", label="assumed")
+def _(sim, e, view):
+    rec = sim.rec(e)
+    built(sim, rec)
+    if rec.cls not in SOLIDS + CURVES + ("FamilyInstance", "FilledRegion"):
+        raise NotKnown("the outer size of a " + rec.cls)
+    box = M.box_of(rec)
+    return None if box is None else sim.make("BoundingBoxXYZ", _min=box[0], _max=box[1])
+
+
+rule("get", "BoundingBoxXYZ.Min", label="reference")(lambda sim, b: sim.xyz(b._min))
+rule("get", "BoundingBoxXYZ.Max", label="reference")(lambda sim, b: sim.xyz(b._max))
+
+
+@rule("new", "FamilyElementVisibility", label="reference")
+def _(sim, o, kind):
+    o._kind = str(kind)
+
+
+for _n in ("IsShownInCoarse", "IsShownInMedium", "IsShownInFine", "IsShownInTopBottom", "IsShownInFrontBack",
+           "IsShownInLeftRight", "IsShownInPlanRCPCut", "IsShownOnlyWhenCut"):
+    rule("get", "FamilyElementVisibility." + _n, label="reference")(lambda sim, o, n=_n: o.__dict__.get("_" + n, True))
+    rule("set", "FamilyElementVisibility." + _n, label="reference")(lambda sim, o, v, n=_n: setattr(o, "_" + n, v))
+
+
+@rule("call", "GenericForm.SetVisibility", "SymbolicCurve.SetVisibility", "ModelCurve.SetVisibility",
+      "FamilyInstance.SetVisibility", label="reference", edits=True)
+def _(sim, e, vis):
+    sim.rec(e).visibility = dict((k, v) for k, v in vis.__dict__.items() if k.startswith("_IsShown"))
+
+
+# ================================================================== categories, subcategories and styles
+def category(sim, cid):
+    return sim.make("Category", _id=cid)
+
+
+def cat_rec(sim, c):
+    return sim.state.categories[c._id]
+
+
+rule("get", "Family.FamilyCategory", label="reference")(lambda sim, f: category(sim, sim.rec(f).category))
+rule("get", "Settings.Categories", label="reference")(lambda sim, s: sim.make("Categories", _text="Categories"))
+rule("get", "Category.Id", label="reference")(lambda sim, c: sim.eid(c._id))
+rule("get", "Category.Name", label="revit")(lambda sim, c: cat_rec(sim, c).name)
+rule("get", "Category.Parent", label="reference")(lambda sim, c: category(sim, cat_rec(sim, c).parent) if cat_rec(sim, c).parent else None)
+rule("get", "Category.SubCategories", label="revit")(lambda sim, c: sim.make(
+    "CategoryNameMap", _items=[category(sim, k) for k, r in sorted(sim.state.categories.items()) if r.parent == c._id]))
+rule("get", "Category.LineColor", label="reference")(lambda sim, c: sim.make("Color", _v=tuple(cat_rec(sim, c).color)))
+rule("set", "Category.LineColor", label="reference", edits=True)(lambda sim, c, v: setattr(cat_rec(sim, c), "color", v._v))
+rule("call", "Category.GetLineWeight", label="revit")(lambda sim, c, t: cat_rec(sim, c).pens.get(str(t)))
+rule("call", "Category.GetLinePatternId", label="reference")(lambda sim, c, t: sim.eid(cat_rec(sim, c).pattern))
+
+
+@rule("call", "Categories.get_Item", label="reference")
+def _(sim, o, key):
+    for k, r in sim.state.categories.items():
+        if r.parent is None and key in (r.name, r.builtin) or str(key) == r.builtin:
+            return category(sim, k)
+    raise NotKnown("the category %s" % key)
+
+
+@rule("call", "Categories.NewSubcategory", label="reference", edits=True)
+def _(sim, o, parent, name):
+    if any(c in name for c in F.NAME_REFUSED) or not name:
+        sim.fail("ArgumentException", "The name has a sign that names can't hold.")
+    if any(r.parent == parent._id and r.name.lower() == name.lower() for r in sim.state.categories.values()):
+        sim.fail("ArgumentException", "The name \"%s\" is already in use." % name)
+    cid = add_category(sim.state, name, parent._id)
+    sim.made.append({"step": "subcategories", "what": "Subcategory", "id": cid, "name": name})
+    return category(sim, cid)
+
+
+def add_category(state, name, parent, builtin=None, pens=(1, 1), color=(0, 0, 0), pattern=-3000010, cid=None):
+    cid = cid or state.next_id
+    state.next_id += 1
+    state.categories[cid] = Rec("Category", id=cid, name=name, parent=parent, builtin=builtin, color=tuple(color),
+                                pattern=pattern, pens={"Projection": pens[0], "Cut": pens[1]})
+    return cid
+
+
+@rule("call", "Category.SetLineWeight", label="reference", edits=True)
+def _(sim, c, pen, kind):
+    if not 1 <= pen <= 16:
+        sim.fail("ArgumentOutOfRangeException", "The line weight must be from 1 to 16.")
+    cat_rec(sim, c).pens[str(kind)] = pen
+
+
+@rule("call", "Category.SetLinePatternId", label="reference", edits=True)
+def _(sim, c, pid, kind):
+    if pid._id != -3000010 and getattr(sim.state.elements.get(pid._id), "cls", "") != "LinePatternElement":
+        sim.fail("ArgumentOutOfRangeException", "That is not a line pattern.")
+    cat_rec(sim, c).pattern = pid._id
+
+
+@rule("call", "Category.GetGraphicsStyle", label="reference")
+def _(sim, c, kind):
+    return style_of(sim, c._id, str(kind))
+
+
+def style_of(sim, cid, kind):
+    for r in sim.state.all("GraphicsStyle"):
+        if r.category == cid and r.kind == kind:
+            return sim.proxy(r)
+    rec = sim.state.add(Rec("GraphicsStyle", name=sim.state.categories[cid].name, category=cid, kind=kind))
+    return sim.proxy(rec)
+
+
+rule("get", "GraphicsStyle.GraphicsStyleCategory", label="reference")(lambda sim, g: category(sim, sim.rec(g).category))
+rule("get", "GraphicsStyle.GraphicsStyleType", label="reference")(lambda sim, g: sim.value("GraphicsStyleType", sim.rec(g).kind))
+
+
+@rule("set", "SymbolicCurve.Subcategory", "ModelCurve.Subcategory", label="reference", edits=True)
+def _(sim, e, style):
+    rec, cid = sim.rec(e), sim.rec(style).category
+    if sim.state.categories[cid].parent != sim.state.family_category:
+        sim.fail("ArgumentException", "The line style does not belong to the family's category.")
+    rec.style, rec.settings["FAMILY_ELEM_SUBCATEGORY"] = style._id, cid
+
+
+@rule("set", "GenericForm.Subcategory", label="reference", edits=True)
+def _(sim, e, c):
+    rec = sim.rec(e)
+    if c is None:
+        sim.fail("ArgumentNullException", "There is no subcategory to put the part on.")
+    if c._sim_type != "Category" or cat_rec(sim, c).parent != sim.state.family_category:
+        sim.fail("ArgumentException", "The subcategory does not belong to the family's category.")
+    rec.settings["FAMILY_ELEM_SUBCATEGORY"] = c._id
+
+
+@rule("get", "GenericForm.Subcategory", label="reference")
+def _(sim, e):
+    cid = sim.rec(e).settings.get("FAMILY_ELEM_SUBCATEGORY", -1)
+    return category(sim, cid) if cid != -1 else None
+
+
+rule("call", "LinePatternElement.GetSolidPatternId", label="reference")(lambda sim, o: sim.eid(-3000010))
+
+
+@rule("call", "LinePatternElement.GetLinePatternElementByName", "FillPatternElement.GetFillPatternElementByName", label="reference")
+def _(sim, o, doc, *name):
+    cls = sim.now[-1].split(".")[0]
+    return sim.proxy(next((r for r in sim.state.all(cls) if r.name == name[-1]), None))
+
+
+rule("call", "FillPatternElement.GetFillPattern", label="reference")(lambda sim, f: sim.make("FillPattern", _eid=f._id))
+rule("get", "FillPattern.IsSolidFill", label="reference")(lambda sim, f: sim.state.elements[f._eid].solid)
+rule("get", "FillPattern.Name", label="reference")(lambda sim, f: sim.state.elements[f._eid].name)
+rule("get", "FillPattern.Target", label="reference")(lambda sim, f: sim.value("FillPatternTarget", sim.state.elements[f._eid].target))
+
+
+@rule("call", "ElementType.Duplicate", label="reference", edits=True)
+def _(sim, t, name):
+    rec = sim.rec(t)
+    if any(r.name == name for r in sim.state.all(rec.cls)):
+        sim.fail("ArgumentException", "The name is already in use for this element type.")
+    new = Rec(rec.cls, **dict((k, v) for k, v in rec.__dict__.items() if k not in ("cls", "id")))
+    new.name = name
+    return sim.create(new, name)
+
+
+for _n in ("ForegroundPatternId", "BackgroundPatternId", "ForegroundPatternColor", "BackgroundPatternColor", "IsMasking"):
+    rule("get", "FilledRegionType." + _n, label="reference")(lambda sim, t, n=_n: getattr(sim.rec(t), n, None))
+    rule("set", "FilledRegionType." + _n, label="reference", edits=True)(lambda sim, t, v, n=_n: setattr(
+        sim.rec(t), n, v._id if hasattr(v, "_id") else tuple(v._v) if hasattr(v, "_v") else v))
+
+
+# ================================================================== family types and parameters
+def family_param(sim, p):
+    if p is None:
+        sim.fail("ArgumentNullException", "The family parameter is missing.")
+    q = sim.state.params.get(p._id)
+    if q is None:
+        sim.fail("InvalidObjectException", "The referenced object is not valid, possibly because it has been deleted "
+                 "from the database, or its creation was undone.")
+    return q
+
+
+def no_type(sim):
+    if sim.state.current is None:
+        sim.fail("InvalidOperationException", "There is no current type.")         # seen with a Detail Item template
+
+
+@rule("get", "FamilyManager.CurrentType", label="revit")
+def _(sim, fm):
+    return None if sim.state.current is None else sim.make("FamilyType", _id=sim.state.current)
+
+
+@rule("set", "FamilyManager.CurrentType", label="reference", edits=True)
+def _(sim, fm, t):
+    if t is None or t._id not in sim.state.values:
+        sim.fail("InvalidOperationException", "The family type is not valid.")
+    sim.state.current = t._id
+    sim.state.stale = True
+
+
+rule("get", "FamilyManager.Types", label="reference")(
+    lambda sim, fm: sim.make("FamilyTypeSet", _items=[sim.make("FamilyType", _id=t.id) for t in sim.state.types]))
+rule("get", "FamilyManager.Parameters", label="reference")(
+    lambda sim, fm: sim.make("FamilyParameterSet", _items=[sim.make("FamilyParameter", _id=i) for i in sim.state.param_order]))
+rule("call", "FamilyManager.GetParameters", label="reference")(
+    lambda sim, fm: [sim.make("FamilyParameter", _id=i) for i in sim.state.param_order])
+
+
+@rule("call", "FamilyManager.NewType", label="revit", edits=True)
+def _(sim, fm, name):
+    s = sim.state
+    if any(t.name == name for t in s.types):
+        sim.fail("ArgumentException", "A type with this name exists already.")
+    t = Rec("FamilyType", id=s.next_id, name=name)
+    s.next_id += 1
+    s.types.append(t)
+    start = dict((i, {"text": "", "material": -1, "integer": 0, "yesno": 1}.get(s.params[i].kind, 0.0)) for i in s.param_order)
+    s.values[t.id] = dict(s.values[s.current]) if s.current is not None else start
+    s.current = t.id
+    sim.made.append({"step": "family type", "what": "Type", "id": t.id, "name": name})
+    return sim.make("FamilyType", _id=t.id)
+
+
+rule("get", "FamilyType.Name", label="reference")(lambda sim, t: next(x.name for x in sim.state.types if x.id == t._id))
+
+
+@rule("call", "FamilyManager.RenameCurrentType", label="reference", edits=True)
+def _(sim, fm, name):
+    no_type(sim)
+    next(t for t in sim.state.types if t.id == sim.state.current).name = name
+
+
+@rule("call", "FamilyManager.get_Parameter", label="revit")
+def _(sim, fm, key):
+    if getattr(key, "_sim_type", "") == "BuiltInParameter":
+        hit = next((p for p in sim.state.params.values() if p.builtin == str(key)), None)
+        if hit is None:
+            raise NotKnown("whether the family has the built-in parameter %s" % key)
+    elif isinstance(key, (str, type(u""))):
+        hit = sim.state.param_named(key)
+    else:
+        raise NotKnown("get_Parameter with a definition")
+    return hit and sim.make("FamilyParameter", _id=hit.id)
+
+
+def add_param(state, name, kind, group, instance, builtin=None, spec=""):
+    p = Rec("FamilyParameter", id=state.next_id, name=name, kind=kind, group=group, instance=instance, formula=None,
+            builtin=builtin, spec=spec, description="")
+    state.next_id += 1
+    state.params[p.id] = p
+    state.param_order.append(p.id)
+    state.unset.add(p.id)
+    for row in state.values.values():
+        row[p.id] = {"text": "", "material": -1, "integer": 0, "yesno": 1}.get(kind, 0.0)
+    return p
+
+
+@rule("call", "FamilyManager.AddParameter", label="revit", edits=True)
+def _(sim, fm, name, group, spec, *instance):
+    if not instance or spec._sim_type != "ForgeTypeId":
+        raise NotKnown("a shared parameter or a nested family type parameter")
+    if any(c in name for c in F.NAME_REFUSED):
+        sim.fail("ArgumentException", "The name cannot contain these prohibited chars-\"\\ : { } [ ] | ; < > ? ` ~\".")
+    if sim.state.param_named(name) is not None:
+        sim.fail("ArgumentException", "A parameter with this name exists already.")
+    p = add_param(sim.state, name, KINDS.get(spec._text, spec._text), group._text, instance[0], spec=spec._text)
+    sim.made.append({"step": "parameters", "what": "Parameter", "id": p.id, "name": name})
+    return sim.make("FamilyParameter", _id=p.id)
+
+
+@rule("call", "FamilyManager.Set", label="revit", edits=True)
+def _(sim, fm, p, v):
+    q = family_param(sim, p)
+    no_type(sim)
+    if q.formula:
+        sim.fail("InvalidOperationException", "The parameter has a formula, so it can't be set.")
+    want = STORAGE.get(q.kind, "Double")
+    if hasattr(v, "_id"):
+        given, v = "ElementId", v._id
+    else:
+        given = "String" if isinstance(v, (str, type(u""))) else "Double" if isinstance(v, float) else "Integer"
+    if given != want:
+        if (given, want) == ("Integer", "Double"):
+            raise NotKnown("a whole number set on the size '%s'" % q.name, "Write it as a decimal, such as 3.0")
+        sim.fail("ArgumentException", "The value is the wrong kind for this parameter.")
+    if q.kind == "yesno" and v not in (0, 1):
+        sim.fail("ArgumentOutOfRangeException", "The value is out of range.")
+    sim.state.values[sim.state.current][q.id] = v
+    sim.state.unset.discard(q.id)
+    sim.state.stale = True
+    recalculate(sim)
+
+
+def recalculate(sim):
+    try:
+        sim.state.work_formulas(sim.note)
+    except F.FormulaError as ex:
+        sim.fail("InvalidOperationException", str(ex), "a formula")
+
+
+@rule("call", "FamilyManager.SetFormula", label="revit", edits=True)
+def _(sim, fm, p, text):
+    q, s = family_param(sim, p), sim.state
+    before = q.formula
+    no_type(sim)
+    if text is None:
+        q.formula = None
+        return
+    q.formula = text
+    try:
+        s.work_formulas(sim.note)
+    except F.FormulaError as ex:
+        q.formula = before
+        recalculate(sim)
+        sim.fail("InvalidOperationException", str(ex), "a formula", "%s = %s: %s" % (q.name, text, ex.why))
+    s.stale = True
+
+
+@rule("call", "FamilyManager.SetDescription", label="revit", edits=True)
+def _(sim, fm, p, text):
+    family_param(sim, p).description = text
+
+
+@rule("call", "FamilyManager.RemoveParameter", label="reference", edits=True)
+def _(sim, fm, p):
+    q, s = family_param(sim, p), sim.state
+    del s.params[q.id]
+    s.param_order.remove(q.id)
+
+
+@rule("call", "FamilyManager.IsParameterLockable", label="reference")
+def _(sim, fm, p):
+    return False                                     # only Conceptual Mass and Curtain Panel families
+
+
+@rule("call", "FamilyManager.SetParameterLocked", label="reference", edits=True)
+def _(sim, fm, p, v):
+    sim.fail("InvalidOperationException", "The parameter can't be locked in this kind of family.")
+
+
+rule("get", "FamilyParameter.Definition", label="revit")(
+    lambda sim, p: sim.make("InternalDefinition", _name=family_param(sim, p).name, _pid=p._id))
+rule("get", "FamilyParameter.Id", label="reference")(lambda sim, p: sim.eid(p._id))
+rule("get", "FamilyParameter.IsInstance", label="reference")(lambda sim, p: family_param(sim, p).instance)
+rule("get", "FamilyParameter.Formula", label="reference")(lambda sim, p: family_param(sim, p).formula)
+rule("get", "FamilyParameter.IsDeterminedByFormula", label="reference")(lambda sim, p: bool(family_param(sim, p).formula))
+rule("get", "FamilyParameter.IsReadOnly", label="assumed")(lambda sim, p: bool(family_param(sim, p).formula))
+rule("get", "FamilyParameter.StorageType", label="reference")(
+    lambda sim, p: sim.value("StorageType", STORAGE.get(family_param(sim, p).kind, "Double")))
+rule("get", "Definition.Name", label="revit")(lambda sim, d: d._name)
+rule("call", "Definition.GetGroupTypeId", label="revit")(
+    lambda sim, d: sim.make("ForgeTypeId", _text=sim.state.params[d._pid].group))
+rule("call", "Definition.GetDataType", label="reference")(
+    lambda sim, d: sim.make("ForgeTypeId", _text=sim.state.params[d._pid].spec))
+
+
+def type_reads(want):
+    def read(sim, t, p):
+        q = family_param(sim, p)
+        if STORAGE.get(q.kind, "Double") != want:
+            return None
+        return sim.state.value(q.id, t._id)
+    return read
+
+
+rule("call", "FamilyType.AsDouble", label="revit")(type_reads("Double"))
+rule("call", "FamilyType.AsInteger", label="revit")(type_reads("Integer"))
+rule("call", "FamilyType.AsString", label="revit")(type_reads("String"))
+rule("call", "FamilyType.AsElementId", label="reference")(lambda sim, t, p: sim.eid(type_reads("ElementId")(sim, t, p)))
+rule("call", "FamilyType.HasValue", label="reference")(lambda sim, t, p: p._id not in sim.state.unset)
+rule("call", "FormulaManager.GetFunctions", label="revit")(lambda sim, o: list(F.REVIT_FUNCTIONS))
+rule("call", "FormulaManager.GetOperators", label="revit")(lambda sim, o: list(F.REVIT_OPERATORS))
+rule("call", "NamingUtils.IsValidName", label="revit")(lambda sim, o, s: not any(c in s for c in F.NAME_REFUSED))
+
+
+@rule("call", "LabelUtils.GetLabelForGroup", label="revit")
+def _(sim, o, g):
+    if g._text not in GROUPS:
+        raise NotKnown("the Properties name of " + g._text)
+    return GROUPS[g._text]
+
+
+# ------------------------------------------------------------------ links
+@rule("call", "FamilyManager.AssociateElementParameterToFamilyParameter", label="revit", edits=True)
+def _(sim, fm, p, f):
+    if p is None:
+        sim.fail("ArgumentNullException", "The setting to link doesn't exist on this part.")
+    if f is None:
+        sim.state.assoc.pop((p._eid, p._key), None)
+        return
+    q = family_param(sim, f)
+    rec, kind, now = setting(sim, p)
+    if p._key[0] == "nested":
+        inner = rec.nested.params[p._key[1]]
+        fits = inner.kind == q.kind
+        if inner.formula:
+            sim.fail("ArgumentException", "The two parameters are different kinds, or one has a formula, so they can't be linked.")
+    else:
+        wants = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
+                 "EXTRUSION_END_PARAM": "length"}.get(p._key[1])
+        if wants is None:
+            raise NotKnown("linking the setting %s to a family parameter" % p._key[1])
+        fits = wants == q.kind
+    if not fits:
+        sim.fail("ArgumentException", "The two parameters are different kinds, or one has a formula, so they can't be linked.")
+    sim.state.assoc[(p._eid, p._key)] = q.id
+    sim.state.stale = True
+
+
+@rule("call", "FamilyManager.GetAssociatedFamilyParameter", label="reference")
+def _(sim, fm, p):
+    pid = sim.state.assoc.get((p._eid, p._key))
+    return pid and sim.make("FamilyParameter", _id=pid)
+
+
+# ================================================================== nested parts and arrays
+rule("get", "FamilySymbol.Family", label="reference")(lambda sim, s: sim.proxy(sim.state.elements[sim.rec(s).family]))
+rule("get", "FamilyInstance.Symbol", label="reference")(lambda sim, i: sim.proxy(sim.state.elements[sim.rec(i).type]))
+rule("get", "FamilySymbol.IsActive", label="reference")(lambda sim, s: sim.rec(s).active)
+rule("call", "FamilySymbol.Activate", label="reference", edits=True)(lambda sim, s: setattr(sim.rec(s), "active", True))
+rule("call", "Family.GetFamilySymbolIds", label="reference")(
+    lambda sim, f: [sim.eid(s.id) for s in sim.state.all("FamilySymbol") if s.family == f._id])
+
+
+@rule("call", "ItemFactoryBase.NewFamilyInstance", label="seen", edits=True)
+def _(sim, o, point, symbol, where, *more):
+    if more or point._sim_type != "XYZ" or where._sim_type not in ("StructuralType",) and not sim.calls.is_a(
+            where._sim_type, "View"):
+        raise NotKnown("placing a nested part this way", "Place it at a point")
+    s = sim.rec(symbol)
+    if not s.active:
+        sim.fail("ArgumentException", "The symbol is not active.")
+    fam = sim.state.elements[s.family]
+    if sim.calls.is_a(where._sim_type, "View") != bool(fam.nested.flat):
+        sim.fail("ArgumentException", "A 3D family can't be placed in a view." if not fam.nested.flat else
+                 "The symbol can only be placed in a view.")
+    inner = fam.nested.copy()
+    inner.current = s.type_id
+    return sim.create(Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={},
+                          visibility=None), fam.name)
+
+
+@rule("call", "FamilyInstance.GetReferences", label="seen")
+def _(sim, i, kind):
+    rec = sim.rec(i)
+    if getattr(rec, "fresh", False):
+        raise NotKnown("reading a nested part's references before Regenerate", "Call doc.Regenerate() first")
+    k = kind._value
+    if k > 8:
+        raise NotKnown("a nested part's strong, weak or other references", "Lock to its centre planes")
+    return [sim.make("Reference", _ref=("inst", rec.id, k)) for p in rec.nested.all("ReferencePlane") if p.is_ref == k]
+
+
+rule("get", "FamilyInstance.Location", "Element.Location", label="reference")(
+    lambda sim, i: sim.make("LocationPoint", _eid=sim.rec(i).id) if sim.rec(i).cls == "FamilyInstance" else
+    not_known_location(sim.rec(i)))
+
+
+def not_known_location(rec):
+    raise NotKnown("the location of a " + rec.cls)
+
+
+rule("get", "LocationPoint.Point", label="reference")(lambda sim, l: sim.xyz(sim.state.elements[l._eid].point))
+
+
+@rule("call", "LinearArray.Create", label="seen", edits=True)
+def _(sim, o, doc, view, what, count, move, anchor):
+    ids = [what._id] if hasattr(what, "_id") else [i._id for i in what]
+    if len(ids) != 1:
+        raise NotKnown("an array of several parts at once", "Rule Y7: nest them in one family and array that")
+    rec = sim.state.elements.get(ids[0])
+    if rec is None:
+        sim.fail("ArgumentException", "The part to array no longer exists.")
+    if not 0 <= count <= 200:
+        sim.fail("ArgumentException", "An array in a family holds 200 at most.", "a size that breaks")
+    if count < 2:
+        raise NotKnown("an array of %d" % count, "The rules keep every count at 2 or more")
+    M.place(rec)
+    vector = list(move._v) if str(anchor) == "Last" else [c * (count - 1) for c in move._v]
+    if M.length(vector) < M.SHORT:
+        sim.fail("ArgumentException", "The array has no length.", "a size that breaks")
+    s = sim.state
+    sim.note("that the original part is replaced when it is arrayed, and that its lock moves to the first member",
+             "Rule Y3 says to fetch it again. The first array build shows whether the first lock holds")
+    arr = Rec("LinearArray", name="", label=None, count=count, vector=vector, members=[], groups={})
+    first = s.elements[M.copy_member(s, arr, rec)]
+    old = rec.id
+    s.remove(old)
+    for d in s.all("Dimension"):
+        d.refs = [(r[0], first.id) + tuple(r[2:]) if r[1] == old else r for r in d.refs]
+    for key in [k for k in s.assoc if k[0] == old]:
+        del s.assoc[key]
+    arr.members = [first.id]
+    for k in range(1, count):
+        eid = M.copy_member(s, arr, first)
+        s.elements[eid].point = [first.point[i] + vector[i] * k / float(count - 1) for i in range(3)]
+        arr.members.append(eid)
+    return sim.create(arr)
+
+
+rule("get", "BaseArray.NumMembers", "LinearArray.NumMembers", label="reference")(lambda sim, a: sim.rec(a).count)
+rule("call", "BaseArray.GetOriginalMemberIds", "LinearArray.GetOriginalMemberIds", label="assumed")(
+    lambda sim, a: [sim.eid(sim.rec(a).groups[sim.rec(a).members[0]])])
+rule("call", "BaseArray.GetCopiedMemberIds", "LinearArray.GetCopiedMemberIds", label="assumed")(
+    lambda sim, a: [sim.eid(sim.rec(a).groups[i]) for i in sim.rec(a).members[1:]])
+rule("call", "Group.GetMemberIds", label="reference")(lambda sim, g: [sim.eid(i) for i in sim.rec(g).members])
+
+
+@rule("set", "BaseArray.Label", label="seen", edits=True)
+def _(sim, a, p):
+    q = family_param(sim, p)
+    if q.kind != "integer":
+        sim.fail("InvalidOperationException", "An array can only be labelled with a whole number parameter.")
+    sim.rec(a).label = q.id
+    sim.state.stale = True
+
+
+# ================================================================== a new family from a template
+def new_state(template):
+    """an empty family as the template gives it. template = one entry of templates.json."""
+    s = M.State()
+    s.flat = template["flat"]
+    s.categories, s.kind = {}, template["category"]
+    s.family_category = add_category(s, template["category"], None, template["builtin"], template.get("pens") or (1, 1))
+    patterns = {"Solid": -3000010}
+    for name in template["line_patterns"]:
+        patterns[name] = s.add(Rec("LinePatternElement", name=name)).id
+    for sub in template["subcategories"]:
+        add_category(s, sub["name"], s.family_category, None, sub["pens"], sub["color"], patterns.get(sub["pattern"], -3000010))
+    lines = add_category(s, "Lines", None, "OST_Lines")
+    s.add(Rec("GraphicsStyle", name="<Invisible lines>", category=lines, kind="Projection"))
+    for f in template["fill_patterns"]:
+        s.add(Rec("FillPatternElement", name=f["name"], solid=f["solid"], target=f["target"]))
+    for name in template["filled_region_types"]:
+        s.add(Rec("FilledRegionType", name=name))
+    s.add(Rec("Family", name="Family1", owner=True, category=s.family_category, settings={}))
+    s.add(Rec("Level", name="Ref. Level", elevation=0.0, axis=2))
+    s.add(new_plane("Center (Left/Right)", (0, -5, 0), (0, 5, 0), (1, 0, 0), 1, True))
+    s.add(new_plane("Center (Front/Back)", (-5, 0, 0), (5, 0, 0), (0, 1, 0), 4, True))
+    views = [("ViewPlan", "Ref. Level", "FloorPlan", (0, 0, 1))]
+    if not s.flat:
+        views += [("ViewPlan", "Ref. Level", "CeilingPlan", (0, 0, -1)), ("ViewSection", "Front", "Elevation", (0, -1, 0)),
+                  ("ViewSection", "Back", "Elevation", (0, 1, 0)), ("ViewSection", "Left", "Elevation", (-1, 0, 0)),
+                  ("ViewSection", "Right", "Elevation", (1, 0, 0)), ("View3D", "View 1", "ThreeD", (0.577, -0.577, 0.577))]
+    for cls, name, kind, n in views:
+        s.add(Rec(cls, name=name, kind=kind, n=n))
+    s.active_view = s.all("ViewPlan")[0].id
+    for name, builtin in (("Description", "ALL_MODEL_DESCRIPTION"), ("Manufacturer", "ALL_MODEL_MANUFACTURER"),
+                          ("Model", "ALL_MODEL_MODEL")):
+        add_param(s, name, "text", "GroupTypeId.IdentityData", False, builtin)
+    for rec in s.elements.values():
+        rec.fresh = False
+    s.stale = False
+    return s
+
+
+def load_family(state, name, nested):
+    """what Insert > Load Family does by hand: a finished family and its types join the open one."""
+    nested = nested.copy()
+    fam = state.add(Rec("Family", name=name, owner=False, category=state.family_category, nested=nested, settings={}))
+    fam.fresh = False
+    for t in nested.types or [Rec("FamilyType", id=None, name=name)]:
+        state.add(Rec("FamilySymbol", name=t.name, family=fam.id, type_id=t.id, active=False)).fresh = False
+    if nested.kind == state.kind:
+        mine = set(c.name for c in state.categories.values() if c.parent == state.family_category)
+        for c in nested.categories.values():
+            if c.parent == nested.family_category and c.name not in mine:
+                add_category(state, c.name, state.family_category, None, (c.pens["Projection"], c.pens["Cut"]), c.color)
+    state.stale = False
