@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")]
 import poche_family_recipe as R
 import poche_family_report as report
+import poche_family_run
 import sample_recipe
 
 recipe, standards = sample_recipe.recipe(), sample_recipe.standards()
@@ -406,6 +407,16 @@ assert sorted((p.name, str(p.guid)) for p in mine) == sorted(sample_recipe.IDS.i
 r, sim = with_shared(lambda sim: setattr(sim, "shared_file", u""))
 assert fine(r) and sim.shared_file == u""
 
+# Revit may throw when it is asked for a file that was never set
+asked = []
+
+
+def never_set(sim):
+    sim.shared_file = u""
+    sim.deny = lambda m, args: asked.append(1) or "No." if m == "Application.SharedParametersFilename" and not args and not asked else None
+r, sim = with_shared(never_set)
+assert fine(r) and asked and sim.shared_file == u"", report.as_text(r)
+
 # wherever Revit refuses, all is undone and the person's own file is back
 for member in ("DefinitionGroups.Create", "Definitions.Create", "FamilyManager.AddParameter", "Application.OpenSharedParameterFile"):
     r, sim = with_shared(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == member else None))
@@ -435,14 +446,23 @@ try:
 finally:
     shutil.rmtree(folder)
 assert R.not_built_yet(shared["families"][0]) == []
-for bad in (None, u"", u"01234567", sample_recipe.IDS["Plate_Height"].upper()):
+for guid, missing in ((None, 1), (u"", 1), (u"01234567", 1), (sample_recipe.IDS["Plate_Height"].upper(), 0)):
     f = json.loads(json.dumps(shared["families"][0]))
-    f["parameters"][0]["guid"] = bad
-    assert R.not_built_yet(f) == [u"shared parameters without the office's id"], bad
+    f["parameters"][0]["guid"] = guid
+    assert R.not_built_yet(f) == [u"shared parameters without the office's id"] * missing, guid
 print("SHARED PARAMETERS PASSED")
 
+# ---- 6d. a built-in subcategory that Revit didn't list at first: making it is refused, and it is found after all
+def built_in(sim):
+    def deny(member, args):
+        if member == "Categories.NewSubcategory":
+            hosts.behaviours.add_category(sim.state, args[1], sim.state.family_category)
+            return "The name is already in use."
+    sim.deny = deny
+r = build_family.build(recipe, standards, bracket["name"], prepare=built_in)[0]
+assert fine(r) and [m for m in r["log"] if m["what"] == "Template has subcategories"], report.as_text(r)
+
 # ---- 6c. the swap trial: a second bracket is loaded, so it is asked before the panel is built, and every loss shows
-import hosts
 second = json.loads(json.dumps(recipe).replace(bracket["name"], "GEN_Second Bracket"))
 second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra", instance=True, size="Plate Width"))
 second = build_family.build(second, standards, "GEN_Second Bracket")[1]
@@ -473,8 +493,11 @@ both = ((bracket["name"], finished), ("GEN_Second Bracket", second))
 r, rows, off = swap_run(both)
 assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
 assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
+assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
+steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
+assert "right-click GEN_Second Bracket and pick Delete" in steps[0] and "save it as" in steps[1], steps
 r, rows, off = swap_run(both[:1])
-assert fine(r) and not rows
+assert fine(r) and not rows and not r["unused"]
 r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "links"))
 assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, links lost"] and \
     off["after swapping to GEN_Second Bracket, linked sizes that didn't follow (1 changed)"] == "Plate Height"
@@ -489,7 +512,7 @@ r, rows, off = swap_run(both, no_label)
 assert fine(r) and len(off) == 1 and rows["after swapping directly to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
 r, rows, off = swap_run(both, lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FamilyManager.AddParameter" and
                                                   args[0] == "Poche Swap Choice" else None))
-assert fine(r) and "No." in off["the whole trial"], off
+assert fine(r) and list(off.values()) == ["no. making a family type parameter: No."] and len(rows) == 19, off
 print("SWAP TRIAL PASSED")
 
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed

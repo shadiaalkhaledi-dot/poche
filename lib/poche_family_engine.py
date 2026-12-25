@@ -256,6 +256,8 @@ class Build(object):
             self.note(TEMPLATE + u"plane", name_of(p), **{"is reference": is_reference(p)})
         for l in sorted(levels, key=name_of):
             self.note(TEMPLATE + u"level", name_of(l), at=l.Elevation * MM)
+        parts = self.doc.OwnerFamily.FamilyCategory.SubCategories
+        self.note(TEMPLATE + u"subcategories", u", ".join(sorted(name_of(c) for c in parts)))
         for v in sorted(self.all(DB.View), key=name_of):
             if not v.IsTemplate:
                 self.note(TEMPLATE + u"view, " + u"%s" % v.ViewType, name_of(v))
@@ -353,7 +355,7 @@ class Build(object):
         off = office.differences(self.fm, p["name"], p["guid"], mine, kind)
         self.shared.append({"name": p["name"], "guid": p["guid"], "kind": p["kind"], "different": off})
         if off:
-            raise BuildError(u"'%s' is not the office's shared parameter: %s." % (p["name"], u", ".join(off)))
+            raise BuildError(u"'%s' is not the shared parameter that the recipe names: %s." % (p["name"], u", ".join(off)))
 
     def set(self, name, value):
         kind, p = self.kinds[name], self.params[name]
@@ -522,7 +524,7 @@ class Build(object):
         for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []))):
             self.start(6, name)
             style = styles[name]
-            c = have.get(name) or self.doc.Settings.Categories.NewSubcategory(parent, name)
+            c = have.get(name) or self.new_subcategory(parent, name)
             c.SetLineWeight(style["seen"], seen)
             if style["cut"]:
                 c.SetLineWeight(style["cut"], cut)
@@ -532,6 +534,16 @@ class Build(object):
                 raise BuildError(u"The pens of '%s' read back different from what was set." % name)
             self.sub[name] = c
             self.note(u"Subcategory", name, seen=style["seen"], cut=style["cut"] or 0)
+
+    def new_subcategory(self, parent, name):
+        """a category may have one built in that wasn't listed. Then making it is refused, and it is there after all."""
+        try:
+            return self.doc.Settings.Categories.NewSubcategory(parent, name)
+        except Exception as ex:
+            hit = [] if own_mistake(ex) else [c for c in parent.SubCategories if name_of(c) == name]
+            if not hit:
+                raise
+            return hit[0]
 
     def pattern(self, name):
         if name == u"Solid":

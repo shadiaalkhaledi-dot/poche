@@ -146,6 +146,11 @@ def arc_points(a, b, mid, steps=48):
             for k in range(steps + 1)]
 
 
+def arc_length(a, b, mid):
+    points, radius = arc_points(a, b, mid), length(sub(a, arc_centre(a, b, mid)))
+    return (len(points) - 1) * 2 * radius * math.asin(length(sub(points[1], points[0])) / (2 * radius))
+
+
 def outline(loop):
     """every corner of a loop, with arcs as short lines."""
     out, n = [], len(loop["v"])

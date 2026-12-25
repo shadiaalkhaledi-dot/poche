@@ -15,7 +15,7 @@ FORMAT = u"dlg-recipe/1"
 COVERED = ("format", "id", "standards", "version", "main", "sizes", "families")
 AXES = u"XYZ"
 SIDES = {u"X": (u"Left", u"Right"), u"Y": (u"Front", u"Back"), u"Z": (u"Bottom", u"Top")}
-GUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+GUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
 OPEN = (u"corners", u"none", u"arc")                 # held by nothing we know: judged by their corners
 
 try:

@@ -27,11 +27,20 @@ ENGINE = os.path.join(LIB, "poche_family_engine.py")
 LAUNCH = os.path.join(HERE, "launch_engine.py")
 
 
+def template_of(templates, standards, family):
+    """the empty family as the person hands it over. Where the standards allow it, they have switched its category first."""
+    entry = standards["templates"][family["template"]]
+    out = templates[entry.get("category", family["category"])]
+    if family["category"] in entry.get("category_by_hand", []):
+        out = dict(out, category=family["category"], builtin="OST_" + family["category"])
+    return out
+
+
 def build(recipe, standards, name, families=(), engine_folder=LIB, prepare=None):
     """(report, finished family or None). prepare(sim) changes how the simulated Revit behaves, for a test."""
     family = R.family_of(recipe, name)
     call_list, templates = simulate.data()
-    sim = hosts.new_sim(call_list, templates[family["category"]], "pyrevit", families)
+    sim = hosts.new_sim(call_list, template_of(templates, standards, family), "pyrevit", families)
     if prepare:
         prepare(sim)
     names = {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards, "NAME": name,

@@ -218,8 +218,7 @@ def _(sim, o, curve):
 
 # ================================================================== lines and arcs
 def curve(sim, cls, a, b, mid=None, owner=None):
-    size = M.length(M.sub(a, b)) if mid is None else sum(
-        M.length(M.sub(p, q)) for p, q in zip(M.arc_points(a, b, mid)[:-1], M.arc_points(a, b, mid)[1:]))
+    size = M.length(M.sub(a, b)) if mid is None else M.arc_length(a, b, mid)
     if size < M.SHORT and owner is None:
         sim.fail("ArgumentsInconsistentException", "Curve length is too small for Revit's tolerance (as identified by "
                  "Application.ShortCurveTolerance).", "a size that breaks")

@@ -43,6 +43,18 @@ def others(doc, family):
     return [out[k] for k in sorted(out)]
 
 
+def unused(doc, recipe, family):
+    """names of the loaded families of the same kind that the family doesn't use, not even inside another one. One that
+    was only loaded for this trial has to be taken out by hand before the family is saved."""
+    inside, look = set(), [family]
+    while look:
+        for name in [n["family"] for n in look.pop().get("nested", [])]:
+            if name not in inside:
+                inside.add(name)
+                look += [f for f in recipe["families"] if f["name"] == name]
+    return [n for n in [name_of(s.Family) for s in others(doc, family)] if n not in inside]
+
+
 def in_both(doc, symbol, nested):
     """the links of a placement that the other family can take too, by placing it for a moment. None if it doesn't have
     the references that hold the part."""
@@ -64,7 +76,7 @@ def in_both(doc, symbol, nested):
 
 def small_recipe(recipe, family, standards, nested, links):
     """a made-up family with one placement of the part, and the recipe's own family for that part beside it."""
-    sizes, planes, holds, params = dict(recipe["sizes"]), [], [], []
+    sizes, planes, holds, params, skip = dict(recipe["sizes"]), [], [], [], []
     values = R.values(recipe, family, family["types"][0]["name"])
     origin = R.origin_planes(family, standards)
     for h in nested["holds"]:
@@ -78,8 +90,12 @@ def small_recipe(recipe, family, standards, nested, links):
         if p["name"] in [l["host"] for l in links]:
             plain = dict((k, p[k]) for k in ("name", "kind", "instance", "group", "tooltip", "size", "value") if p.get(k) is not None)
             if p.get("formula") is not None:         # here it is only a size to link, so its usual answer will do
-                plain["value"] = values.get(p["name"], R.plain(True) if p["kind"] == u"yesno" else 0)
+                if p["name"] not in values and p["kind"] != u"yesno":
+                    skip.append(p["name"])           # its usual answer isn't known here, and a wrong size could break the part
+                    continue
+                plain["value"] = values.get(p["name"], 1)
             params.append(plain)
+    links = [l for l in links if l["host"] not in skip]
     host = {"name": HOST, "kind": "3d", "category": family["category"], "template": family["template"],
             "settings": family.get("settings") or {}, "parameters": params, "planes": planes, "solids": [],
             "nested": [{"name": PART, "family": nested["family"], "type": nested["type"], "holds": holds, "links": links}],
@@ -105,12 +121,11 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
                 break
     except Exception as ex:
         told(u"looking at the other loaded families", u"no error", engine.first_line(ex))
+    if other is None or doc.IsModifiable:            # modifiable = the look itself could not be undone
         return out, not doc.IsModifiable
-    if other is None:
-        return out, True
     small = small_recipe(recipe, family, standards, nested, links)
     r = engine.build(doc, small, standards, HOST, where, when, versions, listen, trial=True,
-                     say=lambda text: say(u"swap, " + text), also=lambda b: there_and_back(b, small, other, links, told))
+                     say=lambda text: say(u"swap, " + text), also=lambda b: there_and_back(b, small, other, told))
     if r["break"]:
         told(u"the whole trial", u"no error", u"%s: %s" % (r["break"]["item"], r["break"]["error"]))
     bad = [c for c in r["cases"] if c.get("faults")]
@@ -119,15 +134,20 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
     return out, r["break"]["undone"] if r["break"] else True
 
 
-def there_and_back(b, recipe, other, links, told):
-    part = b.nested[PART][1]
+def there_and_back(b, recipe, other, told):
+    nested, part = b.nested[PART]
+    links = nested["links"]
     own = part.Symbol
     if not other.IsActive:
         other.Activate()
-    choice = b.fm.AddParameter(CHOICE, DB.GroupTypeId.Construction, own.Category, False)
-    b.fm.Set(choice, own.Id)
-    tied, why = None, []
-    for setting in (u"ELEM_TYPE_PARAM", u"ELEM_FAMILY_AND_TYPE_PARAM"):
+    choice, tied, why = None, None, []
+    try:
+        b.item = u"making a family type parameter"
+        choice = b.fm.AddParameter(CHOICE, DB.GroupTypeId.Construction, own.Category, False)
+        b.fm.Set(choice, own.Id)
+    except Exception as ex:
+        why.append(u"%s: %s" % (b.item, engine.first_line(ex)))
+    for setting in () if why else (u"ELEM_TYPE_PARAM", u"ELEM_FAMILY_AND_TYPE_PARAM"):
         try:
             b.item = u"tying " + setting
             b.fm.AssociateElementParameterToFamilyParameter(part.get_Parameter(getattr(DB.BuiltInParameter, str(setting))), choice)

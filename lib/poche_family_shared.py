@@ -13,10 +13,12 @@ NOT PROVEN IN REVIT YET. Calls checked against Autodesk's Revit reference:
 """
 import io
 import os
-import shutil
-import tempfile
 
 from pyrevit import DB
+
+
+class SharedError(Exception):
+    """Revit wouldn't do what the shared parameters need."""
 
 
 class SharedFile(object):
@@ -28,7 +30,11 @@ class SharedFile(object):
 
     def open(self, wanted):
         """{name: (definition, id)} for a list of (name, id as text, kind as Revit's own object, tooltip)."""
-        self.before = u"%s" % (self.app.SharedParametersFilename or u"")
+        import tempfile
+        try:
+            self.before = u"%s" % (self.app.SharedParametersFilename or u"")
+        except Exception:                            # the reference says it may do this when none was ever set
+            self.before = u""
         self.folder = tempfile.mkdtemp()
         path = os.path.join(self.folder, "poche shared parameters.txt")
         io.open(path, "w").close()
@@ -37,7 +43,7 @@ class SharedFile(object):
         self.app.SharedParametersFilename = path
         book = self.app.OpenSharedParameterFile()
         if book is None:
-            raise IOError(u"Revit could not open the empty shared parameter file it needs for a moment.")
+            raise SharedError(u"Revit could not open the empty shared parameter file it needs for a moment.")
         group, out = book.Groups.Create("Poche"), {}
         for name, guid, kind, tooltip in wanted:
             options = DB.ExternalDefinitionCreationOptions(name, kind)
@@ -56,13 +62,14 @@ class SharedFile(object):
             now = u"%s" % (self.app.SharedParametersFilename or u"")
         except Exception as ex:
             now = u"an error: %s" % ex
+        import shutil
         shutil.rmtree(self.folder, ignore_errors=True)
         self.folder = None
         return None if now == self.before else u"Revit's shared parameter file could not be put back. It is %s" % now
 
 
 def differences(fm, name, guid, mine, kind):
-    """how the parameter in the family differs from the office's: a list of plain words, empty when it is the same."""
+    """how the parameter in the family differs from what the recipe says of the office's: a list of plain words, empty when it is the same."""
     got = fm.get_Parameter(mine)
     if got is None:
         return [u"the family has no parameter with its id"]
