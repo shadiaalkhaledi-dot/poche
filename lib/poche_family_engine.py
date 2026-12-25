@@ -54,13 +54,30 @@ def rounded(x):
     return round(x, 4) + 0.0
 
 
+def off_by(size, want):
+    """the largest difference between two lists of numbers."""
+    return max(abs(a - b) for a, b in zip(size, want))
+
+
 def flat(v):
     return u"%.4f" % v if isinstance(v, float) else u"%s" % v
 
 
+def origin(ex):
+    """(name, where it comes from) of an error. IronPython shows Revit's own errors as plain Python ones,
+    with the real one kept in clsException. Ask for it directly: getattr() and hasattr() say it isn't there."""
+    try:
+        kind = ex.clsException.GetType()
+        if (u"%s" % kind.Namespace).startswith(u"Autodesk"):
+            return kind.ToString().split(u".")[-1], u"%s" % kind.Namespace
+    except AttributeError:
+        pass
+    return type(ex).__name__, type(ex).__module__
+
+
 def own_mistake(ex):
     """a mistake in this file, not something Revit or the recipe did."""
-    return type(ex).__module__ in ("exceptions", "builtins")
+    return origin(ex)[1] in ("exceptions", "builtins")
 
 
 class Build(object):
@@ -347,7 +364,7 @@ class Build(object):
     def make_solids(self):
         for s in self.family.get("solids", []):
             self.start(7, s["name"])
-            shape = R.outline(s)
+            shape = R.outline(s, self.recipe["sizes"])
             low, high = [self.at[n][1] for n in shape["between"]]
             k = R.AXES.index(shape["along"])
             normal = [DB.XYZ.BasisX, DB.XYZ.BasisY, DB.XYZ.BasisZ][k]
@@ -370,8 +387,8 @@ class Build(object):
         for s in self.family.get("solids", []):
             self.item = s["name"]
             size = self.solid_box(s["name"], self.look_at(s["name"]))
-            want = self.wanted_box(self.solids[s["name"]][1])
-            if [1 for a, b in zip(size, want) if abs(a - b) > NEAR]:
+            want = self.wanted_box(self.solids[s["name"]][1], self.at)
+            if off_by(size, want) > NEAR:
                 raise BuildError(u"'%s' came out at %s. It should be at %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in want]))
             self.note(u"Solid", s["name"], **dict((k, v) for k, v in zip(
@@ -380,32 +397,39 @@ class Build(object):
     def profile(self, shape):
         """the outline as Revit's list of lines, on the sketch plane through the origin."""
         flat_axes = [R.AXES.index(a) for a in shape["flat"]]
-        points = []
-        for pair in R.corner_points(shape, self.at):
+
+        def on_sketch(pair):
             p = [0.0, 0.0, 0.0]
             p[flat_axes[0]], p[flat_axes[1]] = pair
-            points.append(self.xyz(p))
-        loop, loops = DB.CurveArray(), DB.CurveArrArray()
-        for i, p in enumerate(points):
-            loop.Append(DB.Line.CreateBound(p, points[(i + 1) % len(points)]))
-        loops.Append(loop)
+            return self.xyz(p)
+        loops = DB.CurveArrArray()
+        for loop in shape["loops"]:
+            points, lines = R.corner_points(loop, self.at), DB.CurveArray()
+            for i, c in enumerate(loop["corners"]):
+                a, b = points[i], points[(i + 1) % len(points)]
+                if c["arc"]:
+                    middle = R.arc_middle(a, b, c["arc"], shape["flat"])
+                    lines.Append(DB.Arc.Create(on_sketch(a), on_sketch(b), on_sketch(middle)))
+                else:
+                    lines.Append(DB.Line.CreateBound(on_sketch(a), on_sketch(b)))
+            loops.Append(lines)
         return loops
 
-    def wanted_box(self, shape):
+    def wanted_box(self, shape, at):
         """[min x, max x, min y, max y, min z, max z] in mm, from the planes."""
-        points, out = R.corner_points(shape, self.at), {}
-        for i, axis in enumerate(shape["flat"]):
-            out[axis] = [min(p[i] for p in points), max(p[i] for p in points)]
-        out[shape["along"]] = [self.at[n][1] for n in shape["between"]]
+        out = dict(zip(shape["flat"], R.reach(shape, at)))
+        out[shape["along"]] = [at[n][1] for n in shape["between"]]
         return out[u"X"] + out[u"Y"] + out[u"Z"]
 
     def look_at(self, name):
-        """what Revit draws for a solid: {"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm]}."""
-        s, _, element = self.solids[name]
+        """what Revit draws for a solid: {"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the
+        ends of every edge, "bulge": the same for the furthest points of every arc}."""
+        s, shape, element = self.solids[name]
+        k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
         options = DB.Options()
         options.ComputeReferences = True
         options.DetailLevel = getattr(DB.ViewDetailLevel, str((s.get("detail") or [u"fine"])[-1]).capitalize())
-        out = {"faces": [], "points": []}
+        out = {"faces": [], "points": [], "bulge": []}
         for g in element.get_Geometry(options) or []:
             if not isinstance(g, DB.Solid) or g.Volume <= 0:
                 continue
@@ -418,33 +442,47 @@ class Build(object):
                         out["faces"].append((axis, 1 if along > 0 else -1, mm * MM, f.Reference))
             for e in g.Edges:
                 c = e.AsCurve()
-                out["points"] += [[p.X * MM, p.Y * MM, p.Z * MM] for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+                a, b = [[p.X * MM, p.Y * MM, p.Z * MM] for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+                out["points"] += [a, b]
+                if isinstance(c, DB.Arc):
+                    m = c.Evaluate(0.5, True)
+                    m = (m.X * MM, m.Y * MM, m.Z * MM)
+                    for pair in R.arc_reach(*[[p[i] for i in flat_axes] for p in (a, m, b)]):
+                        p = [a[k]] * 3
+                        p[flat_axes[0]], p[flat_axes[1]] = pair
+                        out["bulge"].append(p)
         return out
 
     def solid_box(self, name, look):
         if not look["points"]:
             raise BuildError(u"Revit gave no shape for '%s', so it can't be measured." % name)
-        out = []
+        out, every = [], look["points"] + look["bulge"]
         for i in (0, 1, 2):
-            out += [min(p[i] for p in look["points"]), max(p[i] for p in look["points"])]
+            out += [min(p[i] for p in every), max(p[i] for p in every)]
         return out
 
     # -------------------------------------------------------------- 8. locks
-    def facing(self, name):
-        """{lock id: (axis, direction the face looks, plane)} for every straight side and both ends."""
-        s, shape, _ = self.solids[name]
-        out = {}
-        for side, way, plane in zip(R.SIDES[shape["along"]], (-1, 1), shape["between"]):
-            out[u"%s/%s" % (name, side)] = (shape["along"], way, plane)
-        points = R.corner_points(shape, self.at)
-        n = len(points)
-        area = sum(points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1] for i in range(n))
-        for i, (key, plane) in enumerate(shape["sides"]):
-            if plane is None:
-                continue
-            a, b, k = points[i], points[(i + 1) % n], R.side_axis(shape, key)
-            way = (b[1] - a[1]) if k == 0 else (a[0] - b[0])
-            out[key] = (shape["flat"][k], 1 if way * area > 0 else -1, plane)
+    def facing(self, name, at):
+        """[(lock id, axis, direction the face looks, where it should be in mm, plane)] for both ends and every side
+        that is square to an axis. A side that no plane holds has None as its id, but its face still has to be counted."""
+        _, shape, _ = self.solids[name]
+        out = [(u"%s/%s" % (name, side), shape["along"], way, at[plane][1], plane)
+               for side, way, plane in zip(R.SIDES[shape["along"]], (-1, 1), shape["between"])]
+        for loop in shape["loops"]:
+            points = R.corner_points(loop, at)
+            n = len(points)
+            area = sum(points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1] for i in range(n))
+            if loop["hole"]:
+                area = -area                         # the faces of a hole look into it
+            for i, side in enumerate(loop["sides"]):
+                a, b, k = points[i], points[(i + 1) % n], side["k"]
+                if side["plane"] is None:
+                    level = [j for j in (0, 1) if abs(a[j] - b[j]) < 1e-6]
+                    if side["held_by"] == u"arc" or not level:
+                        continue
+                    k = level[0]
+                way = (b[1] - a[1]) if k == 0 else (a[0] - b[0])
+                out.append((side["plane"] and side["id"], shape["flat"][k], 1 if way * area > 0 else -1, a[k], side["plane"]))
         return out
 
     def make_locks(self):
@@ -452,7 +490,7 @@ class Build(object):
             self.start(8, s["name"])
             self.doc.Regenerate()                    # the locks of the solid before this one
             faces = self.look_at(s["name"])["faces"]
-            for key, (axis, way, plane) in sorted(self.facing(s["name"]).items()):
+            for key, axis, way, _, plane in sorted(f for f in self.facing(s["name"], self.at) if f[0]):
                 self.item = u"%s to %s" % (key, plane)
                 hit = [f for f in faces if f[:2] == (axis, way) and abs(f[2] - self.at[plane][1]) <= NEAR]
                 if not hit:
@@ -668,7 +706,11 @@ class Build(object):
                 numbers[u"solid:%s:%s" % (s["name"], axis)] = rounded(size[2 * i + 1] - size[2 * i])
                 numbers[u"solid:%s:min %s" % (s["name"], axis)] = rounded(size[2 * i])
             spots.update(self.faces_now(s["name"], look, want, faults))
-            spots.update(self.slants_now(s["name"], look, want))
+            spots.update(self.corners_now(s, shape, look, want, numbers, faults))
+            goal = self.wanted_box(shape, want)
+            if [1 for l in shape["loops"] for side in l["sides"] if side["plane"] is None] and off_by(size, goal) > NEAR:
+                faults.append(u"%s reaches %s. It should reach %s." % (
+                    s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
         for n, part in self.in_order(self.nested, "nested"):
             shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
             self.check_visible(n, shown, params, numbers, faults)
@@ -704,8 +746,8 @@ class Build(object):
         """{lock id: mm}. A face is known by the way it looks. Where several look the same way, they are taken
         in order along the axis, so one that stayed behind still shows."""
         groups, out = {}, {}
-        for key, (axis, way, plane) in self.facing(name).items():
-            groups.setdefault((axis, way), []).append((want[plane][1], key))
+        for key, axis, way, mm, _ in self.facing(name, want):
+            groups.setdefault((axis, way), []).append((mm, key or u""))
         for (axis, way), keys in sorted(groups.items()):
             found = sorted(f[2] for f in look["faces"] if f[:2] == (axis, way))
             if len(found) != len(keys):
@@ -713,29 +755,45 @@ class Build(object):
                     name, len(found), u"+" if way > 0 else u"-", axis, len(keys)))
                 continue
             for (_, key), v in zip(sorted(keys), found):
-                out[key] = v
+                if key:
+                    out[key] = v
         return out
 
-    def slants_now(self, name, look, want):
-        """a slanted side has no plane. Its number is how far its corners are from where the planes cross: 0 is held."""
-        _, shape, _ = self.solids[name]
-        if not [1 for _, plane in shape["sides"] if plane is None]:
+    def corners_now(self, s, shape, look, want, numbers, faults):
+        """writes where every corner of an extrusion is, and gives {lock id: mm off} for the sides and corners that
+        no plane holds. Each corner is paired with the nearest measured one, and no measured corner is used twice."""
+        if s["kind"] != "extrusion":
             return {}
         k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
-        off, out = [], {}
-        for pair in R.corner_points(shape, want):
-            worst = 0.0
-            for end in shape["between"]:
-                p = [0.0, 0.0, 0.0]
-                p[k], p[flat_axes[0]], p[flat_axes[1]] = want[end][1], pair[0], pair[1]
-                worst = max(worst, min(math.sqrt(sum((p[i] - q[i]) ** 2 for i in (0, 1, 2))) for q in look["points"]))
-            off.append(worst)
-        for i, (key, plane) in enumerate(shape["sides"]):
-            if plane is None:
-                out[key] = max(off[i], off[(i + 1) % len(off)])
-        for i, c in enumerate(shape["corners"]):
-            if c["loose"]:
-                out[u"%s/corner %d" % (name, i + 1)] = off[i]
+        corners = [(loop["hole"], i, p) for loop in shape["loops"] for i, p in enumerate(R.corner_points(loop, want))]
+        middle = sum(self.solid_box(s["name"], look)[2 * k:2 * k + 2]) / 2.0
+        worst = {}                                   # {(hole, corner): (mm off, [mm, mm])}, the worse of its two ends
+        for upper in (False, True):
+            ends = set(tuple(rounded(p[i]) for i in flat_axes) for p in look["points"] if (p[k] > middle) == upper)
+            pairs = sorted((math.sqrt((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2), hole, i, q) for hole, i, p in corners for q in ends)
+            done, used = set(), set()
+            for miss, hole, i, q in pairs:
+                if (hole, i) not in done and q not in used:
+                    done.add((hole, i))
+                    used.add(q)
+                    worst[(hole, i)] = max(worst.get((hole, i), (0.0, q)), (miss, q))
+            for hole, i, _ in corners:
+                if (hole, i) not in done:
+                    faults.append(u"%s has no corner left for %s." % (s["name"], R.corner_id(s["name"], hole, i)))
+                    worst[(hole, i)] = None
+            if None in worst.values():
+                return {}
+        out = {}
+        for loop in shape["loops"]:
+            hole, n = loop["hole"], len(loop["corners"])
+            for i, (c, side) in enumerate(zip(loop["corners"], loop["sides"])):
+                miss, spot = worst[(hole, i)]
+                for axis, v in zip(shape["flat"], spot):
+                    numbers[u"corner:%s:%s%d:%s" % (s["name"], u"hole %d:" % hole if hole else u"", i + 1, axis.lower())] = v
+                if c["loose"]:
+                    out[R.corner_id(s["name"], hole, i)] = miss
+                if side["plane"] is None:
+                    out[side["id"]] = max(miss, worst[(hole, (i + 1) % n)][0])
         return out
 
     def check_locks(self, table, spots, hidden, want, numbers, faults):
@@ -747,15 +805,17 @@ class Build(object):
             if key not in spots:
                 faults.append(u"Lock %s could not be measured." % key)
                 continue
-            goal = want[l["plane"]][1] if l["plane"] != u"-" else 0.0
-            numbers[u"lock:" + key] = rounded(spots[key])
-            miss = abs(spots[key] - goal)
+            if l["held_by"] in R.OPEN:
+                miss = spots[key]                    # already the distance from where its corners should be
+            else:
+                numbers[u"lock:" + key] = rounded(spots[key])
+                miss = abs(spots[key] - want[l["plane"]][1])
             line["worst"] = max(line["worst"], rounded(miss))
             if miss <= NEAR:
                 line["held"] += 1
             else:
                 faults.append(u"Lock %s NOT HELD: it is %.3f mm from %s." % (
-                    key, miss, l["plane"] if l["plane"] != u"-" else u"the crossing of its planes"))
+                    key, miss, l["plane"] if l["plane"] != u"-" else u"where its corners should be"))
 
     # -------------------------------------------------------------- after the tests
     def lock_fixed_sizes(self):
@@ -835,7 +895,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None)
         if change.GetStatus() == DB.TransactionStatus.Started:
             undone = change.RollBack() == DB.TransactionStatus.RolledBack
         kind = u"script fault" if own_mistake(ex) else None
-        broke = report.make_break(b.step if b else STEPS[0], first_line(ex), type(ex).__name__,
+        broke = report.make_break(b.step if b else STEPS[0], first_line(ex), origin(ex)[0],
                                   None if isinstance(ex, (BuildError, R.RecipeError)) else kind, item=b.item if b else u"",
                                   lines=lines, made=b.log if b else [], undone=undone,
                                   namespace=u"Autodesk" if kind is None else u"")

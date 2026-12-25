@@ -5,6 +5,7 @@
 
 Needs the .NET 8 SDK. The first run fetches IronPython from nuget.org. The simulator normally only
 imitates IronPython's habits; this uses the real thing, so a script that can't run there shows up here."""
+import hashlib
 import io
 import json
 import os
@@ -26,11 +27,13 @@ def console():
     """the IronPython console, built once outside the repository. None without the .NET SDK."""
     if shutil.which("dotnet") is None:
         return None
-    path = os.path.join(BUILT, "out", "ipy.dll")
+    with io.open(os.path.join(SOURCE, "Program.cs"), "rb") as f:
+        built = os.path.join(BUILT, hashlib.sha256(f.read()).hexdigest()[:12])
+    path = os.path.join(built, "out", "ipy.dll")
     if not os.path.isfile(path):
-        shutil.rmtree(BUILT, ignore_errors=True)
-        shutil.copytree(SOURCE, BUILT)
-        done = subprocess.run(["dotnet", "build", "-v", "q", "-o", "out"], cwd=BUILT, stdout=subprocess.PIPE,
+        shutil.rmtree(built, ignore_errors=True)
+        shutil.copytree(SOURCE, built)
+        done = subprocess.run(["dotnet", "build", "-v", "q", "-o", "out"], cwd=built, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, universal_newlines=True,
                               env=dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1"))
         if done.returncode:

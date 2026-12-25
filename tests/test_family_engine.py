@@ -58,6 +58,32 @@ names = [c["name"] for c in R.cases(recipe, panel)]
 assert names[:3] == ["Thick / normal", "Thick / Panel Height min", "Thick / Panel Height max"]
 assert names[9:14] == ["Thick / all min", "Thick / all max", "Thick / Show Brackets off", "Thick / Show Arms off", "Thick / Tall"]
 assert len(names) == 28
+
+# a quarter turn cut short: radius 50, corners 60 apart, centre in front. Worked out by hand.
+assert R.arc_middle([-30, 0], [30, 0], (50, "-Y"), ["X", "Y"]) == [0, 10]
+assert R.arc_middle([30, 0], [-30, 0], (50, "+Y"), ["X", "Y"]) == [0, -10]
+assert [[round(v, 9) for v in p] for p in R.arc_reach([-30, 0], [0, 10], [30, 0])] == [[0, 10]]
+try:
+    R.arc_middle([-30, 0], [30, 0], (30, "-Y"), ["X", "Y"])
+    raise AssertionError("an arc of half a circle was not noticed")
+except R.RecipeError:
+    pass
+tube = sample_recipe.tube()
+ids = [(l["id"], l["held_by"]) for l in R.locks(tube["families"][0])]
+assert ids[12:18] == [("Tube/Bottom", "align"), ("Tube/Top", "align"), ("Tube/side 1", "align"), ("Tube/side 2", "align"),
+                      ("Tube/side 3", "align"), ("Tube/side 4", "align")] and ("Tube/hole 1 side 4", "align") in ids
+assert ids[-8:] == [("Cap/corner 1", "none"), ("Cap/side 1", "arc"), ("Cap/corner 2", "none"), ("Cap/side 2", "corners"),
+                    ("Cap/corner 3", "none"), ("Cap/side 3", "corners"), ("Cap/corner 4", "none"), ("Cap/side 4", "corners")], ids
+
+assert R.catalog(recipe, panel) is None and len(panel["types"]) < 6
+assert R.catalog(recipe, dict(panel, catalog=True)) == (
+    ",Panel Height##LENGTH##MILLIMETERS,Panel Thickness##LENGTH##MILLIMETERS,First Offset##LENGTH##MILLIMETERS,"
+    "Plate Height##LENGTH##MILLIMETERS\r\nThick,1000,12,150,160\r\nThin,1000,8,150,160\r\n")
+try:
+    R.catalog(recipe, dict(panel, catalog=True, types=[{"name": "Thick, clear", "set": {}}]))
+    raise AssertionError("a comma in a type name was not noticed")
+except R.RecipeError:
+    pass
 print("RECIPE CHECKS PASSED")
 
 # ---- 2. from here on the simulator's data is needed
@@ -83,9 +109,8 @@ print("SAMPLE FAMILIES PASSED (%d and %d test sizes)" % tuple(len(r["cases"]) fo
 
 # ---- 3. the engine broken on purpose. Each time it has to be noticed: (what, old code, new code, result, words)
 MISTAKES = [
-    ("one lock left out", '            for key, (axis, way, plane) in sorted(self.facing(s["name"]).items()):\n                self.item',
-     '            for key, (axis, way, plane) in sorted(self.facing(s["name"]).items()):\n                if key == "Plate/Top":\n'
-     '                    continue\n                self.item', "FAIL", "Lock Plate/Top NOT HELD"),
+    ("one lock left out", '                hit = [f for f in faces if', '                if key == "Plate/Top":\n                    continue\n'
+     '                hit = [f for f in faces if', "FAIL", "Lock Plate/Top NOT HELD"),
     ("a dimension without its label", "d.FamilyLabel = self.params[label]", "d.IsLocked = True", "FAIL", "Plane Plate_Left is at"),
     ("a formula that is never set", '            self.fm.SetFormula(self.params[p["name"]], p["formula"])\n            if not',
      "            if not", "BROKE", "didn't keep it"),
@@ -160,6 +185,28 @@ r = build_family.build_all(sample_recipe.slanted(), standards)[0][1]
 assert r["result"] == "FAIL" and "Arm/side 5" in [l["id"] for l in r["locks"] if l["held"] < l["tests"]], report.as_text(r)
 print("SLANTED SIDE PASSED (reported as not held)")
 
+# ---- 5b. a hollow part and an arc on fixed corners: both build, and every corner is measured
+r = build_family.build_all(tube, standards)[0][1]
+assert not r["break"] and not [c for c in r["cases"] if c.get("faults")], report.as_text(r)
+n = r["cases"][0]["numbers"]
+assert (n["corner:Tube:1:x"], n["corner:Tube:hole 1:3:x"], n["corner:Tube:hole 1:3:y"]) == (-40, 36, -4 + 0.0)
+assert (n["solid:Cap:y"], n["corner:Cap:2:x"]) == (20, 30) and "lock:Cap/side 1" not in n
+print("HOLLOW AND ARC PASSED")
+
+# ---- 5c. a size Revit refuses is a FAIL of that size, and the other sizes are still tested
+too_thin = copy.deepcopy(recipe)
+too_thin["families"] = [too_thin["families"][0]]
+too_thin["sizes"]["Plate Thickness"]["min"] = 0.5
+thin_cases = ["Standard / Plate Thickness min", "Standard / all min"]
+refused_sizes = lambda r: [c["name"] for c in r["cases"] if [f for f in c["faults"] if "couldn't build this size" in f]]
+r = build_family.build_all(too_thin, standards)[0][1]
+assert r["result"] == "FAIL" and refused_sizes(r) == thin_cases and len(r["cases"]) == 12, report.as_text(r)
+refused = copy.deepcopy(too_thin)
+refused["sizes"]["Plate Thickness"]["value"] = 0.5
+r = build_family.build_all(refused, standards)[0][1]
+assert r["result"] == "BROKE" and r["break"]["undone"], report.as_text(r)
+print("REFUSED SIZES PASSED")
+
 # ---- 6. two runs side by side
 same, count = compare.compare_cases(clean[1][1]["cases"], clean[1][1]["cases"])
 moved = copy.deepcopy(clean[1][1])
@@ -178,7 +225,11 @@ if in_ironpython.console():
         assert not theirs["break"], theirs["break"]
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
-    print("REAL IRONPYTHON PASSED (same steps, same numbers)")
+    thin = in_ironpython.reports(too_thin, standards)[0]
+    assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
+    late = in_ironpython.reports(refused, standards)[0]["break"]
+    assert late["kind"] == "a size that breaks" and late["error_type"] == "ApplicationException", late
+    print("REAL IRONPYTHON PASSED (same steps, same numbers, Revit's own errors told apart from ours)")
 else:
     print("REAL IRONPYTHON SKIPPED: no dotnet here")
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Runs the family engine in real IronPython 2.7 against the simulated Revit, and writes the reports.
 Started by ../in_ironpython.py:  ipy run_engine.py <job.json> <out.json>"""
+import clr
 import io
 import json
 import sys
@@ -16,6 +17,22 @@ import calls
 import poche_family_recipe as R
 import standin
 
+clr.AddReference("ipy")
+from Autodesk.Revit import Exceptions
+
+
+class Sim(standin.Sim):
+    def fail(self, exception, text, kind="Revit refused it", why=""):
+        self.refused(self.now[-1] if self.now else "?", text, kind, why)
+        raise getattr(Exceptions, exception, Exceptions.ApplicationException)(text)
+
+    def is_revits(self, ex):
+        try:
+            return ex.clsException.GetType().Namespace == "Autodesk.Revit.Exceptions"
+        except AttributeError:
+            return False
+
+
 call_list = calls.CallList(job["calls"])
 with io.open(job["templates"], encoding="utf-8") as f:
     templates = json.load(f)
@@ -24,7 +41,7 @@ for family in job["recipe"]["families"]:
     state = behaviours.new_state(templates[family["category"]])
     for name, nested in finished:
         behaviours.load_family(state, name, nested)
-    sim = standin.Sim(call_list, state, "pyrevit")
+    sim = Sim(call_list, state, "pyrevit")
     sim.document = sim.make("Document", _text="Family1")
     pyrevit = types.ModuleType("pyrevit")
     pyrevit.DB = sim.module("Autodesk.Revit").DB

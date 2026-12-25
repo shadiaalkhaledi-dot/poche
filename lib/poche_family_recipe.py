@@ -8,13 +8,14 @@ written down in the project's "Recipe format.md". Lengths are in mm.
 import hashlib
 import io
 import json
+import math
 import re
 
 FORMAT = u"dlg-recipe/1"
 COVERED = ("format", "id", "standards", "version", "main", "sizes", "families")
 AXES = u"XYZ"
 SIDES = {u"X": (u"Left", u"Right"), u"Y": (u"Front", u"Back"), u"Z": (u"Bottom", u"Top")}
-OPEN = (u"corners", u"none", u"fill_edge")
+OPEN = (u"corners", u"none", u"arc")                 # held by nothing we know: judged by their corners
 
 try:
     TEXT, WHOLE = unicode, (int, long)               # noqa: F821  IronPython 2.7
@@ -188,34 +189,92 @@ def reference_plane(family, standards, word):
 
 
 # ------------------------------------------------------------------ solids
-def outline(solid):
+def outline(solid, sizes=None):
     """a box or an extrusion as one shape:
-    {"along", "between", "flat": the two other axes, "corners": [{"at": [plane, plane], "offset": [mm, mm], "loose"}],
-     "sides": [(lock id, plane or None)]}"""
+    {"along", "between", "flat": the two other axes,
+     "loops": [{"hole": 0 for the outside or the number of the hole,
+                "corners": [{"at": [plane, plane], "offset": [mm, mm], "loose", "arc": None or (radius in mm, centre)}],
+                "sides": [{"id": lock id, "plane": plane or None, "held_by", "k": the flat axis it sits across}]}]}
+    sizes = the recipe's sizes. Without them an arc has no radius."""
     name = solid["name"]
     if solid["kind"] == "box":
         x, y = solid["x"], solid["y"]
         corners = [(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])]
-        return {"along": u"Z", "between": solid["z"], "flat": [u"X", u"Y"],
-                "corners": [{"at": list(c), "offset": [0, 0], "loose": False} for c in corners],
-                "sides": [(u"%s/Front" % name, y[0]), (u"%s/Right" % name, x[1]),
-                          (u"%s/Back" % name, y[1]), (u"%s/Left" % name, x[0])]}
+        sides = [(u"Front", y[0], 1), (u"Right", x[1], 0), (u"Back", y[1], 1), (u"Left", x[0], 0)]
+        return {"along": u"Z", "between": solid["z"], "flat": [u"X", u"Y"], "loops": [{
+            "hole": 0, "corners": [{"at": list(c), "offset": [0, 0], "loose": False, "arc": None} for c in corners],
+            "sides": [{"id": u"%s/%s" % (name, side), "plane": plane, "held_by": u"align", "k": k} for side, plane, k in sides]}]}
     if solid["kind"] != "extrusion":
         raise RecipeError(u"'%s' is a %s. The engine builds boxes and extrusions." % (name, solid["kind"]))
     flat = [a for a in AXES if a != solid["along"]]
-    corners = [{"at": [c[a.lower()] for a in flat], "offset": c.get("offset") or [0, 0], "loose": bool(c.get("unlocked"))}
-               for c in solid["profile"]]
-    sides = []
-    for i, c in enumerate(corners):
-        d = corners[(i + 1) % len(corners)]
-        shared = [c["at"][k] for k in (0, 1) if c["at"][k] == d["at"][k] and not (c["loose"] or d["loose"])]
-        sides.append((u"%s/side %d" % (name, i + 1), shared[0] if shared else None))
-    return {"along": solid["along"], "between": solid["between"], "flat": flat, "corners": corners, "sides": sides}
+    loops = []
+    for hole, profile in enumerate([solid["profile"]] + (solid.get("holes") or [])):
+        corners = []
+        for c in profile:
+            arc = c.get("arc")
+            corners.append({"at": [c[a.lower()] for a in flat], "offset": c.get("offset") or [0, 0],
+                            "loose": bool(c.get("unlocked")),
+                            "arc": arc and (sizes[arc["radius"]]["value"] if sizes else None, arc["centre"])})
+        sides = []
+        for i, c in enumerate(corners):
+            d = corners[(i + 1) % len(corners)]
+            shared = [k for k in (0, 1) if c["at"][k] == d["at"][k] and not (c["loose"] or d["loose"] or c["arc"])]
+            sides.append({"id": u"%s/%sside %d" % (name, u"hole %d " % hole if hole else u"", i + 1),
+                          "plane": c["at"][shared[0]] if shared else None, "k": shared[0] if shared else None,
+                          "held_by": u"arc" if c["arc"] else u"align" if shared else u"corners"})
+        loops.append({"hole": hole, "corners": corners, "sides": sides})
+    return {"along": solid["along"], "between": solid["between"], "flat": flat, "loops": loops}
 
 
-def corner_points(shape, at):
-    """the corners in mm, on the two flat axes."""
-    return [[at[c["at"][k]][1] + c["offset"][k] for k in (0, 1)] for c in shape["corners"]]
+def corner_points(loop, at):
+    """the corners of one loop in mm, on the two flat axes."""
+    return [[at[c["at"][k]][1] + c["offset"][k] for k in (0, 1)] for c in loop["corners"]]
+
+
+def arc_middle(a, b, arc, flat):
+    """the point half way along the arc from a to b. arc = (radius, centre), such as (300, u"-Y")."""
+    radius, centre = arc
+    across = [b[0] - a[0], b[1] - a[1]]
+    chord = math.sqrt(across[0] ** 2 + across[1] ** 2)
+    k = flat.index(centre[1])
+    square = [-across[1], across[0]]                 # at a right angle to the straight line, then turned to the centre
+    if chord < 1e-9 or chord >= 2.0 * radius or abs(square[k]) < 1e-9:
+        raise RecipeError(u"An arc of radius %s can't join two corners %.4f mm apart, with its centre to %s." % (
+            radius, chord, centre))
+    way = 1 if (square[k] > 0) == (centre[0] == u"+") else -1
+    rise = radius - math.sqrt(radius ** 2 - chord ** 2 / 4.0)
+    return [(a[i] + b[i]) / 2.0 - way * square[i] / chord * rise for i in (0, 1)]
+
+
+def arc_reach(a, middle, b):
+    """the furthest points of an arc along the two axes: where it passes straight left, right, below or above
+    its centre. For an arc of less than half a circle."""
+    ax, ay, bx, by = middle[0] - a[0], middle[1] - a[1], b[0] - a[0], b[1] - a[1]
+    d = 2.0 * (ax * by - ay * bx)
+    if abs(d) < 1e-9:
+        return []
+    m, n = ax * ax + ay * ay, bx * bx + by * by
+    c = [(by * m - ay * n) / d, (ax * n - bx * m) / d]
+    radius = math.sqrt(c[0] ** 2 + c[1] ** 2)
+    side = lambda p: bx * p[1] - by * p[0]
+    out = []
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        p = [c[0] + dx * radius, c[1] + dy * radius]
+        if side(p) * side([ax, ay]) > 0:             # on the arc's side of the straight line between its ends
+            out.append([a[0] + p[0], a[1] + p[1]])
+    return out
+
+
+def reach(shape, at):
+    """[[low, high], [low, high]] of the whole outline on the two flat axes, arcs included."""
+    loop = shape["loops"][0]
+    points = corner_points(loop, at)
+    every = list(points)
+    for i, c in enumerate(loop["corners"]):
+        if c["arc"]:
+            a, b = points[i], points[(i + 1) % len(points)]
+            every += arc_reach(a, arc_middle(a, b, c["arc"], shape["flat"]), b)
+    return [[min(p[k] for p in every), max(p[k] for p in every)] for k in (0, 1)]
 
 
 # ------------------------------------------------------------------ the lock table
@@ -228,7 +287,7 @@ def locks(family):
     for s in family.get("solids", []):
         shape = outline(s)
         if s["kind"] == "box":
-            held = dict((key.split(u"/")[-1], plane) for key, plane in shape["sides"])
+            held = dict((side["id"].split(u"/")[-1], side["plane"]) for side in shape["loops"][0]["sides"])
             held.update(zip(SIDES[u"Z"], shape["between"]))
             for axis in AXES:
                 for side in SIDES[axis]:
@@ -236,11 +295,11 @@ def locks(family):
             continue
         for side, plane in zip(SIDES[shape["along"]], shape["between"]):
             add(u"%s/%s" % (s["name"], side), plane, u"align", shape["along"])
-        for key, plane in shape["sides"]:
-            add(key, plane, u"align" if plane else u"corners", plane and shape["flat"][side_axis(shape, key)])
-        for i, c in enumerate(shape["corners"]):
-            if c["loose"]:
-                add(u"%s/corner %d" % (s["name"], i + 1), None, u"none")
+        for loop in shape["loops"]:
+            for i, (c, side) in enumerate(zip(loop["corners"], loop["sides"])):
+                if c["loose"]:
+                    add(corner_id(s["name"], loop["hole"], i), None, u"none")
+                add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
     for n in family.get("nested", []):
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
@@ -248,11 +307,36 @@ def locks(family):
     return out
 
 
-def side_axis(shape, key):
-    """0 or 1: which flat axis a straight side sits across."""
-    i = [k for k, _ in shape["sides"]].index(key)
-    a, b = shape["corners"][i], shape["corners"][(i + 1) % len(shape["corners"])]
-    return 0 if a["at"][0] == b["at"][0] else 1
+def corner_id(name, hole, i):
+    return u"%s/%scorner %d" % (name, u"hole %d " % hole if hole else u"", i + 1)
+
+
+# ------------------------------------------------------------------ type catalog
+def catalog(recipe, family):
+    """the text of the type catalog, or None when the family has none. Recipe format, section 15."""
+    if not family.get("catalog", len(family["types"]) >= 6):
+        return None
+    unit = {u"length": u"##LENGTH##MILLIMETERS", u"angle": u"##ANGLE##DEGREES"}
+    columns = [p for p in family["parameters"] if not p["instance"] and not p.get("locked") and not p.get("from_host")
+               and p["kind"] != u"material" and (p.get("size") is not None or p.get("value") is not None)]
+    if not columns:
+        raise RecipeError(u"'%s' asks for a type catalog, but has no size that a type can set." % family["name"])
+    rows = [[u""] + [p["name"] + unit.get(p["kind"], u"##OTHER##") for p in columns]]
+    for t in family["types"]:
+        now = values(recipe, family, t["name"])
+        rows.append([t["name"]] + [short(now[p["name"]]) for p in columns])
+    for cell in [c for row in rows for c in row]:
+        if u"," in cell or u'"' in cell or any(ord(c) > 126 or ord(c) < 32 for c in cell):
+            raise RecipeError(u"'%s' can't go in a type catalog. Use plain letters, no comma and no quote mark." % cell)
+    return u"".join(u",".join(row) + u"\r\n" for row in rows)
+
+
+def short(v):
+    """a number with at most 4 decimals and no trailing zeros. Text stays as it is."""
+    if isinstance(v, (TEXT, str)):
+        return u"" + v
+    v = (u"%.4f" % v).rstrip(u"0").rstrip(u".")
+    return u"0" if v == u"-0" else v
 
 
 # ------------------------------------------------------------------ test cases
@@ -273,7 +357,7 @@ def cases(recipe, family):
         rows.append((u"all max", dict((n, high) for n, _, high in typed), {}))
         for p in family["parameters"]:
             if p["kind"] == "yesno" and p.get("value") is not None:
-                on = plain(values(recipe, family, t["name"])[p["name"]])
+                on = plain(p["value"])               # the recipe's own value, not the type's
                 rows.append((p["name"] + (u" off" if on else u" on"), {p["name"]: 0 if on else 1}, {}))
         rows += [(own["name"], own["set"], own.get("expect") or {}) for own in family.get("tests", [])]
         for name, change, expect in rows:

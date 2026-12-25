@@ -168,6 +168,20 @@ def _(sim, o, a, b, c, *more):
 
 
 rule("call", "Curve.GetEndPoint", label="reference")(lambda sim, o, i: sim.xyz(o._b if i else o._a))
+@rule("call", "Curve.Evaluate", label="reference")
+def _(sim, o, t, normalized):
+    if not normalized:
+        raise NotKnown("Curve.Evaluate with a raw parameter")
+    if not 0 <= t <= 1:
+        sim.fail("ArgumentOutOfRangeException", "The parameter is not a valid value for normalized evaluation.")
+    if o._mid is None:
+        return sim.xyz([a + (b - a) * t for a, b in zip(o._a, o._b)])
+    if t not in (0, 0.5, 1):
+        raise NotKnown("Curve.Evaluate on an arc, other than at its ends and its middle")
+    points = M.arc_points(o._a, o._b, o._mid)
+    return sim.xyz(points[int(t * (len(points) - 1))])
+
+
 rule("get", "Curve.Length", "Curve.ApproximateLength", label="reference")(lambda sim, o: o._size)
 rule("get", "Curve.IsBound", label="reference")(lambda sim, o: True)
 

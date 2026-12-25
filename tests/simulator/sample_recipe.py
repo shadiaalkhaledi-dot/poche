@@ -92,6 +92,35 @@ def slanted():
     return r
 
 
+def tube():
+    """the bracket with a hollow tube below it, and a cap with one arc on fixed corners."""
+    r = recipe()
+    bracket = r["families"][0]
+    r["families"] = [bracket]
+    r["main"] = bracket["name"]
+    r["sizes"].update({"Tube Depth": size(30, 25, 40), "Cap Radius": {"kind": "length", "value": 50, "source": "made up"}})
+    bracket["parameters"].append(param("Tube Depth"))
+    plane = lambda name, axis, start, way, by: {"name": name, "axis": axis, "from": start, "direction": way, "distance": by}
+    bracket["planes"] += [
+        plane("Tube_Front", "Y", "Center (Front/Back)", -1, "Tube Depth"),
+        plane("Tube Inner_Front", "Y", "Tube_Front", 1, "Plate Thickness"),
+        plane("Tube Inner_Back", "Y", "Center (Front/Back)", -1, "Plate Thickness"),
+        plane("Tube Inner_Left", "X", "Plate_Left", 1, "Plate Thickness"),
+        plane("Tube Inner_Right", "X", "Plate_Right", -1, "Plate Thickness"),
+        plane("Tube_Bottom", "Z", "Ref. Level", -1, "Tube Depth")]
+    around = lambda x0, x1, y0, y1: [{"x": x0, "y": y0}, {"x": x1, "y": y0}, {"x": x1, "y": y1}, {"x": x0, "y": y1}]
+    fixed = lambda x, y, **more: dict(more, x="Center (Left/Right)", y="Center (Front/Back)", offset=[x, y], unlocked=True)
+    look = {"subcategory": "Sample Metal", "material": "Metal Finish"}
+    bracket["solids"] += [
+        dict(look, name="Tube", kind="extrusion", along="Z", between=["Tube_Bottom", "Ref. Level"],
+             profile=around("Plate_Left", "Plate_Right", "Tube_Front", "Center (Front/Back)"),
+             holes=[around("Tube Inner_Left", "Tube Inner_Right", "Tube Inner_Front", "Tube Inner_Back")]),
+        dict(look, name="Cap", kind="extrusion", along="Z", between=["Ref. Level", "Plate_Top"],
+             profile=[fixed(-30, 10, arc={"radius": "Cap Radius", "centre": "-Y"}), fixed(30, 10), fixed(30, 0), fixed(-30, 0)])]
+    bracket["locks"] = [{"id": "Cap/*", "open": True, "reason": "made up"}]
+    return r
+
+
 def standards():
     style = lambda seen, cut: {"seen": seen, "cut": cut, "pattern": "Solid", "colour": [0, 0, 0]}
     kinds = {"length": "SpecTypeId.Length", "yesno": "SpecTypeId.Boolean.YesNo", "material": "SpecTypeId.Reference.Material"}

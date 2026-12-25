@@ -361,7 +361,7 @@ class Sim(object):
             self.used.setdefault(where, label)
             out = f(self, obj, *args)
         except Exception as ex:
-            if hasattr(ex, "_sim_type"):
+            if self.is_revits(ex):
                 raise
             raise SimulatorFault("%s: %s: %s" % (where, type(ex).__name__, ex))
         finally:
@@ -374,6 +374,10 @@ class Sim(object):
                 return NetCollection(out)
             return self.make(outer, _items=list(out))
         return out
+
+    def is_revits(self, ex):
+        """an error the simulated Revit gave on purpose, not a mistake in a rule."""
+        return hasattr(ex, "_sim_type")
 
     # -------------------------------------------------------------- what went wrong, and what isn't known
     def line(self):
