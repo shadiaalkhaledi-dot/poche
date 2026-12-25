@@ -29,7 +29,7 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 # settings an element has: {class: {built-in name: storage}}
-SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
+SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
@@ -339,6 +339,10 @@ def _(sim, d, what):
     for i in ids:
         if i._id not in sim.state.elements:
             sim.fail("ArgumentException", "The id %s can't be deleted: no such element." % i._id)
+        if getattr(sim.state.elements[i._id], "template", False) and not sim.may_delete:
+            sim.note("whether Revit really refuses to delete what a family has from its template",
+                     "Autodesk's reference for Document.Delete says so. The first door build shows it")
+            sim.fail("ArgumentException", "ElementId cannot be deleted.")
         sim.state.remove(i._id)
     for dim in sim.state.all("Dimension"):
         if any(r[1] not in sim.state.elements for r in dim.refs):
@@ -563,6 +567,8 @@ def _(sim, e, key):
     known = SETTINGS.get(rec.cls)
     if known is None or name not in known:
         raise NotKnown("whether a %s has the setting %s" % (rec.cls, name))
+    if name == "FAMILY_WORK_PLANE_BASED" and sim.state.all("Wall"):
+        return None                                  # read from an empty wall-hosted template on 2026-12-25: it has no such switch
     return sim.make("Parameter", _eid=rec.id, _key=("setting", name), _text=name)
 
 
@@ -594,6 +600,8 @@ def setting(sim, p):
     kind = SETTINGS[rec.cls][name]
     if name == "ELEM_REFERENCE_NAME":
         return rec, kind, rec.is_ref
+    if name == "DATUM_PLANE_DEFINES_ORIGIN":
+        return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
     return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
@@ -764,6 +772,9 @@ def _(sim, d, p):
     if p is None:
         rec.label = None
         return
+    if getattr(rec, "template", False):
+        sim.note("whether a dimension that came with the template takes another label from a script",
+                 "In Revit a person can do it. The first door with its own opening shows it")
     q = family_param(sim, p)
     if q.kind != "length":
         sim.fail("InvalidOperationException", "The parameter can't label this dimension: it is not a length.")
@@ -777,8 +788,44 @@ def _(sim, d, p):
     sim.state.stale = True
 
 
+@rule("get", "Dimension.References", label="reference")
+def _(sim, d):
+    return sim.make("ReferenceArray", _items=[sim.make("Reference", _ref=r) for r in sim.rec(d).refs])
+
+
+rule("get", "Reference.ElementId", label="reference")(lambda sim, r: sim.eid(r._ref[1]))
+
+
+# ------------------------------------------------------------------ the opening in a template's own wall
+def opening_sides(sim, o):
+    sim.note("whether the wall opening follows its planes once a script gives their dimensions another label",
+             "The first door with its own opening shows it")
+    a, b, top = [sim.state.elements[i].pos for i in sim.rec(o).sides]
+    if sim.stuck:
+        a, b, top = [k * 304.8 ** -1 for k in (-400, 400, 1900)]
+    y = -sim.rec(o).thickness / 2.0
+    return [(a, y, 0.0), (b, y, 0.0), (b, y, top), (a, y, top)]
+
+
+rule("get", "Opening.IsRectBoundary", label="reference")(lambda sim, o: False)      # so the empty template answered
+
+
+@rule("get", "Opening.BoundaryRect", label="reference")
+def _(sim, o):
+    raise NotKnown("the rectangle of an opening that says it isn't one")
+
+
+@rule("get", "Opening.BoundaryCurves", label="reference")
+def _(sim, o):
+    p = opening_sides(sim, o)
+    return sim.make("CurveArray", _items=[sim.make("Line", _a=list(p[i]), _b=list(p[(i + 1) % 4]), _mid=None, _owner=None)
+                                          for i in range(4)])
+
+
 @rule("get", "Dimension.FamilyLabel", label="reference")
 def _(sim, d):
+    if sim.rec(d).sub == "align":
+        sim.fail("InvalidOperationException", "The dimension can't be labeled.")
     pid = sim.rec(d).label
     return None if pid is None else sim.make("FamilyParameter", _id=pid)
 
@@ -1241,6 +1288,12 @@ def _(sim, e, style):
     rec.style, rec.settings["FAMILY_ELEM_SUBCATEGORY"] = style._id, cid
 
 
+@rule("get", "SymbolicCurve.Subcategory", "ModelCurve.Subcategory", label="reference")
+def _(sim, e):
+    cid = sim.rec(e).settings.get("FAMILY_ELEM_SUBCATEGORY", -1)
+    return None if cid == -1 else style_of(sim, cid, "Projection")
+
+
 @rule("set", "GenericForm.Subcategory", label="reference", edits=True)
 def _(sim, e, c):
     rec = sim.rec(e)
@@ -1479,6 +1532,11 @@ def _(sim, fm, p, text):
 @rule("call", "FamilyManager.RemoveParameter", label="reference", edits=True)
 def _(sim, fm, p):
     q, s = family_param(sim, p), sim.state
+    if q.builtin:
+        sim.fail("ArgumentException", "The parameter is a built-in parameter.")
+    if [d for d in s.all("Dimension") if d.label == q.id] or q.id in s.assoc.values():
+        sim.note("what Revit does when a parameter that something uses is removed", "Take it off what uses it first")
+        sim.fail("InvalidOperationException", "The family parameter deletion failed.")
     del s.params[q.id]
     s.param_order.remove(q.id)
 
@@ -1751,12 +1809,15 @@ def new_state(template):
         s.add(Rec("FilledRegionType", name=name))
     s.add(Rec("Family", name="Family1", owner=True, category=s.family_category, settings={}))
     s.add(Rec("Level", name="Ref. Level", elevation=0.0, axis=2))
-    s.add(new_plane("Center (Left/Right)", (0, -5, 0), (0, 5, 0), (1, 0, 0), 1, True))
-    s.add(new_plane("Center (Front/Back)", (-5, 0, 0), (5, 0, 0), (0, 1, 0), 4, True))
+    wall = template.get("wall")
+    if not wall:
+        s.add(new_plane("Center (Left/Right)", (0, -5, 0), (0, 5, 0), (1, 0, 0), 1, True))
+        s.add(new_plane("Center (Front/Back)", (-5, 0, 0), (5, 0, 0), (0, 1, 0), 4, True))
     views = [("ViewPlan", "Ref. Level", "FloorPlan", (0, 0, 1))]
     if not s.flat:
-        views += [("ViewPlan", "Ref. Level", "CeilingPlan", (0, 0, -1)), ("ViewSection", "Front", "Elevation", (0, -1, 0)),
-                  ("ViewSection", "Back", "Elevation", (0, 1, 0)), ("ViewSection", "Left", "Elevation", (-1, 0, 0)),
+        front, back = ("Interior", "Exterior") if wall else ("Front", "Back")
+        views += [("ViewPlan", "Ref. Level", "CeilingPlan", (0, 0, -1)), ("ViewSection", front, "Elevation", (0, -1, 0)),
+                  ("ViewSection", back, "Elevation", (0, 1, 0)), ("ViewSection", "Left", "Elevation", (-1, 0, 0)),
                   ("ViewSection", "Right", "Elevation", (1, 0, 0)), ("View3D", "View 1", "ThreeD", (0.577, -0.577, 0.577))]
     for cls, name, kind, n in views:
         s.add(Rec(cls, name=name, kind=kind, n=n))
@@ -1764,10 +1825,48 @@ def new_state(template):
     for name, builtin in (("Description", "ALL_MODEL_DESCRIPTION"), ("Manufacturer", "ALL_MODEL_MANUFACTURER"),
                           ("Model", "ALL_MODEL_MODEL")):
         add_param(s, name, "text", "GroupTypeId.IdentityData", False, builtin)
+    if wall:
+        add_wall(s, wall)
     for rec in s.elements.values():
         rec.fresh = False
     s.stale = False
     return s
+
+
+def add_wall(s, wall):
+    """a template with a wall in it: its planes, their dimensions, the opening, and what else came with it.
+    planes = {key: [name, axis, mm, Is Reference number, defines origin]}, labelled = [[key, key, parameter]]."""
+    mm, ids = M.MM, {}
+    t = Rec("FamilyType", id=s.next_id, name=" ")
+    s.next_id += 1
+    s.types, s.current, s.values = [t], t.id, {t.id: dict((i, "") for i in s.param_order)}
+    for name, value, builtin in wall["parameters"]:
+        p = add_param(s, name, "length", "GroupTypeId.Geometry", False, builtin)
+        s.values[t.id][p.id] = value * mm
+        s.unset.discard(p.id)
+    s.add(Rec("Wall", name="Wall", elevation=0.0))
+    ids["wall"] = s.all("Wall")[0].id
+    for key, (name, axis, at, is_ref, origin) in sorted(wall["planes"].items()):
+        i, at = "XYZ".index(axis), at * mm
+        a, b = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        a[i] = b[i] = at
+        along = 1 if i == 0 else 0
+        a[along], b[along] = 5.0, -5.0
+        plane = s.add(new_plane(name, a, b, [1.0 if k == i else 0.0 for k in range(3)], is_ref, origin))
+        plane.pinned, plane.to_wall = origin, key in wall["on_the_wall"]
+        ids[key] = plane.id
+    ref = lambda key: ("wall" if key == "wall" else "plane", ids[key])
+    pos = lambda key: 0.0 if key == "wall" else s.elements[ids[key]].pos
+    for keys, label in [(k, None) for k in wall["equal"]] + [(k[:2], k[2]) for k in wall["labelled"]]:
+        s.add(Rec("Dimension", sub="linear", axis=s.elements[ids[keys[-1]]].axis, refs=[ref(k) for k in keys],
+                  signs=[1.0] * (len(keys) - 1), kept=[pos(b) - pos(a) for a, b in zip(keys[:-1], keys[1:])],
+                  label=label and s.param_named(label).id, eq=label is None, locked=False))
+    s.add(Rec("Opening", name="", sides=[ids[k] for k in wall["opening"]], thickness=wall["thickness"] * mm))
+    for sub, a, b in wall["lines"]:
+        line = s.add(new_line("SymbolicCurve", Rec("Line", _a=[v * mm for v in a], _b=[v * mm for v in b], _mid=None), (0, 1, 0)))
+        line.settings["FAMILY_ELEM_SUBCATEGORY"] = next(c.id for c in s.categories.values() if c.name == sub)
+    for rec in s.all("Wall", "ReferencePlane", "Dimension", "Opening", "SymbolicCurve"):
+        rec.template = True
 
 
 def load_family(state, name, nested):

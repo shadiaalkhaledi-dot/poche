@@ -168,7 +168,6 @@ breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
 breaks_with("can't build these yet: lines in a 3D family", odd)
-assert R.not_built_yet(dict(panel, planes=[{"name": "Opening_Top", "template_plane": "top"}])) == ["a door template's own wall and opening"]
 for key, value in (("arc", {"radius": "Depth", "centre": "+X"}), ("circle", {"centre": {}, "radius": "Depth"})):
     assert R.not_built_yet({"kind": "2d", "parameters": [], "lines": [{"name": "Swing", key: value}]}) == ["round lines"]
 odd = sample_recipe.drawing()
@@ -435,6 +434,97 @@ for what, old, new, words in (
         shutil.rmtree(folder)
 print("2D DETAILS PASSED")
 
+# ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out
+house = sample_recipe.door()
+simulate.data()[1]["Sample Door.rft"] = sample_recipe.door_template(simulate.data()[1]["Generic Models"])
+doors = build_family.build_all(house, standards)
+leaf = build_family.build(house, standards, "DOR_Sample Leaf")[1]
+for name, r in doors:
+    assert fine(r) and not r["refused"], report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in doors[1][1]["cases"])
+usual, wide, deep = n["Narrow / normal"], n["Narrow / Leaf Width max"], n["Deep / Leaf Height max"]      # worked out by hand
+assert [usual["opening:" + k] for k in ("left", "right", "top")] == [-455, 455, 2105]
+assert (wide["opening:left"], wide["plane:Opening_Right"], wide["opening:top"]) == (-605, 605, 2105)
+assert (deep["opening:top"], deep["plane:Leaf_Face"], deep["lock:Leaf/Z"], deep["plane:Inside"]) == (2405, -40, 2400, -100)
+assert not [l for l in doors[1][1]["locks"] if "pening" in l["id"]]
+
+
+def hang(prepare=None, folder=build_family.LIB, loaded=(("DOR_Sample Leaf", leaf),)):
+    """(report, the simulated Revit) of the family with the wall."""
+    held = []
+
+    def keep(sim):
+        held.append(sim)
+        if prepare:
+            prepare(sim)
+    return build_family.build(house, standards, house["main"], loaded, engine_folder=folder, prepare=keep)[0], held[0]
+
+
+def whats(r, words):
+    return [m["name"] for m in r["log"] if words in m["what"]]
+
+
+def only(member, test=lambda args: True):
+    return lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == member and test(args) else None)
+
+
+r, sim = hang()
+have = [p.name for p in sim.state.params.values()]
+planes = [p.name for p in sim.state.all("ReferencePlane")]
+assert "Trim Width" not in have and [sim.state.param_named(k).formula for k in ("Width", "Height")] == ["0 mm", "0 mm"]
+assert sorted(planes) == ["Center (Front/Back)", "Center (Left/Right)", "Inside", "Leaf_Face", "Leaf_Top", "Opening_Left",
+                          "Opening_Right", "Opening_Top", "Outside"], planes
+assert whats(r, "Hidden. Refused before that") and [e.settings["IS_VISIBLE_PARAM"] for e in sim.state.all("SymbolicCurve")] == [0]
+r, sim = hang(lambda sim: setattr(sim, "may_delete", True))
+assert fine(r) and not sim.state.all("SymbolicCurve") and whats(r, "Deleted"), report.as_text(r)
+# Revit keeps the name of a template's plane: the build knows the plane all the same
+r, sim = hang(only("ReferencePlane.Name", lambda args: args and args[0] in ("Center (Front/Back)", "Opening_Top")))
+assert fine(r) and len(whats(r, "keeps its name")) == 2, report.as_text(r)
+# a label can't be changed, but it can be taken off first
+labels = []
+
+
+def one_label(sim):
+    def deny(m, args):
+        if m == "Dimension.FamilyLabel" and args:
+            labels.append(args[0])
+            return "No." if args[0] is not None and labels[-2:-1] != [None] else None
+    sim.deny = deny
+r, sim = hang(lambda sim: (one_label(sim), setattr(sim, "deny", (lambda f: lambda m, a: f(m, a) if not sim.state.all("FamilyInstance") and len(
+    sim.state.all("ReferencePlane")) == 7 else None)(sim.deny))))
+assert fine(r) and len(whats(r, "cleared, then relabelled. Refused before that: No.")) == 2, report.as_text(r)
+
+
+# a template's dimension takes no label of ours at all: a new one does the work, and the old one holds nothing
+def own_only(sim):
+    sim.deny = lambda m, args: "No." if m == "Dimension.FamilyLabel" and args and args[0] is not None and \
+        not [d for d in sim.state.all("Dimension") if not getattr(d, "template", False)] else None
+r, sim = hang(own_only)
+old = [d for d in sim.state.all("Dimension") if getattr(d, "template", False)]
+assert fine(r) and len(whats(r, "left loose, with a new one beside it")) >= 1 and [d for d in old if not (d.label or d.eq or d.locked)], report.as_text(r)
+# what only tidies up never costs the build: it becomes a hand step
+r, sim = hang(only("FamilyManager.RemoveParameter"))
+assert fine(r) and r["result"] == "INCOMPLETE" and [x["why"] for x in r["refused"]] == ["Remove the parameter 'Trim Width' in Family Types"]
+r, sim = hang(only("FamilyManager.SetFormula", lambda args: args[1] == "0 mm"))
+assert fine(r) and not r["refused"] and len(whats(r, "Built-in size, set to 0. Refused")) == 2, report.as_text(r)
+# an opening that doesn't follow is a fault at every size
+r, sim = hang(lambda sim: setattr(sim, "stuck", True))
+assert r["result"] == "FAIL" and "The left of the wall opening is at -400.000. It should be at -455.000, on Opening_Left." in report.as_text(r)
+
+
+# a template without its opening, or with the wall's planes elsewhere: nothing is made
+def no_opening(sim):
+    for e in sim.state.all("Opening"):
+        sim.state.remove(e.id)
+
+
+def thick(sim):
+    next(p for p in sim.state.all("ReferencePlane") if p.name == "Inside").bubble[1] -= 0.1
+for prepare, words in ((no_opening, "has 0 wall openings"), (thick, "'Inside' is at -130.480 mm")):
+    r, sim = hang(prepare)
+    assert r["result"] == "BROKE" and words in r["break"]["error"] and r["break"]["undone"], report.as_text(r)
+print("WALL OPENING PASSED")
+
 # ---- 5c. a size Revit refuses is a FAIL of that size, and the other sizes are still tested
 too_thin = copy.deepcopy(recipe)
 too_thin["families"] = [too_thin["families"][0]]
@@ -611,6 +701,9 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0], theirs["said"]
+    for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
+        assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
+        assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
     door = json.loads(json.dumps(recipe).replace('"Generic Models"', '"Doors"'))      # its category was switched by hand
     by_hand = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
     by_hand["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])

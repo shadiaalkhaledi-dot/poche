@@ -273,7 +273,7 @@ def where(state, ref):
         raise KeyError(ref[1])
     if ref[0] == "plane":
         return None if rec.axis is None else (rec.axis, rec.pos)
-    if ref[0] == "level":
+    if ref[0] in ("level", "wall"):
         return 2, rec.elevation
     if ref[0] == "inst":
         off = inner_offset(rec, ref[2])
@@ -303,9 +303,9 @@ def solve_planes(state, note):
         for p in state.all("ReferencePlane"):
             if p.axis == axis:
                 pos[p.id] = p.pos
-                if p.origin:
+                if p.origin or getattr(p, "to_wall", False):
                     fixed.add(p.id)
-        for l in state.all("Level"):
+        for l in state.all("Level", "Wall"):         # the wall stands on the level
             if axis == 2:
                 pos[l.id] = l.elevation
                 fixed.add(l.id)
