@@ -1,0 +1,8 @@
+# Poché section colour: Verdigris (see claude/Poche_Style_Guide.md, section 4)
+# This panel is not published to colleagues until its first family has passed in Revit (admin/Publish-Poche.bat).
+background:
+  title: '#bfe0da'
+background_dark:
+  title: '#1c5a50'
+layout:
+  - Build Family

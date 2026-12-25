@@ -12,6 +12,7 @@ FORMAT = u"dlg-report/1"
 STEPS = [u"template and category", u"family type", u"parameters", u"reference planes", u"dimensions and labels",
          u"subcategories", u"solids", u"locks", u"nested parts and links", u"visibility and detail levels",
          u"formulas", u"types", u"tests"]
+TEMPLATE = u"Template has "                          # log lines that say what was there, not what was made
 KINDS = [u"script fault", u"wrong call", u"Revit refused it", u"a size that breaks", u"a formula"]
 
 BROKE, FAILED, INCOMPLETE, CLEAN, PASSED = (u"BROKE", u"FAIL", u"INCOMPLETE", u"NO DIFFERENCE EXPECTED", u"PASS")
@@ -37,19 +38,21 @@ def classify(kind_of_error, error, call=u"", namespace=u""):
 
 
 def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines=(), made=(), undone=True, why=u"",
-               namespace=u""):
-    """what the report says about the thing that stopped the build."""
+               namespace=u"", words=u""):
+    """what the report says about the thing that stopped the build. error = its first line, words = all of it."""
+    made = [m for m in made if not text_of(m.get("what")).startswith(TEMPLATE)]
     return {"step": step, "step_number": STEPS.index(step) + 1 if step in STEPS else None, "steps": len(STEPS),
             "call": call, "item": item, "lines": list(lines), "error": text_of(error), "error_type": error_type,
             "kind": kind or classify(error_type, error, call, namespace), "why": why,
             "made": [{"step": m.get("step"), "what": m.get("what"), "name": m.get("name") or u""} for m in made],
-            "undone": undone}
+            "undone": undone, "words": words or text_of(error)}
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=()):
-    """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}]. The result is worked out here,
-    so neither side can call a run better than it was."""
+                recipe=None, output=(), locks=(), unproven=()):
+    """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
+    case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
+    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. The result is worked out here, so neither side can call a run better than it was."""
     faults = [c for c in cases if c.get("faults")]
     if broke:
         result = BROKE
@@ -58,10 +61,23 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
     elif where != "revit":
         result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
     else:
-        result = PASSED if cases and not refused else INCOMPLETE
+        whole = cases and not refused and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        result = PASSED if whole else INCOMPLETE
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
-            "not_known": list(not_known), "sure": sure or {}, "output": [text_of(o) for o in output]}
+            "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
+            "output": [text_of(o) for o in output]}
+
+
+def template_lines(r):
+    """what the open template holds. Only worth reading when the build stopped before it had made anything of its own."""
+    b = r["break"]
+    if not b or (b["step_number"] or 0) > STEPS.index(u"reference planes") + 1:
+        return []
+    found = [m for m in r["log"] if text_of(m["what"]).startswith(TEMPLATE)]
+    return [u"", u"WHAT THE OPEN TEMPLATE HAS"] + [u"- %s: %s%s" % (
+        m["what"][len(TEMPLATE):], m["name"], u"".join(u", %s %s" % (k, v) for k, v in sorted(m["numbers"].items())))
+        for m in found] if found else []
 
 
 def count_made(made):
@@ -80,7 +96,8 @@ def as_text(r):
            u"%s, %s" % (u"Revit simulator" if r["where"] == "simulator" else u"Revit", r["when"]),
            u"Versions: " + u", ".join(u"%s %s" % (k, v) for k, v in sorted(r["versions"].items()))]
     if r["recipe"]:
-        out.append(u"Recipe: %s version %s" % (r["recipe"].get("id"), r["recipe"].get("version")))
+        out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
+                                                           r["recipe"].get("family")))
     b = r["break"]
     if b:
         out += [u"", u"WHERE IT BROKE"]
@@ -90,23 +107,53 @@ def as_text(r):
         if b["lines"]:
             out.append(u"Script lines: " + u", ".join(text_of(n) for n in b["lines"]))
         out.append(u"Error: " + b["error"])
+        if b.get("words") and b["words"] != b["error"]:
+            out.append(u"In full: " + b["words"])
         if b["why"]:
             out.append(u"Why: " + b["why"])
         out.append(u"Kind of fault: " + b["kind"])
         out.append(u"Made before it broke: " + (count_made(b["made"]) or u"nothing"))
+        out += template_lines(r)
         out.append(u"Everything was undone. The family was not changed." if b["undone"] else
                    u"NOT undone. Close the family without saving.")
     if r["refused"]:
         out += [u"", u"REFUSED, BUT THE SCRIPT CARRIED ON (%d)" % len(r["refused"])]
         for x in r["refused"]:
-            out.append(u"- line %s, %s: %s%s" % (x.get("line"), x.get("call"), x.get("error"),
-                                                 u" (%s)" % x["why"] if x.get("why") else u""))
+            doing = u", ".join(w for w in (x.get("call"), x.get("item")) if w)
+            out.append(u"- %sline %s, %s: %s%s" % (u"%s, " % x["step"] if x.get("item") else u"", x.get("line"), doing,
+                                                   x.get("words") or x.get("error"), u" (%s)" % x["why"] if x.get("why") else u""))
+    if r.get("revit_said"):
+        out += [u"", u"WHAT REVIT SAID WHEN IT KEPT THE CHANGES (%d)" % len(r["revit_said"])]
+        out += [u"- %s: %s" % (u"ERROR" if m["error"] else u"warning", m["text"]) for m in r["revit_said"]]
     if r["cases"]:
         bad = [c for c in r["cases"] if c.get("faults")]
         out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
         for c in bad:
             out.append(u"- " + c["name"])
-            out += [u"    " + text_of(f) for f in c["faults"]]
+            out += [u"    " + text_of(f) for f in c["faults"][:8]]
+            if len(c["faults"]) > 8:
+                out.append(u"    and %d more, all in the .json file" % (len(c["faults"]) - 8))
+        for c in r["cases"]:
+            if c.get("skipped"):
+                out.append(u"- SKIPPED %s: %s" % (c["name"], c["skipped"]))
+    if r["locks"]:
+        out += [u"", u"LOCKS (%d)" % len(r["locks"])]
+        for l in r["locks"]:
+            moved = l.get("moved")
+            out.append(u"- %s to %s: %s in %d of %d tests%s%s" % (
+                l["id"], l["plane"], u"held" if l["held"] == l["tests"] else u"NOT HELD", l["held"], l["tests"],
+                u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
+                u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
+                u", the rest could not be measured"))
+    if r.get("learned"):
+        out += [u"", u"WHAT REVIT ANSWERED"]
+        for q in r["learned"]:
+            same = u"as expected" if q["answer"] == q["expected"] else u"expected %s" % q["expected"]
+            out.append(u"- %s: %s (%s)" % (q["asked"], q["answer"], same))
+    if r.get("tried"):
+        t = r["tried"]
+        out += [u"", u"TRIED FIRST AND UNDONE", u"- %s %s." % (t["question"], t["answer"].rstrip(u"."))]
+        out += [u"    " + line for line in as_text(t["report"]).splitlines()] if t["report"] and not t["worked"] else []
     if r["not_known"]:
         out += [u"", u"NOT KNOWN YET (%d)" % len(r["not_known"])]
         for n in r["not_known"]:
@@ -114,6 +161,8 @@ def as_text(r):
     if r["sure"]:
         out += [u"", u"Revit calls used, by how sure we are: " + u", ".join(
             u"%s %d" % (k, r["sure"][k]) for k in (u"revit", u"reference", u"seen", u"assumed") if r["sure"].get(k))]
+    if r["unproven"]:
+        out += [u"", u"NOT PROVEN IN REVIT YET", u"This run leans on: " + u", ".join(r["unproven"])]
     if r["output"]:
         out += [u"", u"WHAT THE SCRIPT SAID"] + r["output"]
     return u"\n".join(out) + u"\n"

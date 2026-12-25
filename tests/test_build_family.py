@@ -1,0 +1,271 @@
+# -*- coding: utf-8 -*-
+"""Tests of the two ways to build a family: the Build Family button and the Dynamo script, both in the Revit
+simulator, with stand-ins for the windows. Passing here never means that a family works in Revit."""
+import copy
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")]
+import poche_family_recipe as R
+import poche_family_run as run
+import sample_recipe
+
+BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Build Family.pushbutton", "script.py")
+recipe, standards = sample_recipe.recipe(), sample_recipe.standards()
+bracket, panel = recipe["families"]
+for key in ("tables_approved", "check_stamp"):
+    recipe["approval"][key] = {"fingerprint": R.fingerprint(recipe)}
+build_file = {"format": run.BUILD_FILE, "recipe": recipe, "standards": standards}
+
+# ---- 1. the file from the page
+work = tempfile.mkdtemp()
+
+
+def put(folder, name, content):
+    folder = os.path.join(work, folder)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    path = os.path.join(folder, name)
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+try:
+    put("mixed", "a build.json", build_file)
+    put("mixed", "the same again.json", build_file)
+    put("mixed", "only a recipe.json", recipe)
+    put("mixed", "something else.json", {"format": "dlg-report/1", "recipe": 1})
+    put("mixed", "broken.json", '{"format": "dlg-build/1", ')
+    put("mixed", "notes.txt", "dlg-build/1")
+    put("mixed", "a list.json", '["dlg-recipe/1"]')
+    found = run.find([os.path.join(work, "mixed"), os.path.join(work, "not there")])
+    assert sorted(f["standards"] is None for f in found) == [False, True], [f["path"] for f in found]
+    assert run.why_not(recipe, standards) == []
+    assert "Download the build file" in run.why_not(recipe, None)[0]
+    assert "damaged" in run.why_not({"format": R.FORMAT}, standards)[0]
+    assert run.needs(panel) == [bracket["name"]] and [f["name"] for f in run.after(recipe, bracket["name"])] == [panel["name"]]
+    print("BUILD FILE PASSED")
+
+    import simulate
+    if simulate.data_folder() is None:
+        print("BUTTON TESTS SKIPPED: no call list here. Set POCHE_SIM_DATA (see tests/simulator/README.md)")
+        sys.exit(0)
+    import build_family
+    import hosts
+
+    class Leave(Exception):
+        """script.exit() inside pyRevit"""
+
+    def leave():
+        raise Leave()
+    CALLS, TEMPLATES = simulate.data()
+
+    # ---- 2. the button
+    def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB):
+        """click the button and answer its windows in order. Returns (everything it showed, finished family)."""
+        home = tempfile.mkdtemp(dir=work)
+        for folder, name, content in files:
+            put(os.path.join(home, "Downloads" if folder == "downloads" else folder), name, content)
+        shown, left = [], list(answers)
+
+        def window(title, *a, **k):
+            shown.append((title, k.get("message") or (a[0] if a and isinstance(a[0], str) else ""), k.get("detail")))
+
+        def choose(title, options, **k):
+            window(title, **k)
+            shown[-1] += (options,)
+            return left.pop(0)
+
+        def confirm(title, message, **k):
+            window(title, message, **k)
+            return left.pop(0)
+        page = []
+        sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "pyrevit", families)
+        if prepare:
+            prepare(sim)
+        fake = hosts.Plain
+        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, revit=fake(doc=sim.document if is_family else None),
+                       forms=fake(pick_file=lambda **k: left.pop(0)),
+                       script=fake(exit=leave, get_output=lambda: fake(print_html=page.append)))
+        ui = fake(exchange_dir=lambda f: os.path.join(home, "exchange"), setup=lambda *a: None, esc=lambda t: "%s" % t,
+                  header=lambda *a: " | ".join(a), stats=lambda items: str([i[:2] for i in items]))
+        dialogs = fake(choose=choose, confirm=confirm, notice=window)
+        keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
+        os.environ["HOME"] = os.environ["USERPROFILE"] = home
+        try:
+            result = hosts.run_script(BUTTON, sim, [lib], watch=os.path.join(lib, "poche_family_engine.py"),
+                                      modules={"pyrevit": pyrevit, "poche_dialogs": dialogs, "poche_ui": ui})
+        finally:
+            for name, v in zip(("HOME", "USERPROFILE"), keep):
+                os.environ.pop(name, None) if v is None else os.environ.update({name: v})
+        if result.error and not isinstance(result.error, Leave):
+            raise result.error
+        assert not left, "these answers were never asked for: %s" % left
+        saved = os.path.join(home, "exchange", "families", "reports")
+        return shown, "".join(page), sorted(os.listdir(saved)) if os.path.isdir(saved) else [], sim.state
+
+    shown, page, files, finished = press([0, bracket["name"], True])
+    assert [s[0] for s in shown] == ["Build a family", "Which family?", "Build GEN_Sample Bracket?"], shown
+    assert shown[0][3][0][1] == "Sample, version 1" and "Load GEN_Sample Bracket" in shown[1][3][1][2]
+    assert "Test sizes 12" in shown[2][2] and "all 12 test sizes passed" in page, page[:1500]
+    assert "Next: open a new Metric Generic Model.rft, load GEN_Sample Bracket, and build GEN_Sample Panel." in page
+    assert len(files) == 2 and files[0].startswith("GEN_Sample Bracket v1 revit ") and "WHAT REVIT ANSWERED" in page
+    assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
+    loaded = [(bracket["name"], finished)]
+    shown, page, files, _ = press([0, panel["name"], True], loaded)
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 5, page
+
+    # the hollow tube is tried before the inner family only, and leaves nothing behind
+    page = press([0, bracket["name"], True])[1]
+    assert "the inner outline makes a hole, and the wall kept its thickness in all 11 test sizes" in page, page
+    assert not [n for n in ("Tube Wall", "Tube_Top") if n in [getattr(e, "name", "") for e in finished.elements.values()] + [
+        p.name for p in finished.params.values()]]
+
+    # and so is a round hole whose centre is locked, drawn in two ways
+    for way in ("one full circle", "two half circles"):
+        for line in ("a round part with a round hole, drawn as %s: a hole (as expected)",
+                     "does the hole's centre have a reference, drawn as %s: yes (as expected)",
+                     "The outside and the hole moved, drawn as %s: 0 and 5 mm (as expected)"):
+            assert line % way in page, page
+
+    # a trial that can't even start doesn't cost the build
+    def changed(old, new):
+        """a copy of lib/ with one thing in poche_family_settle.py changed."""
+        other = os.path.join(tempfile.mkdtemp(dir=work), "lib")
+        shutil.copytree(build_family.LIB, other)
+        path = os.path.join(other, "poche_family_settle.py")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read()
+        assert text.count(old) == 1, old
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new))
+        return other
+    page = press([0, bracket["name"], True], lib=changed("def tube(category", "def tube(nothing, category"))[1]
+    assert "the trial itself failed" in page and "all 12 test sizes passed" in page, page[:3000]
+
+    # and nothing is built on a trial that can't be undone
+    for old, new, words in (("return out, undone\n\n\ndef one(", "return out, False\n\n\ndef one(", "The test questions"),
+                            ("return out, undone\n\n\ndef round_hole(", "return out, False\n\n\ndef round_hole(", "round hole"),
+                            ('"undone": r["break"]["undone"] if r["break"] else True', '"undone": False', "hollow tube")):
+        page, files, state = press([0, bracket["name"], True], lib=changed(old, new))[1:]
+        assert words in page and "could not be undone, so nothing was built" in page and len(files) == 2, page[:2000]
+        assert "Close it without saving" in page and not state.all("Extrusion"), page[:2000]
+
+    # Revit's own words reach the report, and an error undoes the build without a window
+    def complains(kind):
+        def prepare(sim):
+            def post(member, args):                  # only once the real build is on its way
+                if member.endswith("NewReferencePlane") and [p for p in sim.state.params.values() if p.name == "Arm Length"]:
+                    sim.posted = [(kind, "Constraints are not satisfied.")]
+            sim.deny = post
+        return prepare
+    page = press([0, bracket["name"], True], prepare=complains("Error"))[1]
+    assert "Not built." in page and "ERROR: Constraints are not satisfied. (Dimension " in page and "Nothing in the family was changed." in page, page[:3000]
+    page = press([0, bracket["name"], True], prepare=complains("Warning"))[1]
+    assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied. (Dimension " in page
+
+    # a rollback never shows Revit's window, whatever went wrong before it
+    seen = []
+
+    def grumbles(sim):
+        def post(member, args):
+            if member.endswith("NewReferencePlane") and not [p for p in sim.state.params.values() if p.name == "Arm Length"]:
+                sim.posted = [("Error", "Constraints are not satisfied.")]
+        sim.deny = post
+        seen.append(sim)
+    page = press([0, bracket["name"], True], prepare=grumbles)[1]
+    assert "all 12 test sizes passed" in page and not seen[0].windows, seen[0].windows
+
+    # Revit dies in the middle: the progress file says where. A folder that can't be written to stops nothing
+    folder = tempfile.mkdtemp(dir=work)
+    say = run.Progress(os.path.join(folder, "new", "folder"), "x in progress.txt")
+    say("one")
+    say("two")
+    with io.open(say.path, encoding="utf-8") as f:
+        assert [line.split("  ")[1].strip() for line in f] == ["one", "two"]
+    say.done()
+    assert not os.path.exists(say.path)
+    say.done()
+    run.Progress(put(folder, "a file.txt", {}), "x.txt")("this folder is a file")
+
+    # everything that has to stop it before anything is made
+    def stops(title, answers, **more):
+        shown, page, files, state = press(answers, **more)
+        assert shown[-1][0] == title and not page and not files and not state.all("ReferencePlane")[3:], shown[-1]
+        return shown[-1]
+    old = copy.deepcopy(build_file)
+    old["recipe"]["sizes"]["Plate Height"]["value"] = 161
+    assert "was for an earlier version" in stops("This file can't be built yet", [0], files=[("downloads", "b.json", old)])[2]
+    stops("This file can't be built yet", [0], files=[("downloads", "r.json", recipe)])
+    stops("Open a new family first", [0, bracket["name"]], is_family=False)
+    stops("Load the inner family first", [0, panel["name"]])
+    stops("This is not a build file", ["pick", put("other", "x.json", {"a": 1})], files=())
+    stops("Build a family", [None])
+    stops("Build GEN_Sample Bracket?", [0, bracket["name"], False])
+    shown, page, files, _ = press([0, bracket["name"], True], files=[
+        ("downloads", "r.json", recipe), (os.path.join("exchange", "families"), "standards.json", standards)])
+    assert "all 12 test sizes passed" in page
+    thin = copy.deepcopy(build_file)
+    thin["recipe"]["sizes"]["Plate Thickness"]["min"] = 0.5
+    for key in ("tables_approved", "check_stamp"):
+        thin["recipe"]["approval"][key] = {"fingerprint": R.fingerprint(thin["recipe"])}
+    page = press([0, bracket["name"], True], files=[("downloads", "t.json", thin)])[1]
+    assert "2 of 12 test sizes went wrong" in page and "Close the family without saving." in page
+    print("BUTTON PASSED")
+
+    # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's
+    import compare
+    import make_dynamo
+    template = make_dynamo.text_of(make_dynamo.code())
+    assert "import *" not in template and "import System" not in template and "traceback" not in template.replace("_traceback", "")
+
+    def play(text, families=(), is_family=True):
+        """open the graph and press Run. Returns (what Watch shows, the saved report or None, finished family)."""
+        home = tempfile.mkdtemp(dir=work)
+        nodes = json.loads(text)["Nodes"]
+        assert nodes[0]["Engine"] == "CPython3"
+        path = put(os.path.basename(home), "node.py", nodes[0]["Code"])
+        sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "dynamo", families)
+        if not is_family:
+            sim.document = None
+        keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
+        os.environ["HOME"] = os.environ["USERPROFILE"] = home
+        try:
+            result = hosts.run_script(path, sim, watch="poche_family_engine.py")
+        finally:
+            for name, v in zip(("HOME", "USERPROFILE"), keep):
+                os.environ.pop(name, None) if v is None else os.environ.update({name: v})
+        if result.status in ("crashed", "not known") or result.out is None:
+            raise result.error
+        assert not [m for m in sys.modules if m == "pyrevit" or m == "poche_family_engine"], "modules were left behind"
+        saved = os.path.join(home, "Documents", "DLG Revit Reports")
+        found = [os.path.join(saved, n) for n in os.listdir(saved) if n.endswith(".json")] if os.path.isdir(saved) else []
+        return result.out, R.load(found[0]) if found else None, sim.state
+    families = []
+    for f, (_, mine) in zip(recipe["families"], build_family.build_all(recipe, standards)):
+        shown, r, state = play(make_dynamo.fill(template, build_file, f["name"]), families)
+        assert "test sizes passed" in shown[0] and r["versions"]["host"] == "Dynamo", shown[:12]
+        assert compare.compare_cases(mine["cases"], r["cases"])[0] == [] and compare.compare_logs(mine["log"], r["log"]) == []
+        assert all(q["answer"] == q["expected"] for q in r["learned"])
+        families.append((f["name"], state))
+    assert "empty template" in play(template)[0][0]
+    assert play(make_dynamo.fill(template, build_file, bracket["name"]), is_family=False)[0][0].startswith("Open a new family")
+    assert play(make_dynamo.fill(template, old, bracket["name"]))[0][0].startswith("NOT BUILT")
+    shown, r, _ = play(make_dynamo.fill(template, build_file, panel["name"]))
+    assert "is not loaded" in shown[0] and r["break"]["lines"] and r["break"]["undone"], shown[:5]
+    assert r["versions"]["code"] == run.code_on_disk(), "the graph and the button must say that they run the same code"
+    broken = template.replace(make_dynamo.RECIPE, "bm90IGpzb24=").replace(make_dynamo.FAMILY, "eA==")
+    shown = play(broken)[0]
+    assert shown[0].startswith("FAILED") and "JSONDecodeError" in shown[1] and "node.py line" in shown[2] and "Send this file" in shown[-1], shown
+    print("DYNAMO GRAPH PASSED (same steps, same numbers as the engine alone)")
+    handed = "/mnt/project-files/Revit simulator/dynamo/family.template.dyn"
+    if os.path.isfile(handed) and make_dynamo.read(handed) != template:
+        print("NOTE: the template the family page uses is older than lib/. Write it again with make_dynamo.py")
+finally:
+    shutil.rmtree(work)

@@ -27,7 +27,7 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 # settings an element has: {class: {built-in name: storage}}
-SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"},
+SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer"},
@@ -162,14 +162,41 @@ def _(sim, o, a, b, c, *more):
     if len(more) == 1:
         raise NotKnown("Arc.Create with a plane")
     at = lambda t: [a._v[i] + b * (math.cos(t) * more[1]._v[i] + math.sin(t) * more[2]._v[i]) for i in range(3)]
-    if more[0] - c > 2 * math.pi - 1e-9:
-        raise NotKnown("a full circle in one arc", "Draw it as two half circles")
+    if more[0] - c > 2 * math.pi - 1e-9:             # Revit makes it an unbound circle by itself
+        return sim.make("Arc", _a=at(0), _b=at(0), _mid=None, _owner=None, _size=2 * math.pi * b,
+                        _circle=[at(t * math.pi / 2) for t in range(4)])
     return curve(sim, "Arc", at(c), at(more[0]), at((c + more[0]) / 2.0))
 
 
 rule("call", "Curve.GetEndPoint", label="reference")(lambda sim, o, i: sim.xyz(o._b if i else o._a))
+@rule("call", "Curve.Evaluate", label="reference")
+def _(sim, o, t, normalized):
+    if not normalized:
+        raise NotKnown("Curve.Evaluate with a raw parameter")
+    if not 0 <= t <= 1:
+        sim.fail("ArgumentOutOfRangeException", "The parameter is not a valid value for normalized evaluation.")
+    if o._mid is None:
+        return sim.xyz([a + (b - a) * t for a, b in zip(o._a, o._b)])
+    if t not in (0, 0.5, 1):
+        raise NotKnown("Curve.Evaluate on an arc, other than at its ends and its middle")
+    points = M.arc_points(o._a, o._b, o._mid)
+    return sim.xyz(points[int(t * (len(points) - 1))])
+
+
 rule("get", "Curve.Length", "Curve.ApproximateLength", label="reference")(lambda sim, o: o._size)
-rule("get", "Curve.IsBound", label="reference")(lambda sim, o: True)
+rule("get", "Curve.IsBound", label="reference")(lambda sim, o: not getattr(o, "_circle", None))
+
+
+@rule("call", "Curve.MakeUnbound", label="reference")
+def _(sim, o):
+    if not getattr(o, "_circle", None):
+        raise NotKnown("MakeUnbound on anything but a full circle")
+
+
+@rule("get", "Arc.Center", label="reference")
+def _(sim, o):
+    p = getattr(o, "_circle", None) or [o._a, o._mid, o._b]
+    return sim.xyz(M.arc_centre(p[0], p[2], p[1]))
 
 
 @rule("get", "Curve.Reference", label="assumed")
@@ -305,14 +332,64 @@ def _(sim, o):
     return push(sim, o, "sub", "")
 
 
-rule("call", "Transaction.Commit", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, True))
+rule("call", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, True))
+
+
+@rule("call", "Transaction.Commit", label="revit")
+def _(sim, o):
+    """Revit says what is wrong when a change is kept: to a listener, or else in a window the person answers."""
+    if not sim.posted:
+        return pop(sim, o, True)
+    listener, messages, answer = getattr(o, "_listener", None), sim.posted, "Continue"
+    sim.posted = []
+    if listener is not None:
+        found = [sim.make("FailureMessageAccessor", _severity=s, _text=t) for s, t in messages]
+        accessor = sim.make("FailuresAccessor", _found=found)
+        answer = listener.PreprocessFailures(accessor)._name
+        messages = [(f._severity, f._text) for f in accessor._found]
+    if listener is None:
+        sim.windows += messages
+    if answer == "ProceedWithRollBack" or [s for s, _ in messages if s == "Error"] and sim.window == "cancel":
+        return pop(sim, o, False)
+    if [s for s, _ in messages if s == "Error"]:             # Remove Constraints
+        for d in sim.state.all("Dimension"):
+            d.locked = False
+    return pop(sim, o, True)
+
+
+rule("call", "Transaction.GetFailureHandlingOptions", label="reference")(
+    lambda sim, o: sim.make("FailureHandlingOptions", _listener=getattr(o, "_listener", None), _clear=getattr(o, "_clear", False)))
+
+
+@rule("call", "Transaction.SetFailureHandlingOptions", label="reference")
+def _(sim, o, options):
+    o._listener, o._clear = options._listener, options._clear
+
+
+@rule("call", "FailureHandlingOptions.SetFailuresPreprocessor", "FailureHandlingOptions.SetClearAfterRollback", label="reference")
+def _(sim, options, v):
+    setattr(options, "_listener" if sim.now[-1].endswith("Preprocessor") else "_clear", v)
+    return options
+
+
+rule("call", "FailuresAccessor.GetFailureMessages", label="reference")(lambda sim, a: list(a._found))
+rule("call", "FailuresAccessor.DeleteWarning", label="reference")(lambda sim, a, f: a._found.remove(f))
+rule("call", "FailureMessageAccessor.GetSeverity", label="reference")(lambda sim, f: sim.value("FailureSeverity", f._severity))
+rule("call", "FailureMessageAccessor.GetDescriptionText", label="reference")(lambda sim, f: f._text)
+rule("call", "FailureMessageAccessor.GetFailingElementIds", label="reference")(
+    lambda sim, f: [sim.eid(d.id) for d in sim.state.all("Dimension")[:1]])
 
 
 @rule("call", "Transaction.RollBack", "SubTransaction.RollBack", label="revit")
-def _(sim, o):
+def _(sim, o, options=None):
+    """what was posted during the change shows in Revit's window, unless the options clear it."""
     ex = sys.exc_info()[1]
     if len(sim.open) == 1 and isinstance(ex, Exception):
         sim.broke(ex)
+    if len(sim.open) == 1:
+        if not getattr(options or o, "_clear", False):
+            sim.windows += sim.posted
+        sim.posted = []
     return pop(sim, o, False)
 
 
@@ -413,10 +490,11 @@ def _(sim, e, key):
 @rule("call", "Element.LookupParameter", label="reference")
 def _(sim, e, name):
     rec = sim.rec(e)
-    if rec.cls != "FamilyInstance":
+    if rec.cls not in ("FamilyInstance", "FamilySymbol"):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
-    p = rec.nested.param_named(name)
-    if p is None or not p.instance:                  # a type size sits on the symbol, not on the placed part
+    on_type = rec.cls == "FamilySymbol"
+    p = (sim.state.elements[rec.family] if on_type else rec).nested.param_named(name)
+    if p is None or p.instance == on_type:           # a type size sits on the symbol, not on the placed part
         return None
     return sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=name)
 
@@ -430,8 +508,9 @@ def setting(sim, p):
     if p._key[0] == "typename":
         return rec, "String", rec.name
     if p._key[0] == "nested":
-        q = rec.nested.params[p._key[1]]
-        return rec, STORAGE.get(q.kind, "Double"), rec.nested.value(q.id)
+        inner = sim.state.elements[rec.family].nested if rec.cls == "FamilySymbol" else rec.nested
+        q = inner.params[p._key[1]]
+        return rec, STORAGE.get(q.kind, "Double"), inner.value(q.id, getattr(rec, "type_id", None))
     name = p._key[1]
     kind = SETTINGS[rec.cls][name]
     if name == "ELEM_REFERENCE_NAME":
@@ -473,6 +552,8 @@ def _(sim, p, v):
             return False
         raise NotKnown("a whole number set on the size %s" % p._text, "Write it as a decimal, such as 3.0")
     if p._key[0] == "nested":
+        if rec.cls == "FamilySymbol":
+            raise NotKnown("changing a type size of a nested family", "Change it in the nested family itself")
         q = rec.nested.params[p._key[1]]
         if q.formula:
             sim.fail("InvalidOperationException", "The parameter is read-only.")
@@ -513,9 +594,11 @@ rule("get", "ReferencePlane.Normal", label="reference")(lambda sim, p: sim.xyz(s
 @rule("new", "Reference", label="reference")
 def _(sim, o, e):
     rec = sim.rec(e)
-    if rec.cls != "ReferencePlane":
+    if rec.cls not in ("ReferencePlane", "Level"):
         raise NotKnown("Reference( ) of a whole %s" % rec.cls)
-    o._ref = ("plane", rec.id)
+    if rec.cls == "Level":
+        sim.note("whether Reference(level) can hold a dimension or a lock", "The old kit tries it when GetPlaneReference fails")
+    o._ref = ("plane" if rec.cls == "ReferencePlane" else "level", rec.id)
 
 
 @rule("call", "ItemFactoryBase.NewReferencePlane", label="reference", edits=True)
@@ -556,6 +639,9 @@ def _(sim, o, doc, on):
             sim.fail("ArgumentException", "A sketch plane needs a level or a reference plane.")
         n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
     return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at)))
+
+
+rule("call", "SketchPlane.GetPlane", label="reference")(lambda sim, p: sim.make("Plane", _n=list(sim.rec(p).n), _o=list(sim.rec(p).at)))
 
 
 # ================================================================== dimensions and locks
@@ -658,6 +744,12 @@ def _(sim, o, view, a, b):
         other = M.where(sim.state, plane)
         rec = sim.state.elements[end[1]]
         at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
+    elif "centre" in (refs[0][0], refs[1][0]):
+        sim.note("whether the centre of a circle can be locked to a plane from a script",
+                 "The first build of a family without nested parts asks Revit")
+        centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
+        other, loop = M.where(sim.state, plane), sim.state.elements[centre[1]].loops[centre[2]]
+        at = [other, (other[0], M.arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
@@ -666,7 +758,7 @@ def _(sim, o, view, a, b):
         sim.fail("ArgumentException", "The two references are not lined up, so they can't be aligned.")
     if abs(sim.rec(view).n[at[0][0]]) > 0.5:
         sim.note("whether a lock works in a view that looks straight at the plane", "Lock heights in the Front view")
-    return sim.create(Rec("Dimension", sub="align", axis=at[0][0], refs=refs, label=None, eq=False, locked=False))
+    return sim.create(Rec("Dimension", sub="align", axis=at[0][0], refs=refs, label=None, eq=False, locked=True))
 
 
 # ================================================================== solids and lines
@@ -675,6 +767,12 @@ def loops_of(sim, profile, n, at):
     for loop in profile:
         items = loop._items
         v, mid = [], []
+        if len(items) == 1 and getattr(items[0], "_circle", None):       # Revit splits a circle in two faces
+            p = items[0]._circle
+            if abs(M.dot(M.sub(p[0], at), n)) > 1e-6:
+                sim.fail("InvalidOperationException", "The outline is not on its sketch plane.")
+            out.append({"v": [list(p[0]), list(p[2])], "mid": [list(p[1]), list(p[3])], "circle": True})
+            continue
         for i, c in enumerate(items):
             if M.length(M.sub(c._b, items[(i + 1) % len(items)]._a)) > 1e-6:
                 sim.fail("InvalidOperationException", "The outline is not closed: line %d doesn't meet the next one." % (i + 1))
@@ -719,6 +817,35 @@ def _(sim, o, solid, profile, plane, end):
         raise NotKnown("an extrusion with a negative depth")
     return sim.create(Rec("Extrusion", loops=loops_of(sim, profile, p.n, p.at), n=list(p.n), start=0.0, end=end,
                           settings={}, solid=solid, visibility=None))
+
+
+@rule("get", "Extrusion.Sketch", label="reference")
+def _(sim, e):
+    rec = sim.rec(e)
+    if not getattr(rec, "sketch", None):
+        rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
+        for k, loop in enumerate(rec.loops):
+            for i in range(1 if loop.get("circle") else len(loop["mid"])):
+                if loop["mid"][i] is not None:
+                    arc = sim.state.add(Rec("ModelArc", owner=rec.id, loop=k, side=i, settings={}))
+                    sim.state.elements[rec.sketch].arcs.append(arc.id)
+    return sim.proxy(sim.state.elements[rec.sketch])
+
+
+@rule("call", "Sketch.GetAllElements", label="reference")
+def _(sim, s):
+    sim.note("which lines a sketch lists from a script", "Only its arcs are listed here")
+    return [sim.eid(i) for i in sim.rec(s).arcs]
+
+
+@rule("get", "CurveElement.CenterPointReference", label="assumed")
+def _(sim, e):
+    rec = sim.rec(e)
+    if rec.cls != "ModelArc":
+        raise NotKnown("the centre of a %s" % rec.cls)
+    sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
+             "The first build of a family without nested parts asks Revit")
+    return sim.make("Reference", _ref=("centre", rec.owner, rec.loop))
 
 
 for _n, _a in (("StartOffset", "start"), ("EndOffset", "end")):
@@ -772,6 +899,12 @@ def new_line(cls, c, n):
 @rule("get", "CurveElement.GeometryCurve", label="reference")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls == "ModelArc":
+        loop = sim.state.elements[rec.owner].loops[rec.loop]
+        if loop.get("circle"):
+            (a, c), (b, d) = loop["v"], loop["mid"]
+            return sim.make("Arc", _a=list(a), _b=list(a), _mid=None, _owner=rec.id, _size=0.0, _circle=[a, b, c, d])
+        return curve(sim, "Arc", loop["v"][rec.side], loop["v"][(rec.side + 1) % len(loop["v"])], loop["mid"][rec.side], owner=rec.id)
     return curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, owner=rec.id)
 
 
@@ -870,13 +1003,20 @@ def _(sim, e, options):
     if rec.cls not in SOLIDS:
         raise NotKnown("the geometry of a " + rec.cls)
     faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
-    return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec))])
+    return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec),
+                                                             _edges=M.edges(rec))])
 
 
 rule("get", "Solid.Volume", label="reference")(lambda sim, s: s._volume)
 rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray", _items=s._faces))
+rule("get", "Solid.Edges", label="reference")(lambda sim, s: sim.make("EdgeArray", _items=[
+    sim.make("Edge", _a=a, _b=b, _mid=mid) for a, b, mid in s._edges]))
+rule("call", "Edge.AsCurve", label="reference")(
+    lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
 rule("get", "PlanarFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
+rule("call", "ElementId.ToString", label="revit")(lambda sim, i: str(i._id))
+rule("get", "CylindricalFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
 rule("get", "Face.Reference", label="reference")(lambda sim, f: f._ref and sim.make("Reference", _ref=f._ref))
 
 
@@ -1258,6 +1398,18 @@ def _(sim, o, g):
 
 
 # ------------------------------------------------------------------ links
+LINKABLE = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
+            "EXTRUSION_END_PARAM": "length"}
+
+
+@rule("call", "FamilyManager.CanElementParameterBeAssociated", label="assumed")
+def _(sim, fm, p):
+    if p._key[0] == "nested":
+        rec = sim.state.elements[p._eid]
+        return rec.cls == "FamilyInstance" and not rec.nested.params[p._key[1]].formula
+    return p._key[1] in LINKABLE
+
+
 @rule("call", "FamilyManager.AssociateElementParameterToFamilyParameter", label="revit", edits=True)
 def _(sim, fm, p, f):
     if p is None:
@@ -1273,8 +1425,7 @@ def _(sim, fm, p, f):
         if inner.formula:
             sim.fail("ArgumentException", "The two parameters are different kinds, or one has a formula, so they can't be linked.")
     else:
-        wants = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
-                 "EXTRUSION_END_PARAM": "length"}.get(p._key[1])
+        wants = LINKABLE.get(p._key[1])
         if wants is None:
             raise NotKnown("linking the setting %s to a family parameter" % p._key[1])
         fits = wants == q.kind
@@ -1301,6 +1452,8 @@ rule("call", "Family.GetFamilySymbolIds", label="reference")(
 
 @rule("call", "ItemFactoryBase.NewFamilyInstance", label="seen", edits=True)
 def _(sim, o, point, symbol, where, *more):
+    if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
+        where, more = more[0], ()
     if more or point._sim_type != "XYZ" or where._sim_type not in ("StructuralType",) and not sim.calls.is_a(
             where._sim_type, "View"):
         raise NotKnown("placing a nested part this way", "Place it at a point")
@@ -1335,6 +1488,26 @@ rule("get", "FamilyInstance.Location", "Element.Location", label="reference")(
 
 def not_known_location(rec):
     raise NotKnown("the location of a " + rec.cls)
+
+
+@rule("call", "ElementTransformUtils.MoveElement", label="reference", edits=True)
+def _(sim, o, doc, eid, by):
+    rec = sim.state.elements.get(eid._id)
+    if rec is None:
+        sim.fail("ArgumentException", "The part to move does not exist.")
+    if rec.cls == "ReferencePlane" and rec.axis is not None:
+        if any(d.sub != "align" and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
+            raise NotKnown("moving a plane that a dimension holds", "Change the dimension's parameter")
+        rec.bubble, rec.free = [[p[i] + by._v[i] for i in range(3)] for p in (rec.bubble, rec.free)]
+        rec.pos = rec.bubble[rec.axis]
+        sim.state.stale = True
+        return
+    if rec.cls != "FamilyInstance":
+        raise NotKnown("moving a " + rec.cls)
+    if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
+        raise NotKnown("moving a part that is already locked", "Move it first, then lock it")
+    rec.point = [rec.point[i] + by._v[i] for i in range(3)]
+    sim.state.stale = True
 
 
 rule("get", "LocationPoint.Point", label="reference")(lambda sim, l: sim.xyz(sim.state.elements[l._eid].point))

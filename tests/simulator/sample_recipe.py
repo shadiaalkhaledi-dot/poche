@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""A made-up recipe and just enough of a standards file, so the engine can be tested without any project files.
+A bracket (a plate and an arm) and a panel that holds two of them. It uses every kind of plane rule."""
+
+
+def size(value, low, high):
+    return {"kind": "length", "value": value, "min": low, "max": high, "source": "made up", "assumed": True}
+
+
+def param(name, kind="length", instance=False, group="Dimensions", **more):
+    if not more or list(more) == ["from_host"]:
+        if kind == "length":
+            more["size"] = name
+    return dict(more, name=name, kind=kind, instance=instance, group=group, tooltip=name)
+
+
+def recipe():
+    bracket = {
+        "name": "GEN_Sample Bracket", "kind": "3d", "category": "Generic Models", "template": "Metric Generic Model.rft",
+        "description": "A made-up bracket", "settings": {"always_vertical": True},
+        "parameters": [
+            param("Plate Height", instance=True, from_host=True), param("Plate Width"), param("Plate Thickness"),
+            param("Arm Length", locked=True, size="Arm Length"),
+            param("Centre Formula", instance=True, group="Other", formula="Plate Height / 2"),
+            param("Arm Height Formula", instance=True, group="Other", formula="Centre Formula / 2 + 5 mm"),
+            param("Arm Visible", "yesno", True, "Other", value=True, from_host=True),
+            param("Metal Finish", "material", True, "Materials and Finishes", from_host=True)],
+        "planes": [
+            {"pair": ["Plate_Left", "Plate_Right"], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Plate Width",
+             "is_reference": ["left", "right"]},
+            {"name": "Plate_Front", "axis": "Y", "from": "Center (Front/Back)", "direction": -1, "distance": "Plate Thickness"},
+            {"name": "Arm_Front", "axis": "Y", "from": "Plate_Front", "direction": -1, "distance": "Arm Length"},
+            {"name": "Plate_Top", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Plate Height"},
+            {"name": "Bracket_Centre", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Centre Formula",
+             "is_reference": "centre_elev"},
+            {"pair": ["Arm_Bottom", "Arm_Top"], "axis": "Z", "centred_on": "Bracket_Centre", "size": "Arm Height Formula"}],
+        "solids": [
+            {"name": "Plate", "kind": "box", "x": ["Plate_Left", "Plate_Right"], "y": ["Plate_Front", "Center (Front/Back)"],
+             "z": ["Ref. Level", "Plate_Top"], "subcategory": "Sample Metal", "material": "Metal Finish"},
+            {"name": "Arm", "kind": "extrusion", "along": "X", "between": ["Plate_Left", "Center (Left/Right)"],
+             "profile": [{"y": "Arm_Front", "z": "Arm_Bottom"}, {"y": "Plate_Front", "z": "Arm_Bottom"},
+                         {"y": "Plate_Front", "z": "Arm_Top"}, {"y": "Arm_Front", "z": "Arm_Top"}],
+             "subcategory": "Sample Metal", "material": "Metal Finish", "detail": ["medium", "fine"], "visible": "Arm Visible"}],
+        "types": [{"name": "Standard", "set": {}}]}
+    lock = lambda axis, ref, plane: {"axis": axis, "how": "lock", "ref": ref, "plane": plane}
+    place = lambda name, plane: {
+        "name": name, "family": "GEN_Sample Bracket", "type": "Standard", "visible": "Show Brackets",
+        "holds": [lock("X", "centre_lr", "Center (Left/Right)"), lock("Y", "centre_fb", "Center (Front/Back)"),
+                  lock("Z", "centre_elev", plane)],
+        "links": [{"host": "Plate Height", "nested": "Plate Height"}, {"host": "Arm Shown Visible", "nested": "Arm Visible"},
+                  {"host": "Metal Finish", "nested": "Metal Finish"}]}
+    panel = {
+        "name": "GEN_Sample Panel", "kind": "3d", "category": "Generic Models", "template": "Metric Generic Model.rft",
+        "settings": {"work_plane_based": True},
+        "parameters": [
+            param("Panel Height"), param("Panel Thickness"), param("First Offset"), param("Plate Height"),
+            param("Show Brackets", "yesno", True, "Visibility", value=True),
+            param("Show Arms", "yesno", True, "Visibility", value=True),
+            param("Arm Shown Visible", "yesno", True, "Other", formula="and(Show Brackets, Show Arms)"),
+            param("Panel Finish", "material", False, "Materials and Finishes"),
+            param("Metal Finish", "material", False, "Materials and Finishes")],
+        "planes": [
+            {"pair": ["Panel_Left", "Panel_Right"], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Panel Thickness"},
+            {"name": "Panel_Front", "axis": "Y", "from": "Center (Front/Back)", "direction": -1, "distance": "Panel Height"},
+            {"name": "Panel_Top", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Panel Height"},
+            {"name": "Bracket 1_Centre", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "First Offset"},
+            {"name": "Bracket 2_Centre", "axis": "Z", "midway_between": ["Bracket 1_Centre", "Panel_Top"]}],
+        "solids": [{"name": "Panel", "kind": "box", "x": ["Panel_Left", "Panel_Right"],
+                    "y": ["Panel_Front", "Center (Front/Back)"], "z": ["Ref. Level", "Panel_Top"],
+                    "subcategory": "Sample Panel", "material": "Panel Finish"}],
+        "nested": [place("Bracket 1", "Bracket 1_Centre"), place("Bracket 2", "Bracket 2_Centre")],
+        "types": [{"name": "Thick", "set": {}}, {"name": "Thin", "set": {"Panel Thickness": 8}}],
+        "tests": [{"name": "Tall", "set": {"Panel Height": 1500}, "expect": {"plane:Bracket 2_Centre": 825}}],
+        "skip": [{"case": "all min", "reason": "made up, to test that a skipped case says so"}]}
+    return {"format": "dlg-recipe/1", "id": "sample", "detail": "Sample", "version": 1, "standards": 1,
+            "main": "GEN_Sample Panel",
+            "sizes": {"Plate Height": size(160, 120, 200), "Plate Width": size(80, 60, 100),
+                      "Plate Thickness": size(4, 3, 6), "Arm Length": size(50, 40, 70), "Panel Height": size(1000, 900, 1200),
+                      "Panel Thickness": size(12, 8, 15), "First Offset": size(150, 120, 200)},
+            "families": [bracket, panel], "approval": {"tables_approved": None, "check_stamp": None}}
+
+
+def slanted():
+    """the bracket's arm with one corner cut off, which no known lock can hold."""
+    r = recipe()
+    bracket = r["families"][0]
+    bracket["planes"].append({"name": "Arm_Cut", "axis": "Y", "from": "Arm_Front", "direction": 1, "distance": "Plate Thickness"})
+    bracket["solids"][1]["profile"] = [{"y": "Arm_Cut", "z": "Arm_Bottom"}, {"y": "Plate_Front", "z": "Arm_Bottom"},
+                                       {"y": "Plate_Front", "z": "Arm_Top"}, {"y": "Arm_Front", "z": "Arm_Top"},
+                                       {"y": "Arm_Front", "z": "Bracket_Centre"}]
+    bracket["locks"] = [{"id": "Arm/*", "open": True, "reason": "made up"}]
+    return r
+
+
+def tube():
+    """the bracket with a hollow tube below it, and a cap with one arc on fixed corners."""
+    r = recipe()
+    bracket = r["families"][0]
+    r["families"] = [bracket]
+    r["main"] = bracket["name"]
+    r["sizes"].update({"Tube Depth": size(30, 25, 40), "Cap Radius": {"kind": "length", "value": 50, "source": "made up"}})
+    bracket["parameters"].append(param("Tube Depth"))
+    plane = lambda name, axis, start, way, by: {"name": name, "axis": axis, "from": start, "direction": way, "distance": by}
+    bracket["planes"] += [
+        plane("Tube_Front", "Y", "Center (Front/Back)", -1, "Tube Depth"),
+        plane("Tube Inner_Front", "Y", "Tube_Front", 1, "Plate Thickness"),
+        plane("Tube Inner_Back", "Y", "Center (Front/Back)", -1, "Plate Thickness"),
+        plane("Tube Inner_Left", "X", "Plate_Left", 1, "Plate Thickness"),
+        plane("Tube Inner_Right", "X", "Plate_Right", -1, "Plate Thickness"),
+        plane("Tube_Bottom", "Z", "Ref. Level", -1, "Tube Depth")]
+    around = lambda x0, x1, y0, y1: [{"x": x0, "y": y0}, {"x": x1, "y": y0}, {"x": x1, "y": y1}, {"x": x0, "y": y1}]
+    fixed = lambda x, y, **more: dict(more, x="Center (Left/Right)", y="Center (Front/Back)", offset=[x, y], unlocked=True)
+    look = {"subcategory": "Sample Metal", "material": "Metal Finish"}
+    bracket["solids"] += [
+        dict(look, name="Tube", kind="extrusion", along="Z", between=["Tube_Bottom", "Ref. Level"],
+             profile=around("Plate_Left", "Plate_Right", "Tube_Front", "Center (Front/Back)"),
+             holes=[around("Tube Inner_Left", "Tube Inner_Right", "Tube Inner_Front", "Tube Inner_Back")]),
+        dict(look, name="Cap", kind="extrusion", along="Z", between=["Ref. Level", "Plate_Top"],
+             profile=[fixed(-30, 10, arc={"radius": "Cap Radius", "centre": "-Y"}), fixed(30, 10), fixed(30, 0), fixed(-30, 0)])]
+    bracket["locks"] = [{"id": "Cap/*", "open": True, "reason": "made up"}]
+    return r
+
+
+def standards():
+    style = lambda seen, cut: {"seen": seen, "cut": cut, "pattern": "Solid", "colour": [0, 0, 0]}
+    kinds = {"length": "SpecTypeId.Length", "yesno": "SpecTypeId.Boolean.YesNo", "material": "SpecTypeId.Reference.Material"}
+    groups = {"Dimensions": "GroupTypeId.Geometry", "Other": "ForgeTypeId()", "Visibility": "GroupTypeId.Visibility",
+              "Materials and Finishes": "GroupTypeId.Materials"}
+    return {"version": 1,
+            "templates": {"Metric Generic Model.rft": {
+                "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},
+                "views": {"plan": "Ref. Level", "front": "Front"}}},
+            "parameters": {"kinds": dict((k, {"revit": v}) for k, v in kinds.items()),
+                           "groups": dict((k, {"revit": v}) for k, v in groups.items())},
+            "object_styles": {"categories": {"Generic Models": {"subcategories": {
+                "Sample Metal": style(5, 5), "Sample Panel": style(1, 5)}}}}}
