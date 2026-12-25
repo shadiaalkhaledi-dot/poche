@@ -293,6 +293,8 @@ class Sim(object):
         self.stuck = False                  # True = the opening in a template's wall stays where it is
         self.turned_arcs = False            # True = Revit runs a drawn arc from its second end to its first
         self.grid_turn = 1                  # what Revit makes of the angle of a hatch, as a factor
+        self.one_outline = False            # True = a single side of a fill can't have its own line style
+        self.not_offered = None             # a line name that Revit doesn't offer for the outline of a fill
         self.no_invisible = False           # True = a fill can't have an invisible border
         self.no_edges = None                # "ever" or "border" = a fill gives nothing to lock, or not once its border is set
         self.no_centre = None               # "mark" or "ever" = a circle gives no centre until its mark is on, or never

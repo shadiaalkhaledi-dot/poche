@@ -91,9 +91,13 @@ try:
             return left.pop(0)
 
         def confirm(title, message, **k):
+            if title == "The report is saved":       # the last window: the report's folder
+                reports.append(k["detail"])
+                return True
             window(title, message, **k)
             return left.pop(0)
-        page = []
+        page, reports, opened = [], [], []
+        os.startfile = opened.append                 # Windows only
         sim = hosts.new_sim(CALLS, TEMPLATES[template], "pyrevit", families)
         if prepare:
             prepare(sim)
@@ -116,6 +120,7 @@ try:
             raise result.error
         assert not left, "these answers were never asked for: %s" % left
         saved = os.path.join(home, "exchange", "families", "reports")
+        assert opened == [saved][:len(page)] and len(reports) == len(page) and all(saved in r for r in reports), (opened, reports)
         return shown, "".join(page), sorted(os.listdir(saved)) if os.path.isdir(saved) else [], sim.state
 
     shown, page, files, finished = press([0, bracket["name"], True])

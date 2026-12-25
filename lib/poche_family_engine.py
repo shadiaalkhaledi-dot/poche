@@ -27,6 +27,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
   2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
     Edge: Reference GetEndPointReference
+    CurveElement.LineStyle  GeometryObject.GraphicsStyleId
     FilledRegion: Create GetBoundaries SetLineStyleId GetValidLineStyleIdsForFilledRegion  FillPatternElement.Create
     FillPattern.SetFillGrids  FilledRegionType: ForegroundPatternId LineWeight  Element.GetDependentElements
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
@@ -45,7 +46,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"7"
+VERSION = u"8"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -127,6 +128,12 @@ def off_by(size, want):
     return max(abs(a - b) for a, b in zip(size, want))
 
 
+def same_ends(a, b):
+    """do two lines run between the same two points in mm, either way round?"""
+    off = lambda p, q: max(abs(p[0] - q[0]), abs(p[1] - q[1]))
+    return min(max(off(a[0], b[0]), off(a[1], b[1])), max(off(a[0], b[1]), off(a[1], b[0]))) <= NEAR
+
+
 def flat(v):
     return u"%.4f" % v if isinstance(v, float) else u"%s" % v
 
@@ -161,6 +168,8 @@ class Build(object):
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
+        self.outlines = []                           # what Revit says of each fill's own outline
+        self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again} once it is kept
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
@@ -773,7 +782,8 @@ class Build(object):
         have = dict((name_of(c), c) for c in parent.SubCategories)
         seen, cut = DB.GraphicsStyleType.Projection, DB.GraphicsStyleType.Cut
         self.sub = {}
-        for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []) + self.family.get("lines", []))):
+        for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []) + self.family.get("lines", [])) | set(
+                name for f in self.family.get("fills", []) for _, _, name in R.side_lines(f) if name)):
             self.start(6, name)
             style = styles[name]
             c = have.get(name) or self.new_subcategory(parent, name)
@@ -915,14 +925,52 @@ class Build(object):
                 raise BuildError(faults[0])
             self.note(u"Fill of " + f["fill_type"], f["name"], sides=sum(len(l["sides"]) for l in shape["loops"]))
 
-    def no_border(self, region):
-        """a fill's own border is invisible, because the lines around it are drawn on their own pens."""
-        for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc):
-            style = self.doc.GetElement(i)
+    def draw_outline(self, f, shape, region):
+        """a fill draws its own outline. Revit has one call, for all its sides. A side on another line is changed in the
+        fill's sketch, which nobody has seen Revit take in a family."""
+        main = None if f.get("subcategory") in (None, u"none") else f["subcategory"]
+        by_hand = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
+        called = lambda name: name or u"<Invisible lines>"
+        self.one_of(f["name"] + u", outline", by_hand % (f["name"], u"its lines", called(main)), [
+            (u"Outline drawn as " + called(main), lambda: region.SetLineStyleId(self.line_style(main, True))),
+            (u"Outline drawn side by side as " + called(main), lambda: [
+                self.draw_side(f, shape["loops"][hole], i, region, main) for hole, i, _ in R.side_lines(f)])])
+        for hole, i, name in R.side_lines(f):
+            if name != main:
+                loop, before = shape["loops"][hole], len(self.refused)
+                side = loop["sides"][i]["id"].split(u"/")[1]
+                self.one_of(u"%s/%s, outline" % (f["name"], side), by_hand % (f["name"], side, called(name)), [
+                    (u"Side drawn as " + called(name), lambda: self.draw_side(f, loop, i, region, name))])
+                if name is None and len(self.refused) > before:      # a line too many is only a remark, not work for a person
+                    self.outlines.append(u"%s, %s keeps its line. Revit refused to hide it: %s" % (f["name"], side, self.refused.pop()["error"]))
+
+    def draw_side(self, f, loop, i, region, name):
+        points = R.corner_points(loop, self.at)
+        ends, bent = (points[i], points[(i + 1) % len(points)]), loop["corners"][i]["arc"] is not None
+        for line in self.sketch_lines(f["name"], region):
+            c = line.GeometryCurve
+            if isinstance(c, DB.Arc) == bent and same_ends([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))], ends):
+                line.LineStyle = self.doc.GetElement(self.line_style(name))
+                return
+        raise BuildError(u"Its sketch gives no line for it.")
+
+    def line_style(self, name, whole=False):
+        """the id of a line name's style, or of Revit's invisible one. whole = for a fill's whole outline: it has to be one
+        that Revit offers for that."""
+        offered = [self.doc.GetElement(i) for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc)]
+        if name:
+            style = self.sub[name].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            if style is None:
+                raise BuildError(u"Revit gives no line style for %s." % name)
+            hit = [s for s in offered if s.Id == style.Id] or [s for s in offered if name_of(s) == name]
+            if whole and not hit:
+                raise BuildError(u"Revit doesn't offer %s for a fill's outline. It offers: %s." % (
+                    name, u", ".join(sorted(name_of(s) for s in offered)) or u"nothing"))
+            return hit[0].Id if hit else style.Id
+        for style in offered:
             c = style.GraphicsStyleCategory
             if name_of(style) == u"<Invisible lines>" or c is not None and c.Id == DB.ElementId(DB.BuiltInCategory.OST_InvisibleLines):
-                region.SetLineStyleId(i)
-                return
+                return style.Id
         raise BuildError(u"This template doesn't offer invisible lines for a fill.")
 
     def fill_now(self, f, shape, region, want, numbers, faults):
@@ -1189,14 +1237,18 @@ class Build(object):
                         ends = points[i], points[(i + 1) % len(points)]
                         self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_edge(edges, ends, side))
             self.hold_ends(f, shape, region, edges)
-            self.one_of(f["name"] + u", invisible border", u"Select '%s', click Edit Boundary and give its lines the line style "
-                        u"<Invisible lines>" % f["name"], [(u"Border made invisible", lambda: self.no_border(region))])
+            self.draw_outline(f, shape, region)
+            after, drawn = -1, []
             try:                                     # only to learn from: the locks are in
-                after = len([e for e in self.edges_of(region) if e[2] is not None])
+                now = self.edges_of(region)
+                after = len([e for e in now if e[2] is not None])
+                drawn = [self.doc.GetElement(e[3].GraphicsStyleId) for e in now]
             except Exception as ex:
                 if own_mistake(ex):
                     raise
-                after = -1
+            if f.get("subcategory"):
+                self.outlines.append(u"%s, drawn as %s" % (f["name"], u", ".join(sorted(set(
+                    u"nothing" if s is None else name_of(s) for s in drawn))) or u"something Revit can't name"))
             self.note(u"Edges that can be locked", f["name"], after=after, before=len([e for e in edges if e[2] is not None]))
         for l, line in self.in_layer(self.lines, "lines"):
             self.start(8, l["name"])
@@ -1230,8 +1282,7 @@ class Build(object):
         return out
 
     def lock_edge(self, edges, ends, side):
-        off = lambda p, q: max(abs(p[0] - q[0]), abs(p[1] - q[1]))
-        hit = [e for e in edges if min(max(off(e[0], ends[0]), off(e[1], ends[1])), max(off(e[0], ends[1]), off(e[1], ends[0]))) <= NEAR]
+        hit = [e for e in edges if same_ends(e, ends)]
         if not hit or hit[0][2] is None:
             raise BuildError(u"Revit gives no edge for it." if not hit else u"Revit gives no reference for it.")
         self.lock_ways(u"XY"[side["k"]], side["plane"], hit[0][2], side["id"])
@@ -1247,7 +1298,7 @@ class Build(object):
                 return [e[3].GetEndPointReference(n) for e in edges for n in meets(e)]
 
             def by_sketch():
-                return [c.GetEndPointReference(n) for c in self.sketch_lines(f["name"], region)
+                return [c.GetEndPointReference(n) for c in [e.GeometryCurve for e in self.sketch_lines(f["name"], region)]
                         for n in meets([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))])]
             for how, find in ((u"the end of an edge", by_edge), (u"the end of a line in the sketch", by_sketch)):
                 try:
@@ -1269,7 +1320,7 @@ class Build(object):
         lines = [e for i in region.GetDependentElements(DB.ElementClassFilter(DB.Sketch))
                  for e in [self.doc.GetElement(k) for k in self.doc.GetElement(i).GetAllElements()] if isinstance(e, DB.CurveElement)]
         self.sketched.update((e.Id.ToString(), name + u", a line of its sketch") for e in lines)
-        return [e.GeometryCurve for e in lines]
+        return lines
 
     def hold_centre(self, l, line):
         """the centre of an arc that runs round a point. With both ends held, one of its two planes pins it, and a second
@@ -1577,10 +1628,55 @@ class Build(object):
         table = R.locks(self.family)
         self.held = dict((l["id"], {"id": l["id"], "plane": l["plane"], "held_by": l["held_by"], "tests": 0, "held": 0,
                                     "moved": 0, "worst": 0.0}) for l in table)
+        self.try_sizes(types, table, self.cases)
+        self.start(13, u"putting the normal size back")
+        self.doc.Regenerate()
+        self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
+
+    def test_again(self, gone):
+        """every size once more after Revit kept the family, and undone. Revit may take locks out then. In the 2D family where
+        that was seen (2026-12-25) they look like doubles: its lines met at their corners, so the other locks already held each
+        corner. A lock that never has to move can't be judged this way, so it is named apart. Gives the faults."""
+        first, rows = self.held, []
+        change = DB.Transaction(self.doc, "Poche: test again")
+        change.Start()
+        try:
+            types = dict((name_of(t), t) for t in self.fm.Types)
+            table = R.locks(self.family)
+            self.held = dict((l["id"], dict(first[l["id"]], tests=0, held=0, moved=0, worst=0.0)) for l in table)
+            self.try_sizes(types, table, rows, self.free_fixed_sizes())
+            still = [u"Lock " + l for l, row in self.held.items() if not row["moved"]]
+        finally:
+            self.held = first
+            left = change.GetStatus() == DB.TransactionStatus.Started and not undo(change)
+        if left:
+            raise BuildError(u"The last test could not be undone.")
+        self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
+                        "sizes": len([c for c in rows if not c.get("skipped")])}
+        known = dict((c["name"], c["faults"]) for c in self.cases)       # what was off before doesn't have to be said twice
+        return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"] if f not in known.get(c["name"], [])]
+
+    def free_fixed_sizes(self):
+        """fixed sizes are formulas by now. Taken off for the last test, so it can change them too. Gives those that stay fixed."""
+        stay = []
+        for p in self.family["parameters"]:
+            if p.get("locked"):
+                try:
+                    self.fm.SetFormula(self.params[p["name"]], None)
+                except Exception as ex:
+                    if own_mistake(ex):
+                        raise
+                    stay.append(p["name"])
+        return stay
+
+    def try_sizes(self, types, table, rows, fixed=()):
         for case in R.cases(self.recipe, self.family):
             self.start(13, case["name"])
             row = {"name": case["name"], "numbers": {}, "faults": []}
-            self.cases.append(row)
+            rows.append(row)
+            if [n for n in fixed if n in case["set"]]:
+                row["skipped"] = u"it changes a size that is fixed by now"
+                continue
             if case["skipped"]:
                 row["skipped"] = case["skipped"]
                 continue
@@ -1600,9 +1696,6 @@ class Build(object):
             finally:
                 trial.RollBack()
                 row["seconds"] = round(time.time() - began, 2)
-        self.start(13, u"putting the normal size back")
-        self.doc.Regenerate()
-        self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
 
     def measure(self, case, row, table):
         """every number the format names for one case, and a fault for each that is off."""
@@ -1904,23 +1997,28 @@ def angle_names(b):
 
 
 def lost(kept):
-    """what the build made to hold the family, and Revit no longer has."""
-    out = []
+    """what the build made to hold the family, and Revit no longer has: ([(lock, what is wrong)], [what is wrong with the rest])."""
+    locks, rest = [], []
     for what, d, how in kept:
+        wrong = None
         try:
             if not d.IsValidObject:
-                out.append(u"%s is gone." % what)
+                wrong = u"%s is gone." % what
             elif how == u"lock" and not d.IsLocked:
-                out.append(u"%s is no longer locked." % what)
+                wrong = u"%s is no longer locked." % what
             elif how == u"label" and d.FamilyLabel is None:
-                out.append(u"%s has lost its parameter." % what)
+                wrong = u"%s has lost its parameter." % what
             elif how == u"equal" and not d.AreSegmentsEqual:
-                out.append(u"%s is no longer equal." % what)
+                wrong = u"%s is no longer equal." % what
         except Exception as ex:
             if own_mistake(ex):
                 raise
-            out.append(u"%s can't be read any more: %s" % (what, first_line(ex)))
-    return out
+            wrong = u"%s can't be read any more: %s" % (what, first_line(ex))
+        if wrong and how == u"lock":
+            locks.append((what, wrong))
+        elif wrong:
+            rest.append(wrong)
+    return locks, rest
 
 
 def undo(change):
@@ -1969,9 +2067,12 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             b.start(13, u"keeping the changes")
             if change.Commit() != DB.TransactionStatus.Committed:
                 raise BuildError(u"Revit didn't keep the changes. %s" % u" ".join(m["text"] for m in b.said if m["error"]))
-            gone = lost(b.kept)
-            if gone:
-                b.cases.append({"name": u"after Revit kept the changes", "numbers": {}, "faults": gone})
+            gone, faults = lost(b.kept)
+            off = b.test_again(gone)
+            if off:                                  # as Revit kept it, it doesn't follow any more
+                faults += [wrong for _, wrong in gone] + off
+            if faults:
+                b.cases.append({"name": u"after Revit kept the changes", "numbers": {}, "faults": faults})
     except Exception as ex:
         lines = lines_of(sys.exc_info()[2])
         if change.GetStatus() == DB.TransactionStatus.Started:
@@ -1993,6 +2094,8 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
+    r["dropped"] = b.dropped if b else None
+    r["outlines"] = b.outlines if b else []
     r["formulas"] = b.formulas if b else []
     r["shared"] = b.shared if b else []
     r["found_hidden"] = sorted(b.found_hidden) if b else []

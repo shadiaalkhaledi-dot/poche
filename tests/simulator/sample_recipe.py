@@ -219,7 +219,7 @@ def hatched_drawing():
     section["planes"] += [at("Clip_Right", "X", "Skin_Cut", "Clip Leg"), at("Clip_Back", "Y", face, "Clip Depth"),
                           at("Swing_Right", "X", "Tube_Across", "Swing Formula"), at("Swing_Back", "Y", face, "Swing Formula")]
     section["fills"] = [
-        {"name": "Clip", "front": 1, "fill_type": "Sample Tone", "visible": "Show Swing", "detail": ["medium", "fine"], "outline": [
+        {"name": "Clip", "front": 1, "fill_type": "Sample Tone", "visible": "Show Swing", "outline": [
             corner("Fillet_Right", face), corner("Clip_Right", face), corner("Clip_Right", "Clip_Back"), corner("Skin_Cut", "Clip_Back"),
             dict(corner("Skin_Cut", "Fillet_Back"), arc={"radius": "Fillet", "centre": "+Y"})]},
         {"name": "Skin", "fill_type": "Sample Hatch", "outline": [
@@ -228,6 +228,20 @@ def hatched_drawing():
         "name": "Leaf Swing", "from": corner("Swing_Right", face), "to": corner("Tube_Across", "Swing_Back"),
         "arc": {"about": corner("Tube_Across", face)}, "subcategory": "Sample Swing"})
     r["sizes"].update({"Square Wall": size(6, 3, 10), "Clip Leg": size(40, 30, 60), "Clip Depth": size(35, 25, 45)})
+    return r
+
+
+def outlined_drawing():
+    """the same fills, drawing their own outline: no line under a side. The skin is cut off on another line, the clip has no
+    line where it touches the skin, and a line is left only where no fill is."""
+    r = hatched_drawing()
+    square, section = r["families"][0], r["families"][1]
+    square["fills"][0]["subcategory"] = square["lines"][0]["subcategory"]
+    square["lines"] = []
+    for fill in section["fills"]:
+        fill["subcategory"] = "Sample Cut"
+    section["fills"][1]["outline"][2]["line"] = "Sample Swing"
+    section["fills"][0]["outline"][3]["line"] = "none"
     return r
 
 
