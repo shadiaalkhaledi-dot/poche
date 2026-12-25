@@ -112,9 +112,10 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
     when, tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None
     learned = settle.ask(doc)                        # first, in the empty family, so it never touches a built one
-    if TRY_HOLLOW and not needs(R.family_of(recipe, name)):
+    family = R.family_of(recipe, name)
+    if TRY_HOLLOW and not needs(family) and not R.not_built_yet(family):
         try:
-            tried = settle.hollow(doc, standards, R.family_of(recipe, name), where, when, versions, listen)
+            tried = settle.hollow(doc, standards, family, where, when, versions, listen)
         except Exception as ex:                      # a trial that can't start must not cost the real build
             if doc.IsModifiable:                     # its change is still open: stop here
                 raise
@@ -124,6 +125,8 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         r = tried["report"]
         r["break"]["error"] = u"The trial with a hollow tube could not be undone, so nothing was built. " + r["break"]["error"]
     else:
+        if tried:                                    # both trials belong to the family without nested parts
+            learned += settle.circles(doc)
         r = engine.build(doc, recipe, standards, name, where, when, versions, listen)
     r["learned"], r["tried"] = learned, tried and dict(tried)
     out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
@@ -133,7 +136,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     except (IOError, OSError) as ex:
         problems.append(u"The report could not be saved in %s (%s)." % (folder, ex))
     try:
-        text = R.catalog(recipe, R.family_of(recipe, name))
+        text = R.catalog(recipe, family)
         if text and not r["break"]:
             path = os.path.join(folder, name + u".txt")
             with io.open(path, "w", encoding="ascii", newline="") as f:

@@ -91,6 +91,8 @@ def not_built_yet(family):
     out = []
     if family["kind"] != "3d":
         out.append(u"2D families")
+    if [s for s in family.get("solids", []) for o in [s.get("profile")] + (s.get("holes") or []) if isinstance(o, dict)]:
+        out.append(u"round outlines")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:

@@ -127,6 +127,13 @@ try:
     assert not [n for n in ("Tube Wall", "Tube_Top") if n in [getattr(e, "name", "") for e in finished.elements.values()] + [
         p.name for p in finished.params.values()]]
 
+    # and so is a round hole whose centre is locked, drawn in two ways
+    for way in ("one full circle", "two half circles"):
+        for line in ("a round part with a round hole, drawn as %s: a hole (as expected)",
+                     "does the hole's centre have a reference, drawn as %s: yes (as expected)",
+                     "The outside and the hole moved, drawn as %s: 0 and 5 mm (as expected)"):
+            assert line % way in page, page
+
     # a trial that can't even start doesn't cost the build
     other = os.path.join(tempfile.mkdtemp(dir=work), "lib")
     shutil.copytree(build_family.LIB, other)

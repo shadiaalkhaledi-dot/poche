@@ -27,7 +27,7 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 # settings an element has: {class: {built-in name: storage}}
-SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"},
+SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer"},
@@ -162,8 +162,9 @@ def _(sim, o, a, b, c, *more):
     if len(more) == 1:
         raise NotKnown("Arc.Create with a plane")
     at = lambda t: [a._v[i] + b * (math.cos(t) * more[1]._v[i] + math.sin(t) * more[2]._v[i]) for i in range(3)]
-    if more[0] - c > 2 * math.pi - 1e-9:
-        raise NotKnown("a full circle in one arc", "Draw it as two half circles")
+    if more[0] - c > 2 * math.pi - 1e-9:             # Revit makes it an unbound circle by itself
+        return sim.make("Arc", _a=at(0), _b=at(0), _mid=None, _owner=None, _size=2 * math.pi * b,
+                        _circle=[at(t * math.pi / 2) for t in range(4)])
     return curve(sim, "Arc", at(c), at(more[0]), at((c + more[0]) / 2.0))
 
 
@@ -183,7 +184,19 @@ def _(sim, o, t, normalized):
 
 
 rule("get", "Curve.Length", "Curve.ApproximateLength", label="reference")(lambda sim, o: o._size)
-rule("get", "Curve.IsBound", label="reference")(lambda sim, o: True)
+rule("get", "Curve.IsBound", label="reference")(lambda sim, o: not getattr(o, "_circle", None))
+
+
+@rule("call", "Curve.MakeUnbound", label="reference")
+def _(sim, o):
+    if not getattr(o, "_circle", None):
+        raise NotKnown("MakeUnbound on anything but a full circle")
+
+
+@rule("get", "Arc.Center", label="reference")
+def _(sim, o):
+    p = getattr(o, "_circle", None) or [o._a, o._mid, o._b]
+    return sim.xyz(M.arc_centre(p[0], p[2], p[1]))
 
 
 @rule("get", "Curve.Reference", label="assumed")
@@ -724,6 +737,12 @@ def _(sim, o, view, a, b):
         other = M.where(sim.state, plane)
         rec = sim.state.elements[end[1]]
         at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
+    elif "centre" in (refs[0][0], refs[1][0]):
+        sim.note("whether the centre of a circle can be locked to a plane from a script",
+                 "The first build of a family without nested parts asks Revit")
+        centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
+        other, loop = M.where(sim.state, plane), sim.state.elements[centre[1]].loops[centre[2]]
+        at = [other, (other[0], M.arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
@@ -741,6 +760,12 @@ def loops_of(sim, profile, n, at):
     for loop in profile:
         items = loop._items
         v, mid = [], []
+        if len(items) == 1 and getattr(items[0], "_circle", None):       # Revit splits a circle in two faces
+            p = items[0]._circle
+            if abs(M.dot(M.sub(p[0], at), n)) > 1e-6:
+                sim.fail("InvalidOperationException", "The outline is not on its sketch plane.")
+            out.append({"v": [list(p[0]), list(p[2])], "mid": [list(p[1]), list(p[3])], "circle": True})
+            continue
         for i, c in enumerate(items):
             if M.length(M.sub(c._b, items[(i + 1) % len(items)]._a)) > 1e-6:
                 sim.fail("InvalidOperationException", "The outline is not closed: line %d doesn't meet the next one." % (i + 1))
@@ -785,6 +810,35 @@ def _(sim, o, solid, profile, plane, end):
         raise NotKnown("an extrusion with a negative depth")
     return sim.create(Rec("Extrusion", loops=loops_of(sim, profile, p.n, p.at), n=list(p.n), start=0.0, end=end,
                           settings={}, solid=solid, visibility=None))
+
+
+@rule("get", "Extrusion.Sketch", label="reference")
+def _(sim, e):
+    rec = sim.rec(e)
+    if not getattr(rec, "sketch", None):
+        rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
+        for k, loop in enumerate(rec.loops):
+            for i in range(1 if loop.get("circle") else len(loop["mid"])):
+                if loop["mid"][i] is not None:
+                    arc = sim.state.add(Rec("ModelArc", owner=rec.id, loop=k, side=i, settings={}))
+                    sim.state.elements[rec.sketch].arcs.append(arc.id)
+    return sim.proxy(sim.state.elements[rec.sketch])
+
+
+@rule("call", "Sketch.GetAllElements", label="reference")
+def _(sim, s):
+    sim.note("which lines a sketch lists from a script", "Only its arcs are listed here")
+    return [sim.eid(i) for i in sim.rec(s).arcs]
+
+
+@rule("get", "CurveElement.CenterPointReference", label="assumed")
+def _(sim, e):
+    rec = sim.rec(e)
+    if rec.cls != "ModelArc":
+        raise NotKnown("the centre of a %s" % rec.cls)
+    sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
+             "The first build of a family without nested parts asks Revit")
+    return sim.make("Reference", _ref=("centre", rec.owner, rec.loop))
 
 
 for _n, _a in (("StartOffset", "start"), ("EndOffset", "end")):
@@ -838,6 +892,12 @@ def new_line(cls, c, n):
 @rule("get", "CurveElement.GeometryCurve", label="reference")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls == "ModelArc":
+        loop = sim.state.elements[rec.owner].loops[rec.loop]
+        if loop.get("circle"):
+            (a, c), (b, d) = loop["v"], loop["mid"]
+            return sim.make("Arc", _a=list(a), _b=list(a), _mid=None, _owner=rec.id, _size=0.0, _circle=[a, b, c, d])
+        return curve(sim, "Arc", loop["v"][rec.side], loop["v"][(rec.side + 1) % len(loop["v"])], loop["mid"][rec.side], owner=rec.id)
     return curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, owner=rec.id)
 
 
@@ -948,6 +1008,7 @@ rule("call", "Edge.AsCurve", label="reference")(
     lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
 rule("get", "PlanarFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
+rule("get", "CylindricalFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
 rule("get", "Face.Reference", label="reference")(lambda sim, f: f._ref and sim.make("Reference", _ref=f._ref))
 
 
@@ -1426,6 +1487,13 @@ def _(sim, o, doc, eid, by):
     rec = sim.state.elements.get(eid._id)
     if rec is None:
         sim.fail("ArgumentException", "The part to move does not exist.")
+    if rec.cls == "ReferencePlane" and rec.axis is not None:
+        if any(d.sub != "align" and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
+            raise NotKnown("moving a plane that a dimension holds", "Change the dimension's parameter")
+        rec.bubble, rec.free = [[p[i] + by._v[i] for i in range(3)] for p in (rec.bubble, rec.free)]
+        rec.pos = rec.bubble[rec.axis]
+        sim.state.stale = True
+        return
     if rec.cls != "FamilyInstance":
         raise NotKnown("moving a " + rec.cls)
     if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):

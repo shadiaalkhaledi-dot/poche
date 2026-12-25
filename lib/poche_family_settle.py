@@ -2,11 +2,16 @@
 """Small questions that only Revit can answer. Asked before a build, in the empty family, answered in its report.
 
 ask() tries a few formulas. hollow() builds a small tube with the family engine, tests it and undoes it.
+circles() draws a round part with a round hole, locks the hole's centre to a plane and moves the plane.
 Everything is rolled back, so the family stays as it was. A question that fails is an answer too.
 
 Calls checked against Poché's Revit 2025 reference: FamilyManager: AddParameter SetFormula NewType CurrentType,
-FamilyType: AsInteger, Transaction, SubTransaction
+FamilyType: AsInteger, Transaction, SubTransaction, Arc.Create Center, FamilyItemFactory: NewExtrusion NewAlignment
+NewReferencePlane, Extrusion.Sketch, Sketch.GetAllElements, CurveElement: GeometryCurve CenterPointReference,
+BuiltInParameter.ARC_CENTER_MARK, CylindricalFace.Origin, ElementTransformUtils.MoveElement
 """
+import math
+
 from pyrevit import DB
 
 STEP = u"which way roundup( ) and rounddown( ) go when the value lands exactly on a step"
@@ -54,6 +59,100 @@ def one(doc, a, b, formula):
         return first_line(ex)
     finally:
         trial.RollBack()
+
+
+# ------------------------------------------------------------------ can a round hole follow a plane?
+MM = 304.8
+ROUND = u"whether a script can draw a round hole and lock its centre to a plane"
+OUTER, HOLE, LONG, AT, BY = 40.0, 8.0, 20.0, 15.0, 5.0             # mm: two radii, the length, where the hole is, how far it goes
+
+
+def circles(doc):
+    """the same rows as ask(). Two ways to draw a circle, each tried by itself and undone."""
+    out = []
+    whole = DB.Transaction(doc, "Poche: round hole")
+    try:
+        whole.Start()
+        for way, parts in ((u"one full circle", 1), (u"two half circles", 2)):
+            trial = DB.SubTransaction(doc)
+            trial.Start()
+            try:
+                round_hole(doc, way, parts, out)
+            except Exception as ex:
+                out.append({"settles": ROUND, "asked": u"the rest, with " + way, "expected": u"no error", "answer": first_line(ex)})
+            finally:
+                trial.RollBack()
+    except Exception as ex:
+        out.append({"settles": ROUND, "asked": u"all of it", "expected": u"no error", "answer": first_line(ex)})
+    finally:
+        if whole.GetStatus() == DB.TransactionStatus.Started:
+            whole.RollBack()
+    return out
+
+
+def round_hole(doc, way, parts, out):
+    def told(asked, expected, answer):
+        out.append({"settles": ROUND, "asked": u"%s, drawn as %s" % (asked, way), "expected": expected, "answer": answer})
+    make = doc.FamilyCreate
+    view = [v for v in DB.FilteredElementCollector(doc).OfClass(DB.View)
+            if v.ViewType == DB.ViewType.FloorPlan and not v.IsTemplate][0]
+    plane = make.NewReferencePlane(DB.XYZ(AT / MM, -100 / MM, 0), DB.XYZ(AT / MM, 100 / MM, 0), DB.XYZ.BasisZ, view)
+    loops = DB.CurveArrArray()
+    for radius, x in ((OUTER, 0.0), (HOLE, AT)):
+        loop, turn = DB.CurveArray(), 2 * math.pi / parts
+        for i in range(parts):
+            loop.Append(DB.Arc.Create(DB.XYZ(x / MM, 0, 0), radius / MM, i * turn, (i + 1) * turn, DB.XYZ.BasisX, DB.XYZ.BasisY))
+        loops.Append(loop)
+    sketch = DB.SketchPlane.Create(doc, DB.Plane.CreateByNormalAndOrigin(DB.XYZ.BasisZ, DB.XYZ.Zero))
+    solid = make.NewExtrusion(True, loops, sketch, LONG / MM)
+    doc.Regenerate()
+    volume, before = measure(solid)
+    want = math.pi * (OUTER ** 2 - HOLE ** 2) * LONG
+    told(u"a round part with a round hole", u"a hole",
+         u"a hole" if abs(volume - want) < 0.005 * want else u"no hole: its volume is %.0f mm3, not %.0f" % (volume, want))
+
+    arcs = [doc.GetElement(i) for i in solid.Sketch.GetAllElements()]
+    arcs = [a for a in arcs if isinstance(a, DB.CurveElement) and isinstance(a.GeometryCurve, DB.Arc)
+            and abs(a.GeometryCurve.Center.X * MM - AT) < 0.01]
+    centres, answer = [a.CenterPointReference for a in arcs], u"yes"
+    if not arcs or None in centres:
+        for a in arcs:
+            a.get_Parameter(DB.BuiltInParameter.ARC_CENTER_MARK).Set(1)
+        doc.Regenerate()
+        centres = [a.CenterPointReference for a in arcs]
+        answer = u"only with Center Mark Visible on" if arcs and None not in centres else u"no"
+    told(u"does the hole's centre have a reference", u"yes", u"%s (%d arcs in the sketch)" % (answer, len(arcs)) if answer == u"no" else answer)
+    if answer == u"no":
+        return
+
+    refused, locked = [], 0
+    for c in centres:
+        try:
+            lock = make.NewAlignment(view, plane.GetReference(), c)
+            if not lock.IsLocked:
+                lock.IsLocked = True
+            locked += 1
+        except Exception as ex:
+            refused.append(first_line(ex))
+    told(u"locks on the hole's centre", len(centres), u"%d. %s" % (locked, refused[0]) if refused else locked)
+    if not locked:
+        return
+    doc.Regenerate()
+    DB.ElementTransformUtils.MoveElement(doc, plane.Id, DB.XYZ(BY / MM, 0, 0))
+    doc.Regenerate()
+    after = measure(solid)[1]
+    told(u"the plane moved %g mm. The outside and the hole moved" % BY, u"0 and %g mm" % BY,
+         u"%g and %g mm" % (round(min(after) - min(before), 2) + 0.0, round(max(after) - max(before), 2) + 0.0))
+
+
+def measure(solid):
+    """(volume in mm3, where on X the centre of each round face is, in mm)."""
+    volume, centres = 0.0, []
+    for body in solid.get_Geometry(DB.Options()):
+        if isinstance(body, DB.Solid) and body.Volume > 0:
+            volume += body.Volume * MM ** 3
+            centres += [f.Origin.X * MM for f in body.Faces if isinstance(f, DB.CylindricalFace)]
+    return volume, centres
 
 
 def first_line(ex):

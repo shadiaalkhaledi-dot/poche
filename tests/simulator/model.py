@@ -129,13 +129,16 @@ def main_axis(n):
 
 
 # ------------------------------------------------------------------ solids
-def arc_points(a, b, mid, steps=48):
-    """points along an arc from a to b through mid (all in one plane)."""
+def arc_centre(a, b, mid):
     u, v = sub(mid, a), sub(b, a)
     n = cross(u, v)
     d = 2.0 * dot(n, n)
-    c = [a[i] + (dot(v, v) * cross(n, u)[i] - dot(u, u) * cross(n, v)[i]) / d for i in range(3)]
-    n = unit(n)
+    return [a[i] + (dot(v, v) * cross(n, u)[i] - dot(u, u) * cross(n, v)[i]) / d for i in range(3)]
+
+
+def arc_points(a, b, mid, steps=48):
+    """points along an arc from a to b through mid (all in one plane)."""
+    c, n = arc_centre(a, b, mid), unit(cross(sub(mid, a), sub(b, a)))
     r = sub(a, c)
     s = cross(n, r)
     end = math.atan2(dot(sub(b, c), s), dot(sub(b, c), r)) % (2 * math.pi)
@@ -222,7 +225,7 @@ def faces(rec):
         for i in range(n):
             a, b = loop["v"][i], loop["v"][(i + 1) % n]
             if loop["mid"][i] is not None:
-                out.append(("CylindricalFace", ("side", rec.id, k, i), None, None))
+                out.append(("CylindricalFace", ("side", rec.id, k, i), None, arc_centre(a, b, loop["mid"][i])))
                 continue
             normal = [c * turn for c in unit(cross(sub(b, a), rec.n))]
             out.append(("PlanarFace", ("side", rec.id, k, i), normal, [a[j] + rec.n[j] * rec.start for j in range(3)]))
@@ -416,6 +419,11 @@ def follow(state, note):
                 if abs(loop["v"][i][axis] - pos) > TOL:
                     loop["v"][i][axis] = pos
                     rec.moved = True
+        elif b[0] == "centre":                       # a circle moves whole
+            loop = rec.loops[b[2]]
+            by = pos - arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[axis]
+            for p in loop["v"] + loop["mid"]:
+                p[axis] += by
         elif b[0] == "curve":
             for end in (rec.a, rec.b):
                 end[axis] = pos

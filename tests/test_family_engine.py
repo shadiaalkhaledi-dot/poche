@@ -164,6 +164,7 @@ newer["sizes"]["Arm Length"]["value"] = 55
 breaks_with("The recipe says 55", newer)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["arrays"] = [{"name": "Row"}]
+assert R.not_built_yet({"kind": "3d", "parameters": [], "solids": [{"profile": [], "holes": [{"centre": {}}]}]}) == ["round outlines"]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
