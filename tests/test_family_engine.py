@@ -542,6 +542,9 @@ assert fine(r) and (taken(r, "an edge"), taken(r, "a line in the sketch")) == (0
 r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith(("GetDependentElements", "Edge.GetEndPointReference")) else None))
 assert r["result"] == "FAIL" and "Lock Skin/side 4 NOT HELD" in report.as_text(r) and "can't reach over" in report.as_text(r), report.as_text(r)
 assert [x for x in r["log"] if x["what"] == "Extra hold refused, by the end of a line in the sketch: No." and x["name"] == "Clip/corner 1, X"], report.as_text(r)
+# a size that leaves the clip a side Revit can't draw is a size that breaks
+r = draw_fills(change=lambda r: r["sizes"]["Clip Leg"].update({"min": r["sizes"]["Fillet"]["value"] + 0.5}))
+assert "a fill has a side of 0.5 mm" in report.as_text(r), report.as_text(r)
 # a fill gives nothing any more once its border is invisible: only noted. A type that isn't masking is made so first
 r = draw_fills(lambda sim: (setattr(sim, "no_edges", "border"), [setattr(t, "masking", False) for t in sim.state.all("FilledRegionType")]))
 assert fine(r) and not r["refused"], report.as_text(r)

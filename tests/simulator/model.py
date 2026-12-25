@@ -528,16 +528,21 @@ def bend_again(state, rec, before, note, held=None):
     rec.mid = [(rec.a[i] + rec.b[i]) / 2.0 + way[i] * (radius - math.sqrt(radius ** 2 - half ** 2)) for i in range(3)]
 
 
-def check_solids(state):
-    for rec in state.all("Extrusion"):
-        if rec.end - rec.start < SHORT:
-            raise SizeError("a solid is %.4g mm thick. Revit's smallest edge is about 0.78 mm" % ((rec.end - rec.start) / MM))
+def check_edges(state):
+    """no edge of a solid or a fill, and no line, shorter than Revit's smallest."""
+    def check(what, size):
+        if size < SHORT:
+            raise SizeError("%s of %.4g mm. Revit's smallest edge is about 0.78 mm" % (what, size / MM))
+    for rec in state.all("Extrusion", "FilledRegion"):
+        solid = rec.cls == "Extrusion"
+        if solid:
+            check("a solid has a depth", rec.end - rec.start)
         for loop in rec.loops:
-            n = len(loop["v"])
-            for i in range(n):
-                e = length(sub(loop["v"][(i + 1) % n], loop["v"][i]))
-                if e < SHORT:
-                    raise SizeError("a solid has an edge of %.4g mm. Revit's smallest edge is about 0.78 mm" % (e / MM))
+            for i, a in enumerate(loop["v"]):
+                check("a solid has an edge" if solid else "a fill has a side", length(sub(loop["v"][(i + 1) % len(loop["v"])], a)))
+    for rec in state.all("DetailLine"):
+        if hasattr(rec, "a"):                        # the lines of a fill's sketch are its sides
+            check("a line has a length", length(sub(rec.b, rec.a)))
 
 
 # ------------------------------------------------------------------ arrays and nested parts
@@ -643,5 +648,5 @@ def regenerate(state, note):
                 setattr(rec, attr, rec.settings[key])
     follow(state, note)
     spread_arrays(state, note)
-    check_solids(state)
+    check_edges(state)
     state.stale = False
