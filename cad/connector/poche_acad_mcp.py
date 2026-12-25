@@ -40,7 +40,7 @@ mcp = FastMCP("poche-autocad")
 UNITS = {0: "unitless", 1: "inches", 2: "feet", 4: "millimetres", 5: "centimetres", 6: "metres"}
 
 
-# ---- AutoCAD plumbing (same approach as yyc-autocad) ------------------------------
+# ---- AutoCAD plumbing (same approach as an earlier script) ------------------------------
 def _acad():
     pythoncom.CoInitialize()
     try:
@@ -126,7 +126,7 @@ def _need_poche(doc):
 
 
 def _pattern(example):
-    """'M74C01' -> '@##@##' (wcmatch), same rule as poche:pattern."""
+    """'B12C01' -> '@##@##' (wcmatch), same rule as poche:pattern."""
     out = ""
     for c in example:
         if c.isdigit():
@@ -200,7 +200,7 @@ def export_rooms(number_example: str, number_layer: str, grid1: str, x1: float, 
                  grid2: str, x2: float, y2: float, level: str = "", name_layer: str = "",
                  match: str = "Both", out_path: str = "", drawing: str = "", name_distance: float = 0) -> dict:
     """Write the Poché rooms file for Revit (Poché > Rooms from CAD > Place Rooms).
-    number_example: one real room number (e.g. 'M74C01'); its pattern finds the others.
+    number_example: one real room number (e.g. 'B12C01'); its pattern finds the others.
     number_layer: the layer of the room numbers (see text_layers). match: Both | Layer | Pattern.
     grid1/grid2: grid names as in Revit, e.g. 'A/86', with their intersection points x1,y1 / x2,y2
     (from pick_point). name_layer: optional room-name layer; each number gets the nearest name.

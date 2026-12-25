@@ -7,7 +7,7 @@
 ;;;
 ;;; POCHEROOMS
 ;;;   1. Pick ONE room number (it can sit inside a block or xref).
-;;;      Poché learns its layer and its pattern (M74C01 -> letter digit digit
+;;;      Poché learns its layer and its pattern (B12C01 -> letter digit digit
 ;;;      letter digit digit) and finds every room number like it, inside
 ;;;      blocks too.
 ;;;   2. Optional: pick ONE room name; each number gets the nearest name.
@@ -21,7 +21,7 @@
 ;;; ==========================================================================
 
 (defun poche:pattern (s / i c out)
-  ;; "M74C01" -> "@##@##" (wcmatch); other characters escaped
+  ;; "B12C01" -> "@##@##" (wcmatch); other characters escaped
   (setq out "" i 1)
   (while (<= i (strlen s))
     (setq c (substr s i 1))

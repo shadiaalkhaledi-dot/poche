@@ -39,5 +39,5 @@ python3 tests/test_scripts.py      # the rules above
 for t in tests/test_*.py; do python3 "$t"; done
 node tests/test_engines.js         # Sheet Clash page engines
 ```
-Then commit, bundle, and update the copy in `C:\Users\salkhaledi\Claude\Datum\Poche.extension`.
+Then commit, bundle, and update the copy in `C:\Users\<you>\...\Poche.extension`.
 New trap found? Add a row here, add a check to `tests/test_scripts.py`, and add it to the About page.

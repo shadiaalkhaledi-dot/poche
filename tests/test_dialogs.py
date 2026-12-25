@@ -233,12 +233,12 @@ def build(w):
     w.text_tb.Text = u""
     click(w.FindName("chip_0_1"))      # BBB
     click(w.FindName("chip_1_0"))      # PCN
-    w.text_tb.Text = w.text_tb.Text + u"- 105"
+    w.text_tb.Text = w.text_tb.Text + u"- 214"
     click(w.ok_b)
 
 
 SCRIPT.append(build)
-assert D.ask_text(u"Rename print set", u"New name", default=u"old", chips=chips) == u"BBB PCN - 105"
+assert D.ask_text(u"Rename print set", u"New name", default=u"old", chips=chips) == u"BBB PCN - 214"
 SCRIPT.append(lambda w: (setattr(w.text_tb, "Text", u"   "), click(w.ok_b)))
 assert D.ask_text(u"T", u"p") is None
 SCRIPT.append(lambda w: (setattr(w.text_tb, "Text", u""), click(w.ok_b)))
@@ -249,7 +249,7 @@ print("ASK + CHIPS PASSED")
 
 # ---- pick (single): filter, arrows, enter --------------------------------------------
 rows = [(u"r%d" % i, u"%d" % i, d, u"2026-0%d-01" % (i % 9 + 1))
-        for i, d in enumerate([u"PCN 158", u"90% REVIEW - ZONE A", u"PCN-154", u"CONFORMANCE (IFC)", u"SI 52.1"])]
+        for i, d in enumerate([u"PCN 212", u"90% REVIEW - ZONE A", u"PCN-215", u"CONFORMANCE (IFC)", u"SI 61.1"])]
 
 
 def single(w):
@@ -320,22 +320,22 @@ print("XAML CHECKS PASSED (%d windows)" % len(SHOWN))
 
 # ---- fill_in: prefix per sheet collection --------------------------------------------
 def fill(w):
-    assert w.in_0.Text == u"WT9C"                       # default shows
-    assert w.ex_0.Text == u"e.g. WT9C - LEVEL 2", w.ex_0.Text
-    w.in_1.Text = u"  WT12C "
-    assert w.ex_1.Text == u"e.g. WT12C - LEVEL 2"
+    assert w.in_0.Text == u"QT5C"                       # default shows
+    assert w.ex_0.Text == u"e.g. QT5C - LEVEL 2", w.ex_0.Text
+    w.in_1.Text = u"  QT6C "
+    assert w.ex_1.Text == u"e.g. QT6C - LEVEL 2"
     assert w.ex_2.Text == u"e.g. Left as it is"
     press(w, Key.Enter)
 
 
 SCRIPT.append(fill)
 import poche_viewnames as VN          # noqa: E402
-got = D.fill_in([(u"c9", u"90% REVIEW - ZONE 9C", u"3 sheets · 5 views", u"WT9C"),
+got = D.fill_in([(u"c9", u"90% REVIEW - ZONE 5C", u"3 sheets · 5 views", u"QT5C"),
                  (u"c12", u"90% REVIEW & <12C>", u"1 sheet · 1 view", None),
                  (u"none", u"(no sheet collection)", u"", u"")],
                 u"Prefix for each sheet collection", message=u"m",
                 example=lambda k, t: u"e.g. " + VN.example(t, u"LEVEL 2"))
-assert got == {u"c9": u"WT9C", u"c12": u"WT12C", u"none": u""}, got
+assert got == {u"c9": u"QT5C", u"c12": u"QT6C", u"none": u""}, got
 SCRIPT.append(lambda w: click(w.no_b))
 assert D.fill_in([(u"a", u"A", None, None)], u"T") is None
 print("FILL_IN PASSED")
@@ -352,15 +352,15 @@ part = src[src.index("# ---- 3. one window"):src.index("win = CreateWindow()")]
 SYSX = N.system_from_rows([["code", "AAA", "Alpha", "ALPHA SET", "", ""],
                            ["code", "BBB", "Bravo", "STAGE B", "", ""]], N.empty_system())
 ns = dict(D=D, N=N, P=P, system=SYSX, system_source=u"schedule", notes=[u"sheet collection 'ALPHA SET'"],
-          prefix=u"AAA PCN", item=u"105", existing={u"aaa pcn - 106": object()},
+          prefix=u"AAA PCN", item=u"214", existing={u"aaa pcn - 106": object()},
           cols=collections.Counter({u"ALPHA SET": 3}),
-          rev=types.SimpleNamespace(SequenceNumber=158, RevisionDate=u"2026-12-18", Description=u"PCN 105"),
+          rev=types.SimpleNamespace(SequenceNumber=212, RevisionDate=u"2026-12-18", Description=u"PCN 214"),
           sheets=[types.SimpleNamespace(SheetNumber=u"A-%03d" % i) for i in range(20)])
 exec(part, ns)
 
 
 def create(w):
-    assert w.preview_tb.Text == u"AAA PCN - 105", w.preview_tb.Text
+    assert w.preview_tb.Text == u"AAA PCN - 214", w.preview_tb.Text
     assert w.FindName("chip_0_0").Tag == u"on" and w.FindName("chip_1_0").Tag == u"on"   # AAA, PCN lit
     assert u"ALPHA SET (3)" in w.sheets_tb.Text and u"…" in w.sheets_tb.Text
     click(w.FindName("chip_0_1"))                       # BBB replaces AAA
@@ -379,7 +379,7 @@ def create(w):
     press(w, Key.Enter)                                 # disabled: nothing happens
     assert not w.closed
     w.name_tb.Text = u"107"
-    w.desc_tb.Text = u"Elevator"
+    w.desc_tb.Text = u"Stair"
     assert w.create_b.Content == u"Create print set"
     click(w.create_b)
 
@@ -387,13 +387,13 @@ def create(w):
 SCRIPT.append(create)
 win = ns["CreateWindow"]()
 win.ShowDialog()
-assert win.result == u"AAA PCN - 107 Elevator", win.result
+assert win.result == u"AAA PCN - 107 Stair", win.result
 
-ns.update(system=None, system_source=None, prefix=u"", item=u"PCN-133", cols=collections.Counter())
+ns.update(system=None, system_source=None, prefix=u"", item=u"PCN-211", cols=collections.Counter())
 exec(part, ns)
 SCRIPT.append(lambda w: (w.FindName("chip_0_0") is None or (_ for _ in ()).throw(AssertionError()),
                          click(w.create_b)))
 win = ns["CreateWindow"]()
 win.ShowDialog()
-assert win.result == u"PCN-133", win.result
+assert win.result == u"PCN-211", win.result
 print("CREATE FROM REVISION WINDOW PASSED")

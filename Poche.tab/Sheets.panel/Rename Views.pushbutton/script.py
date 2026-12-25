@@ -19,7 +19,7 @@ API used, checked against Revit API 25.5 (dll2llm, 9 Dec 2026):
 """
 __title__ = "Rename\nViews"
 __doc__ = (u"Renames the views on your sheets so each collection's views carry its package tag, in the form the "
-           u"project already uses (CD_TP2_<name> or TP2 - <name>), with one tag per sheet collection typed in a table. Each view's current name is copied into Title on Sheet first "
+           u"project already uses (CD_PK3_<name> or PK3 - <name>), with one tag per sheet collection typed in a table. Each view's current name is copied into Title on Sheet first "
            u"(only where Title on Sheet is empty), so the sheets print exactly as before.\n\n"
            u"Use when: tidying the Project Browser so views sort by package, before an issue or a handover.\n"
            u"Changes in the model: view names, and Title on Sheet where it was empty. One undo step, after a preview.")

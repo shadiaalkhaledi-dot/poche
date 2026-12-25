@@ -41,7 +41,7 @@ An .xlsx (or .csv) named exactly as "Plan to write" above, in the same folder.
 One row per set, columns in this order:
   id | current_name | new_name | action | group | reason
 - id: the set id from the snapshot. Matching is by id, never by name.
-- action: keep, rename or delete.   group: e.g. "CPBS · PCN".   reason: one short line.
+- action: keep, rename or delete.   group: e.g. "HALL · PCN".   reason: one short line.
 Rules Organize enforces: names unique (case-insensitive) after the change; no \\ : {{ }} [ ] | ; < > ? ` ~
 in names; sets not in the plan are kept. Organize applies only what the plan says.
 

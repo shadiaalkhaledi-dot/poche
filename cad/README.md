@@ -49,5 +49,5 @@ Tools: `status`, `drawings`, `text_layers` (which layer holds the room numbers),
 #ref,A/86,<x>,<y>
 #ref,K/74,<x>,<y>
 number,name,x,y,layer
-M74C01,MECH,-242788.1,-47744.2,A-FLOR-RMNM
+B12C01,MECH,-242788.1,-47744.2,A-FLOR-RMNM
 ```
