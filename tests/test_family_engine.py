@@ -533,9 +533,13 @@ r, sim = hang(three_ways)
 assert r["result"] == "BROKE" and r["break"]["undone"] and r["break"]["error"].startswith(
     "Every way was refused. relabelled: Reason A. cleared, then relabelled: Reason B. left loose"), r["break"]
 assert "Reason B." in report.as_text(r)
-# an opening that doesn't follow stops the build where it is first seen, and is a fault at every size if it starts later
+# an opening that doesn't follow is named side by side, the build carries on to learn the rest, and is undone
 r, sim = hang(lambda sim: setattr(sim, "stuck", True))
-assert r["result"] == "BROKE" and "left of the template's wall opening is at -400.000 mm" in r["break"]["error"], report.as_text(r)
+assert r["result"] == "BROKE" and r["break"]["undone"] and [x["item"] for x in r["refused"]] == [
+    "wall opening, left", "wall opening, right", "wall opening, top"], report.as_text(r)
+assert len(r["cases"]) > 10 and all(c["faults"] for c in r["cases"] if not c.get("skipped")), report.as_text(r)      # the rest still ran
+assert "Template has dimension: Height, between Same Name (8), something else" in report.as_text(r) or [m for m in r["log"] if m["name"] ==
+    "Height, between Same Name (8), something else"], [m["name"] for m in r["log"]]
 
 
 def stuck_later(sim):

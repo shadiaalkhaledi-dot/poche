@@ -326,9 +326,12 @@ class Build(object):
         styles = [(self.style_of(e), e) for e in self.all(DB.CurveElement) if isinstance(e, DB.SymbolicCurve)]
         self.old_lines = [(style, e) for style, e in styles if style in drop]
         self.note(TEMPLATE + u"wall opening", u"", **self.opening_now())
+        names = dict((e.Id.ToString(), u"%s (%s)" % (name_of(e), is_reference(e))) for e in self.all(DB.ReferencePlane))
         for d in self.all(DB.Dimension):
             if label_of(d) is not None or is_equal(d):
-                self.note(TEMPLATE + u"dimension", u"equal" if label_of(d) is None else label_of(d).Definition.Name)
+                self.note(TEMPLATE + u"dimension", u"%s, between %s" % (
+                    u"equal" if label_of(d) is None else label_of(d).Definition.Name,
+                    u", ".join(sorted(names.get(i, u"something else") for i in holds(d)))))
         if drop and styles and not self.old_lines:
             self.refused.append({"call": u"the template's lines", "line": None, "step": self.step, "error": u"None is on %s. They are on: %s." % (
                 u", ".join(drop), u", ".join(sorted(set(style or u"no subcategory" for style, _ in styles)))),
@@ -628,9 +631,12 @@ class Build(object):
             self.note(u"The template's dimension '%s', %s%s" % (before, done, refused), size, value=goal)
         edges = self.opening_now()
         for name, word in sorted(given.items()):
-            if abs(edges[word] - self.at[name][1]) > NEAR:
-                raise BuildError(u"The %s of the template's wall opening is at %.3f mm. It should have followed '%s' to %.3f." % (
-                    word, edges[word], name, self.at[name][1]))
+            self.attempt(u"wall opening, " + word, lambda: self.followed(name, word, edges[word]))
+
+    def followed(self, name, word, now):
+        if abs(now - self.at[name][1]) > NEAR:
+            raise BuildError(u"The %s of the template's wall opening is at %.3f mm. It should have followed '%s' to %.3f." % (
+                word, now, name, self.at[name][1]))
 
     def planes_at(self, names, when):
         for n in names:
