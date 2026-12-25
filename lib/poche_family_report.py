@@ -61,7 +61,7 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
     elif where != "revit":
         result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
     else:
-        whole = cases and not refused and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        whole = cases and not refused and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
         result = PASSED if whole else INCOMPLETE
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
@@ -136,6 +136,10 @@ def as_text(r):
         for c in r["cases"]:
             if c.get("skipped"):
                 out.append(u"- SKIPPED %s: %s" % (c["name"], c["skipped"]))
+        bare = [c["name"] for c in r["cases"] if c.get("no_answers")]
+        if bare:
+            out.append(u"- FORMULAS NOT CHECKED at %d sizes, because Revit gave no answers to compare with: %s" % (
+                len(bare), u", ".join(bare[:8]) + (u" and more" if len(bare) > 8 else u"")))
     if r["locks"]:
         out += [u"", u"LOCKS (%d)" % len(r["locks"])]
         for l in r["locks"]:

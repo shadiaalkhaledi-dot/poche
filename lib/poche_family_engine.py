@@ -370,7 +370,8 @@ class Build(object):
 
     def ask_answers(self, todo):
         """what every formula gives at every test size, before anything is drawn. The tests compare with it, so a
-        formula that Revit drops later is noticed whatever Revit says about it."""
+        formula that Revit drops later is noticed whatever Revit says about it. Asking must never stop a build: a size
+        without its answers is marked in the tests, and then the result can't be PASS."""
         for case in R.cases(self.recipe, self.family):
             if case["skipped"]:
                 continue
@@ -381,10 +382,10 @@ class Build(object):
                 for name in [p["name"] for p in self.family["parameters"] if p["name"] in sizes and p["kind"] != u"text"]:
                     self.set(name, sizes[name])
                 self.doc.Regenerate()
-                self.answers[case["name"]] = dict((p["name"], self.read(p["name"])) for p in todo)
-            except Exception as ex:                  # the test of this size will say what is wrong with it
-                if own_mistake(ex):
-                    raise
+                got = dict((p["name"], self.read(p["name"])) for p in todo)
+                if None not in got.values():
+                    self.answers[case["name"]] = got
+            except Exception as ex:
                 self.note(u"No formula answers for " + case["name"], first_line(ex))
 
     def look_back(self, p, when):
@@ -832,8 +833,7 @@ class Build(object):
             self.start(12, t["name"])
             self.fm.NewType(t["name"])
             for name in sorted(t["set"]):
-                self.item = u"%s, %s" % (t["name"], name)
-                self.set(name, R.plain(t["set"][name]))
+                self.attempt(u"%s, %s" % (t["name"], name), lambda name=name: self.set(name, R.plain(t["set"][name])))
             self.note(u"Type", t["name"])
         self.fm.CurrentType = first
         self.item = u"checking the list of types"
@@ -882,6 +882,8 @@ class Build(object):
         for name, v in sorted(case["set"].items()):
             if abs(params[name] - v) > NEAR:
                 faults.append(u"%s was set to %s but is %s." % (name, flat(v), flat(params[name])))
+        if R.formulas(self.family) and case["name"] not in self.answers:
+            row["no_answers"] = True
         for name, v in sorted(self.answers.get(case["name"], {}).items()):
             if abs(params[name] - v) > NEAR:
                 faults.append(u"%s is %s. Its formula gives %s at this size." % (name, flat(params[name]), flat(v)))

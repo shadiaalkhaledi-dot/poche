@@ -205,6 +205,9 @@ def left_open(r):
     out = []
     if r["refused"]:
         out.append(u"%d settings have to be made by hand (see the report)" % len(r["refused"]))
+    bare = [c for c in r["cases"] if c.get("no_answers")]
+    if bare:
+        out.append(u"the formulas could not be checked at %d sizes" % len(bare))
     loose = [l for l in r["locks"] if l["held"] < l["tests"] or not l["tests"]]
     if loose:
         out.append(u"%d locks could not be checked" % len(loose))

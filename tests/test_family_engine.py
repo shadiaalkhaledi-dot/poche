@@ -277,6 +277,30 @@ def unreadable(sim):
     sim.deny = lambda member, args: "No." if member == "FamilyManager.get_Parameter" and args == ("Centre Formula",) else None
 r = with_revit(unreadable)
 assert fine(r) and "It could not be read: No." in report.as_text(r), report.as_text(r)
+
+
+# the two together: the formula is dropped in silence, and there was nothing to compare it with
+def no_answers(sim):
+    drops("keeps its text", 9)(sim)
+    sim.deny = lambda member, args: "No." if member == "Document.Regenerate" and sim.state.param_named("Centre Formula") and \
+        not sim.state.all("Extrusion") and sim.state.param_named("Centre Formula").formula else None
+r = with_revit(no_answers)
+assert len([c for c in r["cases"] if c.get("no_answers")]) == 12 and "FORMULAS NOT CHECKED at 12 sizes" in report.as_text(r), report.as_text(r)
+again = report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"])
+assert not r["break"] and again["result"] == "INCOMPLETE" and report.make_report("revit", "x", "", {}, cases=[
+    dict(c, no_answers=False) for c in r["cases"]], locks=r["locks"])["result"] == "PASS"
+
+# one size of one type refused: every test still runs, so the report shows the rest too
+def one_size(sim):
+    seen = []
+
+    def deny(member, args):
+        seen.append(member)
+        after = seen[len(seen) - seen[::-1].index("FamilyManager.NewType"):] if seen.count("FamilyManager.NewType") == 2 else []
+        return "No." if member == "FamilyManager.Set" and after.count(member) == 1 else None
+    sim.deny = deny
+r = with_revit(one_size, panel["name"], ((bracket["name"], finished),))
+assert r["result"] == "BROKE" and [x["step"] for x in r["refused"]] == ["types"] and len(r["cases"]) > 12, report.as_text(r)
 print("FORMULA READ BACK PASSED (kept, set again, dropped, dropped in silence, and not readable)")
 
 
