@@ -135,15 +135,27 @@ try:
             assert line % way in page, page
 
     # a trial that can't even start doesn't cost the build
-    other = os.path.join(tempfile.mkdtemp(dir=work), "lib")
-    shutil.copytree(build_family.LIB, other)
-    path = os.path.join(other, "poche_family_settle.py")
-    with io.open(path, encoding="utf-8") as f:
-        text = f.read().replace("def tube(category", "def tube(nothing, category")
-    with io.open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-    page = press([0, bracket["name"], True], lib=other)[1]
+    def changed(old, new):
+        """a copy of lib/ with one thing in poche_family_settle.py changed."""
+        other = os.path.join(tempfile.mkdtemp(dir=work), "lib")
+        shutil.copytree(build_family.LIB, other)
+        path = os.path.join(other, "poche_family_settle.py")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read()
+        assert text.count(old) == 1, old
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new))
+        return other
+    page = press([0, bracket["name"], True], lib=changed("def tube(category", "def tube(nothing, category"))[1]
     assert "the trial itself failed" in page and "all 12 test sizes passed" in page, page[:3000]
+
+    # and nothing is built on a trial that can't be undone
+    for old, new, words in (("return out, undone\n\n\ndef one(", "return out, False\n\n\ndef one(", "The test questions"),
+                            ("return out, undone\n\n\ndef round_hole(", "return out, False\n\n\ndef round_hole(", "round hole"),
+                            ('"undone": r["break"]["undone"] if r["break"] else True', '"undone": False', "hollow tube")):
+        page, files, state = press([0, bracket["name"], True], lib=changed(old, new))[1:]
+        assert words in page and "could not be undone, so nothing was built" in page and len(files) == 2, page[:2000]
+        assert "Close it without saving" in page and not state.all("Extrusion"), page[:2000]
 
     # Revit's own words reach the report, and an error undoes the build without a window
     def complains(kind):
@@ -154,9 +166,33 @@ try:
             sim.deny = post
         return prepare
     page = press([0, bracket["name"], True], prepare=complains("Error"))[1]
-    assert "Not built." in page and "ERROR: Constraints are not satisfied." in page and "Nothing in the family was changed." in page, page[:3000]
+    assert "Not built." in page and "ERROR: Constraints are not satisfied. (Dimension " in page and "Nothing in the family was changed." in page, page[:3000]
     page = press([0, bracket["name"], True], prepare=complains("Warning"))[1]
-    assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied." in page
+    assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied. (Dimension " in page
+
+    # a rollback never shows Revit's window, whatever went wrong before it
+    seen = []
+
+    def grumbles(sim):
+        def post(member, args):
+            if member.endswith("NewReferencePlane") and not [p for p in sim.state.params.values() if p.name == "Arm Length"]:
+                sim.posted = [("Error", "Constraints are not satisfied.")]
+        sim.deny = post
+        seen.append(sim)
+    page = press([0, bracket["name"], True], prepare=grumbles)[1]
+    assert "all 12 test sizes passed" in page and not seen[0].windows, seen[0].windows
+
+    # Revit dies in the middle: the progress file says where. A folder that can't be written to stops nothing
+    folder = tempfile.mkdtemp(dir=work)
+    say = run.Progress(os.path.join(folder, "new", "folder"), "x in progress.txt")
+    say("one")
+    say("two")
+    with io.open(say.path, encoding="utf-8") as f:
+        assert [line.split("  ")[1].strip() for line in f] == ["one", "two"]
+    say.done()
+    assert not os.path.exists(say.path)
+    say.done()
+    run.Progress(put(folder, "a file.txt", {}), "x.txt")("this folder is a file")
 
     # everything that has to stop it before anything is made
     def stops(title, answers, **more):

@@ -290,6 +290,7 @@ class Sim(object):
         self.dynamo_open = None
         # what a test makes Revit do: refuse a call, or have something to say when a change is kept
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None
+        self.windows = []                   # what Revit showed in its own window
         self.posted = []                    # [(severity, text)] at the next Commit
         self.window = "cancel"              # what the person presses when nobody listens: cancel or remove constraints
 

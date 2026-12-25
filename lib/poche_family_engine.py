@@ -19,7 +19,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
-  Transaction, SubTransaction, Document.Regenerate
+  Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
+  SubTransaction  Document.Regenerate
 """
 import math
 import sys
@@ -121,10 +122,13 @@ class Build(object):
         self.kept = []                               # [(what, element, how it holds)] to check again at the very end
         self.said = []                               # Revit's own messages, when the caller listens for them
         self.level_way = 0                           # which of the two references of the level works
+        self.say = None                              # say(text) notes where the build is, in case Revit dies
 
     # -------------------------------------------------------------- small helpers
     def start(self, step, item=u""):
         self.step, self.item = STEPS[step - 1], item
+        if self.say:
+            self.say(u"step %d, %s: %s" % (step, self.step, item))
 
     def note(self, what, name, **numbers):
         """one line of the build log: the step, what was made, its name, its measured numbers in mm."""
@@ -137,6 +141,17 @@ class Build(object):
     def xyz(self, point):
         """a point given in mm."""
         return DB.XYZ(point[0] / MM, point[1] / MM, point[2] / MM)
+
+    def names(self):
+        """{element id as text: what the recipe calls it}, for messages in which Revit names elements by number."""
+        out = {}
+        for what, e in [(u"plane " + n, e) for n, e in self.plane.items()] + [(n, x[2]) for n, x in self.solids.items()] + [
+                (n, x[1]) for n, x in self.nested.items()] + [(what, e) for what, e, _ in self.kept]:
+            try:
+                out[e.Id.ToString()] = what
+            except Exception:                        # one that Revit has thrown away has no name to give
+                continue
+        return out
 
     def view(self, axis):
         return self.front if axis == u"Z" else self.plan
@@ -1041,27 +1056,43 @@ def lost(kept):
     return out
 
 
-def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None, listen=None, trial=False):
+def undo(change):
+    """undo a whole transaction without Revit showing what went wrong in it. False if it is still there."""
+    try:
+        status = change.RollBack(change.GetFailureHandlingOptions().SetClearAfterRollback(True))
+    except Exception:
+        if change.GetStatus() != DB.TransactionStatus.Started:
+            raise
+        status = change.RollBack()
+    return status == DB.TransactionStatus.RolledBack
+
+
+def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None, listen=None, trial=False, say=None,
+          stop=None):
     """build one family and return its report (poche_family_report). Never raises for a failed build.
-    listen(transaction, list) writes Revit's own messages into the list (poche_family_listen). Without it Revit
-    shows them in its own window. trial = build and test it, then undo it whatever happened."""
+    listen(transaction, list, names) writes Revit's own messages into the list (poche_family_listen). Without it Revit
+    shows them in its own window. trial = build and test it, then undo it whatever happened. say(text) is told each
+    step as it starts. stop = why it must not be built: only the report is made."""
     b, broke = None, None
     about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
     change = DB.Transaction(doc, "Poche: build " + name)
     try:
         b = Build(doc, recipe, standards, name)
+        b.say = say
+        if stop:
+            raise BuildError(stop)
         missing = R.not_built_yet(b.family)
         if missing:
             raise BuildError(u"The engine can't build these yet: %s." % u", ".join(missing))
         change.Start()
         if listen:
-            listen(change, b.said)
+            listen(change, b.said, b.names)
         b.run()
         if b.stopped:
             raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
         if trial:
             b.start(13, u"undoing the trial")
-            if change.RollBack() != DB.TransactionStatus.RolledBack:
+            if not undo(change):
                 raise BuildError(u"The trial could not be undone.")
         else:
             b.start(13, u"keeping the changes")
@@ -1073,8 +1104,8 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
     except Exception as ex:
         lines = lines_of(sys.exc_info()[2])
         if change.GetStatus() == DB.TransactionStatus.Started:
-            change.RollBack()
-        undone = change.GetStatus() in (DB.TransactionStatus.RolledBack, DB.TransactionStatus.Uninitialized)
+            undo(change)
+        undone = not stop and change.GetStatus() in (DB.TransactionStatus.RolledBack, DB.TransactionStatus.Uninitialized)
         step, item, error, kind_of_error = b.step if b else STEPS[0], b.item if b else u"", first_line(ex), origin(ex)[0]
         first = b.stopped[0] if b and b.stopped else None
         if first:                                    # the break is the first thing refused, not what followed from it

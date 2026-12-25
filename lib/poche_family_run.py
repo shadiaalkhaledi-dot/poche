@@ -18,7 +18,6 @@ BUILD_FILE = u"dlg-build/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
 FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_engine", "poche_family_settle",
          "poche_family_run")                         # what a build runs on, in the order they need each other
-TRY_HOLLOW = True                                    # until a Revit report has answered it, then set it to False
 NEWEST = 60                                          # how many files of a folder are looked at
 
 
@@ -102,37 +101,67 @@ def code_on_disk():
     return code_id(texts)
 
 
-def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, listen=None):
+class Progress(object):
+    """one line on disk for everything that starts, so a Revit that dies still leaves word of where it was. Every line
+    is written and closed at once. A folder that can't be written to never stops a build."""
+    def __init__(self, folder, name):
+        self.path = os.path.join(folder, name)
+
+    def __call__(self, text):
+        try:
+            if not os.path.isdir(os.path.dirname(self.path)):
+                os.makedirs(os.path.dirname(self.path))
+            with io.open(self.path, "a", encoding="utf-8") as f:
+                f.write(u"%s  %s\n" % (time.strftime("%H:%M:%S"), text))
+        except Exception:
+            return
+
+    def done(self):
+        try:
+            os.remove(self.path)
+        except Exception:
+            return
+
+
+def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, listen=None, try_hollow=True,
+        try_round=True):
     """build one family in the open document, then save its report and type catalog in folder. code = code_id() of
-    what runs, worked out from disk when it isn't given. listen: see poche_family_engine.build.
+    what runs, worked out from disk when it isn't given. listen: see poche_family_engine.build. try_hollow and
+    try_round = the two trials in poche_family_settle, for a family with no nested parts.
     {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
     import poche_family_engine as engine
     import poche_family_settle as settle
-    app, problems = doc.Application, []
+    app, problems, family = doc.Application, [], R.family_of(recipe, name)
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
-    when, tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None
-    learned = settle.ask(doc)                        # first, in the empty family, so it never touches a built one
-    family = R.family_of(recipe, name)
-    if TRY_HOLLOW and not needs(family) and not R.not_built_yet(family):
+    when, tried, stop = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None
+    say = Progress(folder, u"%s v%s in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
+    say(u"%s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
+    learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
+    if not undone:
+        stop = u"The test questions could not be undone, so nothing was built."
+    alone = not needs(family) and not R.not_built_yet(family)
+    if try_hollow and alone and not stop:
         try:
-            tried = settle.hollow(doc, standards, family, where, when, versions, listen)
+            tried = settle.hollow(doc, standards, family, where, when, versions, listen, say)
         except Exception as ex:                      # a trial that can't start must not cost the real build
-            if doc.IsModifiable:                     # its change is still open: stop here
-                raise
             tried = {"question": settle.HOLLOW, "answer": u"no answer: the trial itself failed. %s" % ex, "worked": False,
-                     "undone": True, "report": None}
-    if tried and not tried["undone"]:                # never build on top of a trial that is still there
-        r = tried["report"]
-        r["break"]["error"] = u"The trial with a hollow tube could not be undone, so nothing was built. " + r["break"]["error"]
-    else:
-        if tried:                                    # both trials belong to the family without nested parts
-            learned += settle.circles(doc)
-        r = engine.build(doc, recipe, standards, name, where, when, versions, listen)
-    r["learned"], r["tried"] = learned, tried and dict(tried)
+                     "undone": not doc.IsModifiable, "report": None}      # modifiable = its change is still open
+        if not tried["undone"]:                      # never build on top of a trial that is still there
+            stop = u"The trial with a hollow tube could not be undone, so nothing was built. " + tried["answer"]
+    if try_round and alone and not stop:
+        rows, undone = settle.circles(doc, say)
+        learned += rows
+        if not undone:
+            stop = u"The trial with a round hole could not be undone, so nothing was built."
+    say(u"building")
+    r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
+    r["learned"], r["tried"] = learned, tried
+    say(u"saving the report")
     out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
     try:
         out["text"] = report.save(r, folder, file_name(r))
         out["file"] = out["text"][:-4] + u".json"
+        say.done()
     except (IOError, OSError) as ex:
         problems.append(u"The report could not be saved in %s (%s)." % (folder, ex))
     try:

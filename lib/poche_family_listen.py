@@ -15,8 +15,8 @@ from pyrevit import DB
 
 
 class Listener(DB.IFailuresPreprocessor):
-    def __init__(self, said):
-        self.said = said
+    def __init__(self, said, names):
+        self.said, self.names = said, names
 
     def PreprocessFailures(self, accessor):
         try:
@@ -26,11 +26,11 @@ class Listener(DB.IFailuresPreprocessor):
             return DB.FailureProcessingResult.Continue
 
     def write_down(self, accessor):
-        stop = False
+        stop, names = False, self.names()
         for f in list(accessor.GetFailureMessages()):
             warning = f.GetSeverity() == DB.FailureSeverity.Warning
-            ids = u", ".join(i.ToString() for i in f.GetFailingElementIds())
-            self.said.append({"error": not warning, "text": u"%s%s" % (f.GetDescriptionText(), ids and u" (elements %s)" % ids)})
+            about = u", ".join(names.get(i.ToString(), u"element " + i.ToString()) for i in f.GetFailingElementIds())
+            self.said.append({"error": not warning, "text": u"%s%s" % (f.GetDescriptionText(), about and u" (%s)" % about)})
             if warning:
                 accessor.DeleteWarning(f)
             else:
@@ -38,9 +38,10 @@ class Listener(DB.IFailuresPreprocessor):
         return DB.FailureProcessingResult.ProceedWithRollBack if stop else DB.FailureProcessingResult.Continue
 
 
-def listen(change, said):
-    """from now on, what Revit says about this transaction goes into the list said: {"error", "text"}."""
+def listen(change, said, names):
+    """from now on, what Revit says about this transaction goes into the list said: {"error", "text"}. names() gives
+    {element id: what the recipe calls it}, asked when Revit speaks, because an undone element has no name any more."""
     options = change.GetFailureHandlingOptions()
-    options.SetFailuresPreprocessor(Listener(said))
+    options.SetFailuresPreprocessor(Listener(said, names))
     options.SetClearAfterRollback(True)
     change.SetFailureHandlingOptions(options)

@@ -231,6 +231,13 @@ def other_names(sim):
 r = with_revit(other_names)
 assert fine(r) and [m for m in r["log"] if m["name"] == "Office Front"], report.as_text(r)
 
+# a view that isn't there: the text report lists what is
+def no_front(sim):
+    for e in [e for e in sim.state.elements.values() if getattr(e, "name", None) == "Front"]:
+        sim.state.remove(e.id)
+text = report.as_text(with_revit(no_front))
+assert "view 'Front' was not found" in text and "WHAT THE OPEN TEMPLATE HAS" in text and "- plane: Center (Left/Right), is reference 1" in text, text
+
 # it has something to say when the change is kept, and a person presses a button
 def says(window):
     def prepare(sim):

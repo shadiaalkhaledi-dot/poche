@@ -23,6 +23,7 @@ import poche_family_run as run
 import poche_ui as ui
 
 SEC = "families"                                     # Verdigris
+TRY_HOLLOW, TRY_ROUND = True, True                   # two small trials before the first family. False skips one
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -97,7 +98,8 @@ detail = u"\n".join([u"Recipe     %s, version %s" % (recipe["id"], recipe["versi
 if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then tries every test size. Revit is busy until it is "
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):
     script.exit()
-done = run.run(doc, recipe, standards, name, os.path.join(home, "reports"), u"Poche button", listen=listen.listen)
+done = run.run(doc, recipe, standards, name, os.path.join(home, "reports"), u"Poche button", listen=listen.listen,
+               try_hollow=TRY_HOLLOW, try_round=TRY_ROUND)
 
 # ---- 4. what happened ------------------------------------------------------------
 out = script.get_output()

@@ -14,6 +14,8 @@ import math
 
 from pyrevit import DB
 
+from poche_family_engine import undo
+
 STEP = u"which way roundup( ) and rounddown( ) go when the value lands exactly on a step"
 SKIP = u"whether if( ) skips an unused answer that can't be worked out"
 QUESTIONS = (                                        # (what it settles, first size, second size, formula, expected)
@@ -25,21 +27,22 @@ QUESTIONS = (                                        # (what it settles, first s
 )
 
 
-def ask(doc):
-    """[{"settles", "asked", "expected", "answer"}]. The answer is a number, or Revit's own words."""
-    out = []
+def ask(doc, say):
+    """([{"settles", "asked", "expected", "answer"}], undone). The answer is a number, or Revit's own words."""
+    out, undone = [], True
     whole = DB.Transaction(doc, "Poche: test questions")
     try:
         whole.Start()
         for settles, a, b, formula, expected in QUESTIONS:
             asked = u"%s with A = %g mm, B = %g mm" % (formula.replace(u"Poche Test ", u""), a, b)
+            say(u"question: " + asked)
             out.append({"settles": settles, "asked": asked, "expected": expected, "answer": one(doc, a, b, formula)})
     except Exception as ex:
         out.append({"settles": u"the test questions", "asked": u"all of them", "expected": None, "answer": first_line(ex)})
     finally:
         if whole.GetStatus() == DB.TransactionStatus.Started:
-            whole.RollBack()
-    return out
+            undone = undo(whole)
+    return out, undone
 
 
 def one(doc, a, b, formula):
@@ -67,9 +70,9 @@ ROUND = u"whether a script can draw a round hole and lock its centre to a plane"
 OUTER, HOLE, LONG, AT, BY = 40.0, 8.0, 20.0, 15.0, 5.0             # mm: two radii, the length, where the hole is, how far it goes
 
 
-def circles(doc):
-    """the same rows as ask(). Two ways to draw a circle, each tried by itself and undone."""
-    out = []
+def circles(doc, say):
+    """the same as ask(). Two ways to draw a circle, each tried by itself and undone."""
+    out, undone = [], True
     whole = DB.Transaction(doc, "Poche: round hole")
     try:
         whole.Start()
@@ -77,7 +80,7 @@ def circles(doc):
             trial = DB.SubTransaction(doc)
             trial.Start()
             try:
-                round_hole(doc, way, parts, out)
+                round_hole(doc, way, parts, out, say)
             except Exception as ex:
                 out.append({"settles": ROUND, "asked": u"the rest, with " + way, "expected": u"no error", "answer": first_line(ex)})
             finally:
@@ -86,13 +89,15 @@ def circles(doc):
         out.append({"settles": ROUND, "asked": u"all of it", "expected": u"no error", "answer": first_line(ex)})
     finally:
         if whole.GetStatus() == DB.TransactionStatus.Started:
-            whole.RollBack()
-    return out
+            undone = undo(whole)
+    return out, undone
 
 
-def round_hole(doc, way, parts, out):
+def round_hole(doc, way, parts, out, say):
     def told(asked, expected, answer):
+        say(u"round hole, %s: %s: %s" % (way, asked, answer))
         out.append({"settles": ROUND, "asked": u"%s, drawn as %s" % (asked, way), "expected": expected, "answer": answer})
+    say(u"round hole, " + way)
     make = doc.FamilyCreate
     view = [v for v in DB.FilteredElementCollector(doc).OfClass(DB.View)
             if v.ViewType == DB.ViewType.FloorPlan and not v.IsTemplate][0]
@@ -128,6 +133,7 @@ def round_hole(doc, way, parts, out):
     refused, locked = [], 0
     for c in centres:
         try:
+            say(u"round hole, %s: locking the centre" % way)
             lock = make.NewAlignment(view, plane.GetReference(), c)
             if not lock.IsLocked:
                 lock.IsLocked = True
@@ -138,6 +144,7 @@ def round_hole(doc, way, parts, out):
     if not locked:
         return
     doc.Regenerate()
+    say(u"round hole, %s: moving the plane" % way)
     DB.ElementTransformUtils.MoveElement(doc, plane.Id, DB.XYZ(BY / MM, 0, 0))
     doc.Regenerate()
     after = measure(solid)[1]
@@ -192,14 +199,15 @@ def tube(category, template, subcategory):
     return {"format": u"dlg-recipe/1", "id": u"trial", "version": 1, "standards": 1, "sizes": sizes, "families": [family]}
 
 
-def hollow(doc, standards, family, where, when, versions, listen=None):
+def hollow(doc, standards, family, where, when, versions, listen=None, say=None):
     """build, test and undo the tube in the empty family. Returns {"question", "answer", "worked", "undone", "report"}."""
     import poche_family_engine as engine
     styles = standards["object_styles"]["categories"][family["category"]]["subcategories"]
     recipe = tube(family["category"], family["template"], sorted(styles)[0])
     for axis, name in standards["templates"][family["template"]]["origin_planes"].items():
         rename(recipe["families"][0], {u"X": u"Center (Left/Right)", u"Y": u"Center (Front/Back)", u"Z": u"Ref. Level"}[axis], name)
-    r = engine.build(doc, recipe, standards, TUBE, where, when, versions, listen, trial=True)
+    r = engine.build(doc, recipe, standards, TUBE, where, when, versions, listen, trial=True,
+                     say=say and (lambda text: say(u"hollow tube, " + text)))
     made = [m for m in r["log"] if m["what"] == u"Hollow"]
     bad = [c for c in r["cases"] if c.get("faults")]
     tested = len([c for c in r["cases"] if c["numbers"]])

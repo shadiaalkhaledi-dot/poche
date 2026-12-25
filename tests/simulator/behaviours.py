@@ -347,6 +347,8 @@ def _(sim, o):
         accessor = sim.make("FailuresAccessor", _found=found)
         answer = listener.PreprocessFailures(accessor)._name
         messages = [(f._severity, f._text) for f in accessor._found]
+    if listener is None:
+        sim.windows += messages
     if answer == "ProceedWithRollBack" or [s for s, _ in messages if s == "Error"] and sim.window == "cancel":
         return pop(sim, o, False)
     if [s for s, _ in messages if s == "Error"]:             # Remove Constraints
@@ -356,18 +358,17 @@ def _(sim, o):
 
 
 rule("call", "Transaction.GetFailureHandlingOptions", label="reference")(
-    lambda sim, o: sim.make("FailureHandlingOptions", _listener=getattr(o, "_listener", None)))
+    lambda sim, o: sim.make("FailureHandlingOptions", _listener=getattr(o, "_listener", None), _clear=getattr(o, "_clear", False)))
 
 
 @rule("call", "Transaction.SetFailureHandlingOptions", label="reference")
 def _(sim, o, options):
-    o._listener = options._listener
+    o._listener, o._clear = options._listener, options._clear
 
 
 @rule("call", "FailureHandlingOptions.SetFailuresPreprocessor", "FailureHandlingOptions.SetClearAfterRollback", label="reference")
 def _(sim, options, v):
-    if sim.now[-1].endswith("Preprocessor"):
-        options._listener = v
+    setattr(options, "_listener" if sim.now[-1].endswith("Preprocessor") else "_clear", v)
     return options
 
 
@@ -375,14 +376,20 @@ rule("call", "FailuresAccessor.GetFailureMessages", label="reference")(lambda si
 rule("call", "FailuresAccessor.DeleteWarning", label="reference")(lambda sim, a, f: a._found.remove(f))
 rule("call", "FailureMessageAccessor.GetSeverity", label="reference")(lambda sim, f: sim.value("FailureSeverity", f._severity))
 rule("call", "FailureMessageAccessor.GetDescriptionText", label="reference")(lambda sim, f: f._text)
-rule("call", "FailureMessageAccessor.GetFailingElementIds", label="reference")(lambda sim, f: [])
+rule("call", "FailureMessageAccessor.GetFailingElementIds", label="reference")(
+    lambda sim, f: [sim.eid(d.id) for d in sim.state.all("Dimension")[:1]])
 
 
 @rule("call", "Transaction.RollBack", "SubTransaction.RollBack", label="revit")
-def _(sim, o):
+def _(sim, o, options=None):
+    """what was posted during the change shows in Revit's window, unless the options clear it."""
     ex = sys.exc_info()[1]
     if len(sim.open) == 1 and isinstance(ex, Exception):
         sim.broke(ex)
+    if len(sim.open) == 1:
+        if not getattr(options or o, "_clear", False):
+            sim.windows += sim.posted
+        sim.posted = []
     return pop(sim, o, False)
 
 
@@ -1008,6 +1015,7 @@ rule("call", "Edge.AsCurve", label="reference")(
     lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
 rule("get", "PlanarFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
+rule("call", "ElementId.ToString", label="revit")(lambda sim, i: str(i._id))
 rule("get", "CylindricalFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
 rule("get", "Face.Reference", label="reference")(lambda sim, f: f._ref and sim.make("Reference", _ref=f._ref))
 

@@ -69,6 +69,17 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
             "output": [text_of(o) for o in output]}
 
 
+def template_lines(r):
+    """what the open template holds. Only worth reading when the build stopped before it had made anything of its own."""
+    b = r["break"]
+    if not b or (b["step_number"] or 0) > STEPS.index(u"reference planes") + 1:
+        return []
+    found = [m for m in r["log"] if text_of(m["what"]).startswith(TEMPLATE)]
+    return [u"", u"WHAT THE OPEN TEMPLATE HAS"] + [u"- %s: %s%s" % (
+        m["what"][len(TEMPLATE):], m["name"], u"".join(u", %s %s" % (k, v) for k, v in sorted(m["numbers"].items())))
+        for m in found] if found else []
+
+
 def count_made(made):
     order, seen = [], {}
     for m in made:
@@ -102,6 +113,7 @@ def as_text(r):
             out.append(u"Why: " + b["why"])
         out.append(u"Kind of fault: " + b["kind"])
         out.append(u"Made before it broke: " + (count_made(b["made"]) or u"nothing"))
+        out += template_lines(r)
         out.append(u"Everything was undone. The family was not changed." if b["undone"] else
                    u"NOT undone. Close the family without saving.")
     if r["refused"]:

@@ -10,6 +10,8 @@
 #  5. Upload the report to the family page.
 #  If Revit shows a window with a warning or an error, take a screenshot of
 #  it first. Then press Cancel. Never press Remove Constraints.
+#  If Revit stops answering or closes, look in Documents, DLG Revit Reports,
+#  for a file with "in progress" in its name. It says where it stopped.
 #  To run a newer file, close Dynamo and this graph first.
 # =====================================================================
 OUT = ["Started - if this is all you see, the script was cut off."]
@@ -17,6 +19,8 @@ OUT = ["Started - if this is all you see, the script was cut off."]
 BUILD_FILE_BASE64 = "@@RECIPE_JSON_BASE64@@"
 FAMILY_NAME_BASE64 = "@@FAMILY_NAME@@"
 REPORT_FOLDER = "DLG Revit Reports"                  # made inside your Documents folder
+
+TRY_HOLLOW, TRY_ROUND = True, True                   # two small trials before the first family. False skips one
 
 import os, sys, time
 
@@ -66,7 +70,8 @@ def main():
     if reasons:
         return ["NOT BUILT. Go back to the family page, then download the file again."] + reasons
     TransactionManager.Instance.ForceCloseTransaction()
-    done = run.run(doc, recipe, standards, name, report_folder(), "Dynamo", code=run.code_id(FILES))
+    done = run.run(doc, recipe, standards, name, report_folder(), "Dynamo", code=run.code_id(FILES),
+                   try_hollow=TRY_HOLLOW, try_round=TRY_ROUND)
     headline, steps = run.summary(done, recipe, name)
     return [headline] + ["%d. %s" % (i + 1, s) for i, s in enumerate(steps + done["problems"])] + [""] + \
         report.as_text(done["report"]).splitlines()
@@ -78,8 +83,11 @@ def failed(ex):
     while tb is not None:
         lines.append("%s line %d" % (os.path.basename(tb.tb_frame.f_code.co_filename), tb.tb_lineno))
         tb = tb.tb_next
+    run = sys.modules.get("poche_family_run")
+    code = run.code_id(FILES) if hasattr(run, "code_id") else "not loaded"
     out = ["FAILED before or after the build. Close the family without saving.",
-           "Error: %s: %s" % (type(ex).__name__, ex), "Where: " + ", ".join(lines), "Python: " + sys.version]
+           "Error: %s: %s" % (type(ex).__name__, ex), "Where: " + ", ".join(lines), "Python: " + sys.version,
+           "Code: " + code]
     try:
         if not os.path.isdir(report_folder()):
             os.makedirs(report_folder())
