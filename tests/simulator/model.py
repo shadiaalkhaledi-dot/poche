@@ -273,11 +273,6 @@ def where(state, ref):
     if ref[0] == "inst":
         off = inner_offset(rec, ref[2])
         return None if off is None else (off[0], rec.point[off[0]] + off[1])
-    if ref[0] == "fill":
-        loop = rec.loops[ref[2]]
-        a, b = loop["v"][ref[3]], loop["v"][(ref[3] + 1) % len(loop["v"])]
-        level = [ax for ax in (0, 1, 2) if ax != main_axis(rec.n) and abs(a[ax] - b[ax]) < TOL]
-        return (level[0], a[level[0]]) if level and loop["mid"][ref[3]] is None else None
     if ref[0] in ("side", "cap", "rev"):
         for _, r, normal, origin in faces(rec):
             if r == ref and normal is not None:
@@ -416,7 +411,7 @@ def follow(state, note):
                 rec.end = v
             else:
                 rec.start = v
-        elif b[0] in ("side", "fill"):
+        elif b[0] == "side":
             loop = rec.loops[b[2]]
             n = len(loop["v"])
             for i in (b[3], (b[3] + 1) % n):
@@ -444,7 +439,7 @@ def follow(state, note):
         flat = [i for i in range(3) if i != main_axis(rec.n)]
         loose = 0
         for k, loop in enumerate(rec.loops):
-            for i in range(0 if loop.get("circle") else len(loop["v"])):
+            for i in range(len(loop["v"])):
                 loose += len([ax for ax in flat if ax not in corners_held.get((k, i), ())])
         if loose:
             rec.loose = True
