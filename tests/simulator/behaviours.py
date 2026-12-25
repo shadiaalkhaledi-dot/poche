@@ -32,14 +32,14 @@ CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
-            "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
+            "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
                                "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId"},
             "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
 SETTINGS["Extrusion"].update(EXTRUSION_START_PARAM="Double", EXTRUSION_END_PARAM="Double")
 for _c in CURVES:
-    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer"}
 TYPE_NAME = ("SYMBOL_NAME_PARAM", "ALL_MODEL_TYPE_NAME")
 
 
@@ -596,7 +596,7 @@ def setting(sim, p):
         return rec, kind, rec.is_ref
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -643,6 +643,9 @@ def _(sim, p, v):
     elif p._key[1] == "ELEM_REFERENCE_NAME":
         set_is_reference(sim, rec, v)
     else:
+        if p._key[1] == "GEOM_VISIBILITY_PARAM":
+            sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
+                     "Autodesk's Building Coder says so for detail lines. The build report shows it")
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True
@@ -819,11 +822,11 @@ def _(sim, o, view, a, b):
         if getattr(sim.state.elements[r[1]], "fresh", False):
             sim.note("whether something can be locked before Regenerate", "The rules regenerate first")
     if refs[0][0] == "end" or refs[1][0] == "end":
-        sim.note("whether the end of a line can be locked to a plane",
-                 "The reference names a line, a face or a point. The first 2D family shows it")
         end, plane = refs if refs[0][0] == "end" else (refs[1], refs[0])
         other = M.where(sim.state, plane)
         rec = sim.state.elements[end[1]]
+        if M.main_axis(M.unit(M.sub(rec.b, rec.a))) is None:        # Revit took it for lines along X and Y on 2026-12-25
+            sim.note("whether each end of a sloped line can be locked to two planes", "The first 2D family with one shows it")
         at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
     elif "centre" in (refs[0][0], refs[1][0]):
         sim.note("whether the centre of a circle can be locked to a plane from a script",
@@ -958,7 +961,7 @@ def _(sim, o, solid, profile, plane, axis, a0, a1):
                           settings={}, solid=solid, visibility=None))
 
 
-@rule("call", "ItemFactoryBase.NewDetailCurve", label="seen", edits=True)
+@rule("call", "ItemFactoryBase.NewDetailCurve", label="revit", edits=True)
 def _(sim, o, view, c):
     if not sim.state.flat:
         sim.fail("InvalidOperationException", "Detail lines can only be created in a 2D detail family.")
@@ -1624,6 +1627,9 @@ def _(sim, o, point, symbol, where, *more):
     if sim.calls.is_a(where._sim_type, "View") != bool(fam.nested.flat):
         sim.fail("ArgumentException", "A 3D family can't be placed in a view." if not fam.nested.flat else
                  "The symbol can only be placed in a view.")
+    if fam.nested.flat:
+        sim.note("whether a nested 2D part gives its two centre planes and takes locks and links as a 3D one does",
+                 "The first 2D family with a nested part shows it")
     inner = fam.nested.copy()
     inner.current = s.type_id
     return sim.create(Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={},

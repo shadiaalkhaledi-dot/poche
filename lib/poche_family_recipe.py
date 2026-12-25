@@ -90,8 +90,12 @@ def family_of(recipe, name):
 def not_built_yet(family):
     """parts of the format that the engine can't build. Named before anything is made."""
     out = []
-    if family["kind"] != "3d":
-        out.append(u"2D families")
+    if family.get("fills"):
+        out.append(u"fills")
+    if family.get("lines") and family["kind"] == "3d":
+        out.append(u"lines in a 3D family")
+    if [l for l in family.get("lines", []) if l.get("arc") or l.get("circle")]:
+        out.append(u"round lines")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
@@ -101,6 +105,11 @@ def not_built_yet(family):
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
     return out
+
+
+def axes(family):
+    """a 2D family has no heights."""
+    return u"XYZ" if family["kind"] == "3d" else u"XY"
 
 
 def origin_planes(family, standards):
@@ -317,11 +326,28 @@ def locks(family):
                 if c["loose"]:
                     add(corner_id(s["name"], loop["hole"], i), None, u"none")
                 add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
+    for line in family.get("lines", []):
+        for hold in line_holds(line):
+            add(*hold)
     for n in family.get("nested", []):
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
             add(u"%s/%s" % (n["name"], h["axis"]), h.get("plane"), how, h["axis"])
     return out
+
+
+def line_holds(line):
+    """[(lock id, plane, how, axis)] of a 2D line. Straight along an axis: the whole line, then each end to the plane
+    across it. Sloped: each end to two planes."""
+    name, ends = line["name"], ((u"start", line["from"]), (u"end", line["to"]))
+    along = [a for a in u"XY" if line["from"][a.lower()] == line["to"][a.lower()]]
+    if len(along) == 2:
+        raise RecipeError(u"The line '%s' starts and ends at the same point." % name)
+    if not along:
+        return [(u"%s/%s %s" % (name, end, a), at[a.lower()], u"line_end", a) for end, at in ends for a in u"XY"]
+    across = u"Y" if along[0] == u"X" else u"X"
+    return [(name + u"/line", line["from"][along[0].lower()], u"line", along[0])] + [
+        (u"%s/%s" % (name, end), at[across.lower()], u"line_end", across) for end, at in ends]
 
 
 def corner_id(name, hole, i):

@@ -147,6 +147,39 @@ def bolted():
     return r
 
 
+def drawing():
+    """two 2D families: a square, and a section that holds it. It has a sloped line, a line that a tick hides, and parts
+    that show only in finer views."""
+    corner = lambda x, y: {"x": x, "y": y}
+    line = lambda name, a, b, **more: dict({"name": name, "from": a, "to": b, "subcategory": "Sample Cut"}, **more)
+    flat = {"kind": "2d", "category": "Detail Items", "template": "Metric Detail Item.rft", "types": [{"name": "Standard", "set": {}}]}
+    at = lambda name, axis, start, by, way=1: {"name": name, "axis": axis, "from": start, "direction": way, "distance": by}
+    left, right, front, back = "Square_Left", "Square_Right", "Square_Front", "Square_Back"
+    square = dict(flat, name="DET_Sample Square", parameters=[param("Square Size", instance=True, from_host=True)], planes=[
+        {"pair": [left, right], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Square Size"},
+        {"pair": [front, back], "axis": "Y", "centred_on": "Center (Front/Back)", "size": "Square Size"}], lines=[
+        line("Front", corner(left, front), corner(right, front)), line("Right", corner(right, front), corner(right, back)),
+        line("Back", corner(right, back), corner(left, back)), line("Left", corner(left, back), corner(left, front))])
+    zero, face = "Center (Left/Right)", "Center (Front/Back)"
+    section = dict(flat, name="DET_Sample Section", parameters=[
+        param("Depth"), param("Length", instance=True), param("Tube Size"),
+        param("Middle Formula", group="Other", formula="Depth + Tube Size / 2"),
+        param("Show Swing", "yesno", True, "Visibility", value=True)], planes=[
+        at("Skin_Back", "Y", face, "Depth"), at("Skin_Mitre", "X", zero, "Depth"), at("Skin_Cut", "X", zero, "Length"),
+        at("Tube_Middle", "Y", face, "Middle Formula"), at("Tube_Across", "X", zero, "Middle Formula")], lines=[
+        line("Face", corner(zero, face), corner("Skin_Cut", face)),
+        line("Face Inside", corner("Skin_Mitre", "Skin_Back"), corner("Skin_Cut", "Skin_Back")),
+        line("Mitre", corner(zero, face), corner("Skin_Mitre", "Skin_Back")),
+        line("Swing", corner("Tube_Across", face), corner("Tube_Across", "Tube_Middle"), subcategory="Sample Swing",
+             visible="Show Swing", detail=["medium", "fine"])], nested=[{
+                 "name": "Tube", "family": "DET_Sample Square", "type": "Standard", "detail": ["fine"], "holds": [
+                     {"axis": "X", "how": "lock", "ref": "centre_lr", "plane": "Tube_Across"},
+                     {"axis": "Y", "how": "lock", "ref": "centre_fb", "plane": "Tube_Middle"}],
+                 "links": [{"host": "Tube Size", "nested": "Square Size"}]}])
+    return dict(recipe(), id="sample-2d", main=section["name"], families=[square, section], sizes={
+        "Square Size": size(50, 40, 60), "Tube Size": size(50, 40, 60), "Depth": size(20, 10, 30), "Length": size(400, 300, 500)})
+
+
 IDS = {"Plate_Height": "01234567-89ab-4cde-8f01-23456789abcd", "Metal_Finish": "11234567-89ab-4cde-8f01-23456789abcd"}
 
 
@@ -169,8 +202,10 @@ def standards():
     return {"version": 1,
             "templates": {"Metric Generic Model.rft": {
                 "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},
-                "views": {"plan": "Ref. Level", "front": "Front"}}},
+                "views": {"plan": "Ref. Level", "front": "Front"}}, "Metric Detail Item.rft": {
+                "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)"}, "views": {"plan": "Ref. Level"}}},
             "parameters": {"kinds": dict((k, {"revit": v}) for k, v in kinds.items()),
                            "groups": dict((k, {"revit": v}) for k, v in groups.items())},
-            "object_styles": {"categories": {"Generic Models": {"subcategories": {
+            "object_styles": {"categories": {"Detail Items": {"subcategories": {
+                "Sample Cut": style(6, None), "Sample Swing": dict(style(1, None), pattern="Dash")}}, "Generic Models": {"subcategories": {
                 "Sample Metal": style(5, 5), "Sample Panel": style(1, 5)}}}}}

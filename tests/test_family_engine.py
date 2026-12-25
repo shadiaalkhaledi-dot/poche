@@ -166,6 +166,15 @@ odd = copy.deepcopy(recipe)
 odd["families"][1]["arrays"] = [{"name": "Row"}]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
+odd["families"][1]["lines"] = [{"name": "Swing"}]
+breaks_with("can't build these yet: lines in a 3D family", odd)
+for key, value in (("arc", {"radius": "Depth", "centre": "+X"}), ("circle", {"centre": {}, "radius": "Depth"})):
+    assert R.not_built_yet({"kind": "2d", "parameters": [], "lines": [{"name": "Swing", key: value}]}) == ["round lines"]
+odd = sample_recipe.drawing()
+odd["families"][0]["fills"] = [{"name": "Hatch"}]
+got = build_family.build(odd, standards, odd["main"].replace("Section", "Square"))[0]
+assert got["result"] == "BROKE" and "can't build these yet: fills" in got["break"]["error"], report.as_text(got)
+odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
 breaks_with("", odd)
 odd = copy.deepcopy(recipe)
@@ -355,6 +364,72 @@ r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else
 assert [x["item"] for x in r["refused"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
+# ---- 5b3. 2D: lines between planes, a sloped one, a nested part, a tick and detail levels
+drawing = sample_recipe.drawing()
+flat = build_family.build_all(drawing, standards)
+square = build_family.build(drawing, standards, "DET_Sample Square")[1]
+for name, r in flat:
+    assert fine(r) and not r["refused"], report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in flat[1][1]["cases"])
+usual, deep, off = [n["Standard / " + k] for k in ("normal", "Depth max", "Show Swing off")]      # worked out by hand
+assert [usual["lock:" + k] for k in ("Mitre/end X", "Mitre/end Y", "Swing/line", "Tube/Y", "Face/end")] == [20, 20, 45, 45, 400]
+assert [deep["lock:" + k] for k in ("Mitre/end X", "Face Inside/line", "Swing/end")] == [30, 30, 55]
+assert (deep["nested:Tube:x"], deep["nested:Tube:y"], "nested:Tube:z" in deep) == (55, 55, False)
+assert (usual["visible:Swing"], off["visible:Swing"], off["visible:Tube"] if "visible:Tube" in off else 1) == (1, 0, 1)
+assert len(flat[1][1]["locks"]) == 15 and not [m for m in flat[1][1]["log"] if "line named first" in m["what"]]
+
+
+def draw(prepare=None, folder=build_family.LIB):
+    return build_family.build(drawing, standards, drawing["main"], (("DET_Sample Square", square),), engine_folder=folder, prepare=prepare)[0]
+
+
+def levels(sim_seen):
+    sim = sim_seen[0]
+    got = sorted(e.settings["GEOM_VISIBILITY_PARAM"] for e in sim.state.elements.values()
+                 if "GEOM_VISIBILITY_PARAM" in getattr(e, "settings", {}))
+    return [[k for k, bit in ((u"coarse", 13), (u"medium", 14), (u"fine", 15)) if v >> bit & 1] for v in got]
+sims = []
+assert fine(draw(sims.append)) and levels(sims) == [["medium", "fine"], ["fine"]] or levels(sims) == [["fine"], ["medium", "fine"]], levels(sims)
+# Revit wants the line named first: the other order does it, and the report says so
+order = lambda member, args: "No." if member.endswith("NewAlignment") and args[2]._ref[0] in ("curve", "end") else None
+r = draw(lambda sim: setattr(sim, "deny", order))
+assert fine(r) and len([m for m in r["log"] if "line named first" in m["what"]]) == 13, report.as_text(r)
+# no end can be locked either way: each one is named, and seen to stay behind
+r = draw(lambda sim: setattr(sim, "deny", lambda member, args: "Invalid." if member.endswith("NewAlignment") and "end" in (
+    args[1]._ref[0], args[2]._ref[0]) else None))
+assert r["result"] == "BROKE" and r["break"]["undone"] and len(r["refused"]) == 10, report.as_text(r)
+assert set(l["id"] for l in r["locks"] if l["held"] < l["tests"]) >= {"Mitre/end X", "Mitre/end Y", "Face/end", "Swing/end"}
+
+
+# the number behind the detail levels can't be changed, or doesn't mean what Autodesk said: a hand step, never silence
+def frozen(sim):
+    sim.deny = lambda m, args: "Read-only." if m == "Parameter.Set" and args[0] in (57344, 32768, 32768 + 62, 49152, 49152 + 62) else None
+r = draw(frozen)
+assert r["result"] == "INCOMPLETE" and fine(r) and [x["why"] for x in r["refused"]] == [
+    "Select 'Swing', click Visibility Settings and tick only medium, fine",
+    "Select 'Tube', click Visibility Settings and tick only fine"], report.as_text(r)
+for what, old, new, words in (
+        ("a sloped line's end left loose", '            for key, plane, _, axis in R.line_holds(l):\n                self.attempt',
+         '            for key, plane, _, axis in R.line_holds(l):\n                if key == "Mitre/end Y":\n                    continue\n'
+         '                self.attempt', "Lock Mitre/end Y NOT HELD"),
+        ("a line's tick not linked", "            self.link_visible(element, entry)", "            pass", "Swing is shown. It should be hidden.")):
+    folder = tempfile.mkdtemp()
+    try:
+        for f in ("engine", "recipe", "report", "shared"):
+            shutil.copy(os.path.join(build_family.LIB, "poche_family_%s.py" % f), folder)
+        shutil.copy(os.path.join(build_family.LIB, "poche_names.py"), folder)
+        path = os.path.join(folder, "poche_family_engine.py")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read()
+        assert text.count(old) == 1, what
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new))
+        r = draw(folder=folder)
+        assert r["result"] == "FAIL" and words in report.as_text(r), (what, report.as_text(r))
+    finally:
+        shutil.rmtree(folder)
+print("2D DETAILS PASSED")
+
 # ---- 5c. a size Revit refuses is a FAIL of that size, and the other sizes are still tested
 too_thin = copy.deepcopy(recipe)
 too_thin["families"] = [too_thin["families"][0]]
@@ -526,6 +601,11 @@ if in_ironpython.console():
         assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (19 if name == panel["name"] else 0), name
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
+    for (name, mine), theirs in zip(flat, in_ironpython.reports(drawing, standards)):
+        assert not theirs["break"] and not theirs["refused"], report.as_text(theirs)
+        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
+        assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
+        assert not theirs["said"][0], theirs["said"]
     thin = in_ironpython.reports(too_thin, standards)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
     late = in_ironpython.reports(refused, standards)[0]["break"]

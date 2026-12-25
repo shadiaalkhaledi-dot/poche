@@ -141,7 +141,8 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
     if not undone:
         stop = u"The test questions could not be undone, so nothing was built."
-    alone = not needs(family) and not R.not_built_yet(family)
+    solid = family["kind"] == "3d" and not R.not_built_yet(family)              # the trials all build 3D parts
+    alone = solid and not needs(family)
     if try_hollow and alone and not stop:
         try:
             tried = settle.hollow(doc, standards, family, where, when, versions, listen, say)
@@ -155,7 +156,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         learned += rows
         if not undone:
             stop = u"The trial with a round hole could not be undone, so nothing was built."
-    if try_swap and needs(family) and not R.not_built_yet(family) and not stop:
+    if try_swap and solid and needs(family) and not stop:
         try:                                         # only when a second family is loaded that could take the place
             rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
         except Exception as ex:                      # it must not cost the real build
@@ -210,7 +211,8 @@ def summary(done, recipe, name):
         steps.insert(0, u"Don't use it in a project yet.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
-    steps.insert(0, u"Look at it in the 3D view. Then save it as %s.rfa" % name)
+    steps.insert(0, u"Look at it%s. Then save it as %s.rfa" % (
+        u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"", name))
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
                         u"Delete." % u" and ".join(r["unused"]))
