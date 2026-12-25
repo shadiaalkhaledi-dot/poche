@@ -184,12 +184,6 @@ def _(sim, o, t, normalized):
 
 
 rule("get", "Curve.Length", "Curve.ApproximateLength", label="reference")(lambda sim, o: o._size)
-@rule("get", "Arc.Radius", label="reference")
-def _(sim, o):
-    p = getattr(o, "_circle", None) or [o._a, o._mid, o._b]
-    return M.length(M.sub(p[0], M.arc_centre(p[0], p[2], p[1])))
-
-
 rule("get", "Curve.IsBound", label="reference")(lambda sim, o: not getattr(o, "_circle", None))
 
 

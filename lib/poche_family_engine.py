@@ -21,8 +21,6 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
-  Arc: Create Center Radius  Curve: IsBound Length  Extrusion.Sketch  Sketch.GetAllElements
-  CurveElement: GeometryCurve CenterPointReference  BuiltInParameter.ARC_CENTER_MARK
 """
 import math
 import sys
@@ -229,9 +227,6 @@ class Build(object):
             self.plane[name] = hit[0]
         self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
         self.front = self.one_view(views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
-        sides = [v for v in self.all(DB.View) if v.ViewType == DB.ViewType.Elevation and not v.IsTemplate
-                 and abs(v.ViewDirection.X) > 0.999]
-        self.side = sorted(sides, key=name_of)[0] if sides else None
         used = [n for n, _ in R.references(f) if n in planes]
         if used or self.all(DB.Extrusion) or self.all(DB.FamilyInstance):
             raise BuildError(u"This family already has parts or planes in it. Start from a new, empty template.")
@@ -508,8 +503,7 @@ class Build(object):
         """an inner outline has to make a hole. Its volume shows it, whatever the faces look like."""
         if len(shape["loops"]) < 2 or [1 for loop in shape["loops"] for c in loop["corners"] if c["arc"]]:
             return
-        areas = [abs(area_of(R.corner_points(loop, self.at))) if loop["circle"] is None else math.pi * loop["circle"] ** 2
-                 for loop in shape["loops"]]
+        areas = [abs(area_of(R.corner_points(loop, self.at))) for loop in shape["loops"]]
         long = self.at[shape["between"][1]][1] - self.at[shape["between"][0]][1]
         want, now = (areas[0] - sum(areas[1:])) * long, self.look_at(name)["volume"]
         if abs(now - want) > 0.001 * want:
@@ -527,9 +521,6 @@ class Build(object):
         loops = DB.CurveArrArray()
         for loop in shape["loops"]:
             points, lines = R.corner_points(loop, self.at), DB.CurveArray()
-            if loop["circle"] is not None:           # one full circle. Revit makes two round faces of it
-                a, b = [[DB.XYZ.BasisX, DB.XYZ.BasisY, DB.XYZ.BasisZ][i] for i in flat_axes]
-                lines.Append(DB.Arc.Create(on_sketch(R.centre(loop, self.at)), loop["circle"] / MM, 0.0, 2 * math.pi, a, b))
             for i, c in enumerate(loop["corners"]):
                 a, b = points[i], points[(i + 1) % len(points)]
                 if c["arc"]:
@@ -548,15 +539,13 @@ class Build(object):
 
     def look_at(self, name):
         """what Revit draws for a solid: {"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the
-        ends of every edge, "bulge": the same for the furthest points of every arc, "circles": [(mm along the solid,
-        [centre, centre], radius)], "volume"}. The two points where Revit cuts a circle are not corners."""
+        ends of every edge, "bulge": the same for the furthest points of every arc}."""
         s, shape, element = self.solids[name]
         k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
         options = DB.Options()
         options.ComputeReferences = True
         options.DetailLevel = getattr(DB.ViewDetailLevel, str((s.get("detail") or [u"fine"])[-1]).capitalize())
-        out = {"faces": [], "points": [], "bulge": [], "circles": [], "volume": 0.0}
-        rounds, cuts = {}, set()
+        out = {"faces": [], "points": [], "bulge": [], "volume": 0.0}
         for g in element.get_Geometry(options) or []:
             if not isinstance(g, DB.Solid) or g.Volume <= 0:
                 continue
@@ -570,13 +559,6 @@ class Build(object):
                         out["faces"].append((axis, 1 if along > 0 else -1, mm * MM, f.Reference))
             for e in g.Edges:
                 c = e.AsCurve()
-                if isinstance(c, DB.Arc):
-                    m = c.Center
-                    m = [m.X * MM, m.Y * MM, m.Z * MM]
-                    key = tuple(rounded(v) for v in [m[k]] + [m[i] for i in flat_axes] + [c.Radius * MM])
-                    rounds.setdefault(key, []).append(c)
-                    if not c.IsBound:                # a whole circle in one edge has no ends
-                        continue
                 a, b = [[p.X * MM, p.Y * MM, p.Z * MM] for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
                 out["points"] += [a, b]
                 if isinstance(c, DB.Arc):
@@ -586,20 +568,10 @@ class Build(object):
                         p = [a[k]] * 3
                         p[flat_axes[0]], p[flat_axes[1]] = pair
                         out["bulge"].append(p)
-        for (along, u, v, radius), arcs in sorted(rounds.items()):
-            if not arcs[0].IsBound or sum(c.Length for c in arcs) * MM > 2 * math.pi * radius - NEAR:
-                out["circles"].append((along, [u, v], radius))
-                for du, dv in ((radius, radius), (-radius, -radius)):
-                    p = [along] * 3
-                    p[flat_axes[0]], p[flat_axes[1]] = u + du, v + dv
-                    out["bulge"].append(p)
-                cuts.update(tuple(rounded(v * MM) for v in (p.X, p.Y, p.Z)) for c in arcs if c.IsBound
-                            for p in (c.GetEndPoint(0), c.GetEndPoint(1)))
-        out["points"] = [p for p in out["points"] if tuple(rounded(v) for v in p) not in cuts]
         return out
 
     def solid_box(self, name, look):
-        if not look["volume"]:
+        if not look["points"]:
             raise BuildError(u"Revit gave no shape for '%s', so it can't be measured." % name)
         out, every = [], look["points"] + look["bulge"]
         for i in (0, 1, 2):
@@ -613,7 +585,7 @@ class Build(object):
         _, shape, _ = self.solids[name]
         out = [(u"%s/%s" % (name, side), shape["along"], way, at[plane][1], plane)
                for side, way, plane in zip(R.SIDES[shape["along"]], (-1, 1), shape["between"])]
-        for loop in [l for l in shape["loops"] if l["circle"] is None]:
+        for loop in shape["loops"]:
             points = R.corner_points(loop, at)
             n, area = len(points), area_of(points)
             if loop["hole"]:
@@ -636,11 +608,6 @@ class Build(object):
             faces = self.look_at(s["name"])["faces"]
             for key, axis, way, _, plane in sorted(f for f in self.facing(s["name"], self.at) if f[0]):
                 self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_face(faces, key, axis, way, plane))
-            _, shape, solid = self.solids[s["name"]]
-            for loop in [l for l in shape["loops"] if l["circle"] is not None]:
-                spot = self.attempt(loop["sides"][0]["id"], lambda: self.centre_of(loop, shape, solid))
-                for side in loop["sides"] if spot is not None else []:
-                    self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spot))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -652,45 +619,8 @@ class Build(object):
         faces.remove(hit[0])
         self.lock(axis, plane, hit[0][3], key)
 
-    def centre_of(self, loop, shape, solid):
-        """the reference of a circle's centre, found through the circle in the solid's sketch."""
-        flat_axes, want = [R.AXES.index(a) for a in shape["flat"]], R.centre(loop, self.at)
-        hit = []
-        for e in [self.doc.GetElement(i) for i in solid.Sketch.GetAllElements()]:
-            c = e.GeometryCurve if isinstance(e, DB.CurveElement) else None
-            if isinstance(c, DB.Arc) and abs(c.Radius * MM - loop["circle"]) <= NEAR:
-                m = [v * MM for v in (c.Center.X, c.Center.Y, c.Center.Z)]
-                if max(abs(m[i] - v) for i, v in zip(flat_axes, want)) <= NEAR:
-                    hit.append(e)
-        if not hit:
-            raise BuildError(u"The circle was not found in the sketch, so its centre can't be locked.")
-        spot = hit[0].CenterPointReference
-        if spot is None:                             # by hand this is Center Mark Visible
-            hit[0].get_Parameter(DB.BuiltInParameter.ARC_CENTER_MARK).Set(1)
-            self.doc.Regenerate()
-            spot = hit[0].CenterPointReference
-            self.note(u"Center Mark Visible had to be turned on", loop["sides"][0]["id"])
-        if spot is None:
-            raise BuildError(u"Revit gives no reference for the centre of the circle.")
-        return spot
-
-    def lock_centre(self, shape, side, spot):
-        """in the view that looks at the circle, as a person would. Where Revit refuses, in the usual view."""
-        axis = shape["flat"][side["k"]]
-        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[shape["along"]]
-        if facing is not None:
-            try:
-                return self.lock(axis, side["plane"], spot, side["id"], facing)
-            except Exception as ex:
-                if own_mistake(ex):
-                    raise
-                first = first_line(ex)
-        self.lock(axis, side["plane"], spot, side["id"])
-        self.note(u"Locked in the usual view. " + (u"The view of the circle was refused: " + first if facing is not None
-                                                   else u"The template has no side view"), side["id"])
-
-    def lock(self, axis, plane, other, key, view=None):
-        d = self.with_level([plane], lambda: self.make.NewAlignment(view or self.view(axis), self.reference(plane), other))
+    def lock(self, axis, plane, other, key):
+        d = self.with_level([plane], lambda: self.make.NewAlignment(self.view(axis), self.reference(plane), other))
         if not d.IsLocked:                           # the reference says an alignment is made locked
             d.IsLocked = True
         if not d.IsLocked:
@@ -909,7 +839,7 @@ class Build(object):
             shown = solid.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
             self.check_visible(s, shown, params, numbers, faults)
             look = self.look_at(s["name"])
-            if not look["volume"] and not shown:
+            if not look["points"] and not shown:
                 hidden.append(s["name"])             # Revit may give no shape for a hidden part
                 continue
             size = self.solid_box(s["name"], look)
@@ -918,9 +848,8 @@ class Build(object):
                 numbers[u"solid:%s:min %s" % (s["name"], axis)] = rounded(size[2 * i])
             spots.update(self.faces_now(s["name"], look, want, faults))
             spots.update(self.corners_now(s, shape, look, want, numbers, faults))
-            spots.update(self.circles_now(s["name"], shape, look, want, numbers, faults))
             goal = self.wanted_box(shape, want)
-            if [1 for l in shape["loops"] for side in l["sides"] if side["held_by"] != u"align"] and off_by(size, goal) > NEAR:
+            if [1 for l in shape["loops"] for side in l["sides"] if side["plane"] is None] and off_by(size, goal) > NEAR:
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
         for n, part in self.in_order(self.nested, "nested"):
@@ -1008,39 +937,11 @@ class Build(object):
                     out[side["id"]] = max(miss, worst[(hole, (i + 1) % n)][0])
         return out
 
-    def circles_now(self, name, shape, look, want, numbers, faults):
-        """{lock id: mm} for the centre of every round outline, and its radius. Each circle is paired with the nearest
-        measured one at both ends of the solid, and the worse end counts."""
-        out, loops = {}, [l for l in shape["loops"] if l["circle"] is not None]
-        middle = sum(self.solid_box(name, look)[2 * R.AXES.index(shape["along"]):][:2]) / 2.0
-        for upper in (False, True):
-            left = [(spot, radius) for along, spot, radius in look["circles"] if (along > middle) == upper]
-            if len(left) != len(loops):
-                faults.append(u"%s has %d circles at one end. It should have %d." % (name, len(left), len(loops)))
-                return {}
-            miss = lambda loop, c: max([abs(a - b) for a, b in zip(R.centre(loop, want), c[0])] + [abs(c[1] - loop["circle"])])
-            for _, i, c in sorted((miss(l, c), i, c) for i, l in enumerate(loops) for c in left):
-                if c not in left or (upper, i) in out:
-                    continue
-                left.remove(c)
-                out[(upper, i)] = c
-        spots = {}
-        for i, loop in enumerate(loops):
-            ends = [out[(upper, i)] for upper in (False, True)]
-            radius = max((c[1] for c in ends), key=lambda r: abs(r - loop["circle"]))
-            numbers[u"circle:%s:%sradius" % (name, u"hole %d:" % loop["hole"] if loop["hole"] else u"")] = rounded(radius)
-            if abs(radius - loop["circle"]) > NEAR:
-                faults.append(u"A circle of %s has a radius of %.3f mm. It should be %s." % (name, radius, flat(loop["circle"])))
-            for side in loop["sides"]:
-                goal = want[side["plane"]][1]
-                spots[side["id"]] = max((c[0][side["k"]] for c in ends), key=lambda v: abs(v - goal))
-        return spots
-
     def goals(self, at):
         """{lock id: where the thing it holds should be}, to tell the tests that moved it from those that didn't."""
         out = dict((l["id"], at[l["plane"]][1]) for l in R.locks(self.family) if l["plane"] != u"-")
         for s, shape, _ in self.in_order(self.solids, "solids"):
-            for loop in [l for l in shape["loops"] if l["circle"] is None]:
+            for loop in shape["loops"]:
                 points = [[rounded(v) for v in p] for p in R.corner_points(loop, at)]
                 for i, side in enumerate(loop["sides"]):
                     out[R.corner_id(s["name"], loop["hole"], i)] = points[i]

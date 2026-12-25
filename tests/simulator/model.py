@@ -439,7 +439,7 @@ def follow(state, note):
         flat = [i for i in range(3) if i != main_axis(rec.n)]
         loose = 0
         for k, loop in enumerate(rec.loops):
-            for i in range(0 if loop.get("circle") else len(loop["v"])):
+            for i in range(len(loop["v"])):
                 loose += len([ax for ax in flat if ax not in corners_held.get((k, i), ())])
         if loose:
             rec.loose = True
