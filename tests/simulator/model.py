@@ -1,0 +1,520 @@
+# -*- coding: utf-8 -*-
+"""Layer 2: a small model of one open family. Plain data, so a rollback is a copy put back.
+
+What a size change does here, in order: formulas, planes, locked faces, arrays, nested parts.
+Everything about how locks and dimensions follow is "assumed" until a Revit build report confirms
+it, and the run says so. Where two rules fight, or something has no rule, it raises NotKnown.
+Lengths are in feet and angles in radians, as inside Revit.
+"""
+import math
+import pickle
+
+import formula as F
+from formula import NotKnown
+
+TOL = 1e-9
+MM = 1.0 / 304.8
+SHORT = 0.00256026455729167          # Revit's ShortCurveTolerance in feet, about 0.78 mm
+CENTRE_REF = {0: 1, 1: 4, 2: 7}      # axis -> FamilyInstanceReferenceType of the centre plane
+
+
+class SizeError(Exception):
+    """A size that breaks the geometry."""
+
+
+class Rec(object):
+    """one stored thing."""
+
+    def __init__(self, cls, **kw):
+        self.cls = cls
+        self.__dict__.update(kw)
+
+
+class State(object):
+    def __init__(self):
+        self.elements, self.order = {}, []
+        self.next_id = 1000
+        self.params, self.param_order = {}, []
+        self.types, self.current, self.values = [], None, {}
+        self.unset = set()
+        self.assoc = {}
+        self.stale = False
+
+    # -------------------------------------------------------------- elements
+    def add(self, rec):
+        rec.id = self.next_id
+        self.next_id += 1
+        self.elements[rec.id] = rec
+        self.order.append(rec.id)
+        self.stale = True
+        return rec
+
+    def remove(self, eid):
+        self.elements.pop(eid, None)
+        if eid in self.order:
+            self.order.remove(eid)
+
+    def all(self, *classes):
+        return [self.elements[i] for i in self.order if self.elements[i].cls in classes]
+
+    def copy(self):
+        return pickle.loads(pickle.dumps(self, 2))
+
+    # -------------------------------------------------------------- parameters
+    def param_named(self, name):
+        for pid in self.param_order:
+            if self.params[pid].name == name:
+                return self.params[pid]
+        return None
+
+    def value(self, pid, tid=None):
+        return self.values.get(tid if tid is not None else self.current, {}).get(pid)
+
+    def kinds(self):
+        return dict((p.name, p.kind) for p in self.params.values())
+
+    def instances(self):
+        return set(p.name for p in self.params.values() if p.instance)
+
+    def trees(self):
+        kinds, instances = self.kinds(), self.instances()
+        return dict((p.name, F.check(p.formula, p.kind, kinds, p.instance, instances))
+                    for p in self.params.values() if p.formula)
+
+    def work_formulas(self, note=None):
+        trees = self.trees()
+        if not trees:
+            return
+        by_name = dict((p.name, p) for p in self.params.values())
+        for tid in [t.id for t in self.types]:
+            row = self.values[tid]
+            values = dict((n, row.get(p.id)) for n, p in by_name.items())
+            for name in F.order(trees):
+                p = by_name[name]
+                if note:
+                    for r in F.reads(trees[name]):
+                        if by_name[r].id in self.unset and not by_name[r].formula:
+                            note("the value of '%s', read by a formula before anything set it" % r)
+                values[name] = row[p.id] = F.work_out(trees[name], p.kind, values, note or F.quiet)
+
+
+# ------------------------------------------------------------------ small vector helpers
+def sub(a, b):
+    return [a[i] - b[i] for i in range(3)]
+
+
+def dot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def length(a):
+    return math.sqrt(dot(a, a))
+
+
+def unit(a):
+    n = length(a)
+    return [c / n for c in a]
+
+
+def main_axis(n):
+    """0, 1, 2 when a direction runs along X, Y or Z, otherwise None."""
+    for i in range(3):
+        if abs(abs(n[i]) - 1.0) < 1e-9:
+            return i
+    return None
+
+
+# ------------------------------------------------------------------ solids
+def arc_points(a, b, mid, steps=48):
+    """points along an arc from a to b through mid (all in one plane)."""
+    u, v = sub(mid, a), sub(b, a)
+    n = cross(u, v)
+    d = 2.0 * dot(n, n)
+    c = [a[i] + (dot(v, v) * cross(n, u)[i] - dot(u, u) * cross(n, v)[i]) / d for i in range(3)]
+    n = unit(n)
+    r = sub(a, c)
+    s = cross(n, r)
+    end = math.atan2(dot(sub(b, c), s), dot(sub(b, c), r)) % (2 * math.pi)
+    return [[c[i] + r[i] * math.cos(end * k / steps) + s[i] * math.sin(end * k / steps) for i in range(3)]
+            for k in range(steps + 1)]
+
+
+def outline(loop):
+    """every corner of a loop, with arcs as short lines."""
+    out, n = [], len(loop["v"])
+    for i in range(n):
+        a, b, mid = loop["v"][i], loop["v"][(i + 1) % n], loop["mid"][i]
+        out += [a] if mid is None else arc_points(a, b, mid)[:-1]
+    return out
+
+
+def signed_area(points, n):
+    total = [0.0, 0.0, 0.0]
+    for i in range(len(points)):
+        c = cross(points[i], points[(i + 1) % len(points)])
+        total = [total[k] + c[k] for k in range(3)]
+    return dot(total, n) / 2.0
+
+
+def corners(rec):
+    if rec.cls == "Extrusion":
+        pts = [p for loop in rec.loops for p in outline(loop)]
+        return [[p[i] + rec.n[i] * s for i in range(3)] for p in pts for s in (rec.start, rec.end)]
+    if rec.cls == "Revolution":
+        out = []
+        for r, z in rec.profile:
+            out += [[r, 0, z], [-r, 0, z], [0, r, z], [0, -r, z]]
+        return [[p[0] + rec.at[0], p[1] + rec.at[1], p[2]] for p in out]
+    if rec.cls == "FamilyInstance":
+        out = []
+        for inner in rec.nested.all("Extrusion", "Revolution", "FamilyInstance"):
+            out += corners(inner)
+        return [[p[i] + rec.point[i] for i in range(3)] for p in out]
+    if rec.cls in ("DetailCurve", "SymbolicCurve", "ModelCurve"):
+        return [rec.a, rec.b] if rec.mid is None else arc_points(rec.a, rec.b, rec.mid)
+    if rec.cls == "FilledRegion":
+        return [p for loop in rec.loops for p in outline(loop)]
+    return []
+
+
+def box_of(rec):
+    pts = corners(rec)
+    if not pts:
+        return None
+    return [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+
+
+def volume(rec):
+    if rec.cls == "Revolution":
+        total = 0.0
+        for i in range(len(rec.profile)):
+            (r1, z1), (r2, z2) = rec.profile[i], rec.profile[(i + 1) % len(rec.profile)]
+            total += (z2 - z1) * (r1 * r1 + r1 * r2 + r2 * r2) / 3.0
+        return abs(math.pi * total)
+    areas = [abs(signed_area(outline(l), rec.n)) for l in rec.loops]
+    return (2 * max(areas) - sum(areas)) * (rec.end - rec.start)
+
+
+def faces(rec):
+    """[(kind, reference, normal, origin)] of an extrusion or a revolve."""
+    out = []
+    if rec.cls == "Revolution":
+        n = len(rec.profile)
+        for i in range(n):
+            (r1, z1), (r2, z2) = rec.profile[i], rec.profile[(i + 1) % n]
+            if abs(r1) < TOL and abs(r2) < TOL:
+                continue
+            flat = abs(z1 - z2) < TOL
+            up = z1 > sum(z for _, z in rec.profile) / n
+            out.append(("PlanarFace" if flat else "ConicalFace", ("rev", rec.id, i),
+                        [0, 0, 1.0 if up else -1.0], [rec.at[0], rec.at[1], z1]))
+        return out
+    biggest = max(range(len(rec.loops)), key=lambda i: abs(signed_area(outline(rec.loops[i]), rec.n)))
+    for k, loop in enumerate(rec.loops):
+        turn = 1.0 if signed_area(outline(loop), rec.n) > 0 else -1.0
+        if k != biggest:
+            turn = -turn
+        n = len(loop["v"])
+        for i in range(n):
+            a, b = loop["v"][i], loop["v"][(i + 1) % n]
+            if loop["mid"][i] is not None:
+                out.append(("CylindricalFace", ("side", rec.id, k, i), None, None))
+                continue
+            normal = [c * turn for c in unit(cross(sub(b, a), rec.n))]
+            out.append(("PlanarFace", ("side", rec.id, k, i), normal, [a[j] + rec.n[j] * rec.start for j in range(3)]))
+    o = rec.loops[0]["v"][0]
+    out.append(("PlanarFace", ("cap", rec.id, 0), [-c for c in rec.n], [o[j] + rec.n[j] * rec.start for j in range(3)]))
+    out.append(("PlanarFace", ("cap", rec.id, 1), list(rec.n), [o[j] + rec.n[j] * rec.end for j in range(3)]))
+    return out
+
+
+# ------------------------------------------------------------------ where a reference is
+def inner_offset(rec, kind):
+    """position of a nested part's own reference plane, from its insertion point."""
+    for p in rec.nested.all("ReferencePlane"):
+        if p.is_ref == kind and p.axis is not None:
+            return p.axis, p.pos
+    if kind == 7:
+        return 2, 0.0
+    return None
+
+
+def where(state, ref):
+    """(axis, position) of a flat reference square to X, Y or Z, otherwise None."""
+    rec = state.elements.get(ref[1])
+    if rec is None:
+        raise KeyError(ref[1])
+    if ref[0] == "plane":
+        return None if rec.axis is None else (rec.axis, rec.pos)
+    if ref[0] == "level":
+        return 2, rec.elevation
+    if ref[0] == "inst":
+        off = inner_offset(rec, ref[2])
+        return None if off is None else (off[0], rec.point[off[0]] + off[1])
+    if ref[0] in ("side", "cap", "rev"):
+        for _, r, normal, origin in faces(rec):
+            if r == ref and normal is not None:
+                ax = main_axis(normal)
+                return None if ax is None else (ax, origin[ax])
+    if ref[0] == "curve" and rec.mid is None:
+        for ax in (0, 1, 2):
+            if abs(rec.a[ax] - rec.b[ax]) < TOL and ax != main_axis(rec.view_n):
+                return ax, rec.a[ax]
+    return None
+
+
+# ------------------------------------------------------------------ planes and dimensions
+def solve_planes(state, note):
+    dims = [d for d in state.all("Dimension") if d.sub == "linear"]
+    for axis in (0, 1, 2):
+        pos, fixed = {}, set()
+        for p in state.all("ReferencePlane"):
+            if p.axis == axis:
+                pos[p.id] = p.pos
+                if p.origin:
+                    fixed.add(p.id)
+        for l in state.all("Level"):
+            if axis == 2:
+                pos[l.id] = l.elevation
+                fixed.add(l.id)
+        rows = []                       # {plane: factor}, value, dimension
+        for d in dims:
+            ids = [r[1] for r in d.refs]
+            if d.axis != axis or not all(i in pos for i in ids):
+                continue
+            pairs = list(zip(ids[:-1], ids[1:]))
+            if d.label is not None:
+                v = state.value(d.label)
+                name = state.params[d.label].name
+                if v is None or v <= TOL:
+                    raise SizeError("'%s' is %s. A dimension between two planes must stay above zero" % (
+                        name, "not set" if v is None else "%.4g mm" % (v / MM)))
+                for (a, b), s in zip(pairs, d.signs):
+                    rows.append(({b: 1.0, a: -1.0}, s * v, d))
+            elif d.locked:
+                for (a, b), v in zip(pairs, d.kept):
+                    rows.append(({b: 1.0, a: -1.0}, v, d))
+            if d.eq:
+                for (a, b), (c, e) in zip(pairs[:-1], pairs[1:]):
+                    row = {}
+                    for i, f in ((b, 1.0), (a, -1.0), (e, -1.0), (c, 1.0)):
+                        row[i] = row.get(i, 0.0) + f
+                    rows.append((row, 0.0, d))
+        solved = _solve(rows, pos, fixed)
+        for p in state.all("ReferencePlane"):
+            if p.axis == axis and abs(solved[p.id] - p.pos) > TOL:
+                shift(p, solved[p.id] - p.pos)
+        for d in dims:                  # planes may not swap sides
+            ids = [r[1] for r in d.refs]
+            if d.axis == axis and all(i in solved for i in ids):
+                for a, b, s in zip(ids[:-1], ids[1:], d.signs):
+                    if (solved[b] - solved[a]) * s <= TOL:
+                        raise SizeError("%s and %s are %s apart, the wrong way round or touching" % (
+                            name_of(state, a), name_of(state, b), "%.4g mm" % ((solved[b] - solved[a]) * s / MM)))
+
+
+def shift(p, d):
+    p.pos += d
+    for end in (p.bubble, p.free):
+        end[p.axis] += d
+
+
+def name_of(state, eid):
+    rec = state.elements.get(eid)
+    return getattr(rec, "name", "") or "%s %s" % (rec.cls if rec else "deleted element", eid)
+
+
+def _solve(rows, pos, fixed):
+    """planes held by no dimension stay where they are (assumed)."""
+    order = sorted((i for i in pos if i not in fixed), reverse=True)      # newest planes move first
+    out = []
+    for row, v, d in rows:
+        row = dict(row)
+        for i in list(row):
+            if i in fixed:
+                v -= row.pop(i) * pos[i]
+        out.append([row, v, d])
+    done = {}
+    for i in order:
+        hit = next((r for r in out if abs(r[0].get(i, 0.0)) > 1e-9), None)
+        if hit is None:
+            continue
+        out.remove(hit)
+        f = hit[0][i]
+        hit = [dict((k, c / f) for k, c in hit[0].items()), hit[1] / f, hit[2]]
+        for r in out + list(done.values()):
+            g = r[0].get(i, 0.0)
+            if g:
+                for k, c in hit[0].items():
+                    r[0][k] = r[0].get(k, 0.0) - g * c
+                    if abs(r[0][k]) < 1e-12:
+                        del r[0][k]
+                r[1] -= g * hit[1]
+        done[i] = hit
+    for row, v, d in out:
+        if not row and abs(v) > 1e-7:
+            raise NotKnown("two dimensions fight over the same planes (%.4g mm apart). Revit may refuse one" % (
+                abs(v) / MM), "Remove one of the two dimensions, or make one a formula")
+    solved = dict(pos)
+    for i, (row, v, d) in done.items():
+        solved[i] = v - sum(c * pos[k] for k, c in row.items() if k != i)
+    return solved
+
+
+# ------------------------------------------------------------------ locks
+def follow(state, note):
+    """move every locked face, line and nested part to its plane."""
+    held = {}
+    for d in state.all("Dimension"):
+        if d.sub != "align" or not d.locked:
+            continue
+        a, b = d.refs
+        if b[0] in ("plane", "level"):
+            a, b = b, a
+        if a[0] not in ("plane", "level"):
+            raise NotKnown("a lock between two parts instead of a part and a plane")
+        if b[0] in ("plane", "level"):
+            raise NotKnown("a lock between two planes")
+        if a[1] not in state.elements or b[1] not in state.elements:
+            continue
+        axis, pos = where(state, a)
+        rec = state.elements[b[1]]
+        if b[0] == "inst":
+            off = inner_offset(rec, b[2])
+            rec.point[axis] = pos - off[1]
+        elif b[0] == "cap":
+            o = rec.loops[0]["v"][0]
+            v = (pos - o[axis]) * rec.n[axis]
+            if b[2]:
+                rec.end = v
+            else:
+                rec.start = v
+        elif b[0] == "side":
+            loop = rec.loops[b[2]]
+            n = len(loop["v"])
+            for i in (b[3], (b[3] + 1) % n):
+                held.setdefault(rec.id, {}).setdefault((b[2], i), set()).add(axis)
+                if abs(loop["v"][i][axis] - pos) > TOL:
+                    loop["v"][i][axis] = pos
+                    rec.moved = True
+        elif b[0] == "curve":
+            for end in (rec.a, rec.b):
+                end[axis] = pos
+        elif b[0] == "end":
+            (rec.b if b[2] else rec.a)[axis] = pos
+        else:
+            raise NotKnown("a lock on a %s" % b[0])
+    for eid, corners_held in held.items():
+        rec = state.elements[eid]
+        if not getattr(rec, "moved", False):
+            continue
+        rec.moved = False
+        flat = [i for i in range(3) if i != main_axis(rec.n)]
+        loose = 0
+        for k, loop in enumerate(rec.loops):
+            for i in range(len(loop["v"])):
+                loose += len([ax for ax in flat if ax not in corners_held.get((k, i), ())])
+        if loose:
+            rec.loose = True
+            note("what the unlocked or slanted sides of a solid do when its locked sides move",
+                 "Lock every side, or nest the part and move it whole. Otherwise the first build shows it")
+
+
+def check_solids(state):
+    for rec in state.all("Extrusion"):
+        if rec.end - rec.start < SHORT:
+            raise SizeError("a solid is %.4g mm thick. Revit's smallest edge is about 0.78 mm" % ((rec.end - rec.start) / MM))
+        for loop in rec.loops:
+            n = len(loop["v"])
+            for i in range(n):
+                e = length(sub(loop["v"][(i + 1) % n], loop["v"][i]))
+                if e < SHORT:
+                    raise SizeError("a solid has an edge of %.4g mm. Revit's smallest edge is about 0.78 mm" % (e / MM))
+
+
+# ------------------------------------------------------------------ arrays and nested parts
+def spread_arrays(state, note):
+    for arr in state.all("LinearArray"):
+        want = arr.count
+        if arr.label is not None:
+            want = state.value(arr.label)
+        if want < 2:
+            raise NotKnown("an array of %s" % want, "Autodesk's help allows 0 and 1; the rules keep it at 2 or more")
+        first, last = [state.elements[arr.members[i]] for i in (0, -1)]
+        locked = any(d.locked and any(r[1] == last.id for r in d.refs)
+                     for d in state.all("Dimension") if d.sub == "align")
+        if not locked:
+            put(last, [place(first)[i] + arr.vector[i] for i in range(3)])
+        a, b = place(first), place(last)
+        if want != len(arr.members):
+            for eid in arr.members[1:-1]:
+                state.remove(arr.groups.pop(eid))
+                state.remove(eid)
+            middle = []
+            for _ in range(want - 2):
+                middle.append(copy_member(state, arr, first))
+            arr.members = [first.id] + middle + [last.id]
+            arr.count = want
+        for i, eid in enumerate(arr.members):
+            put(state.elements[eid], [a[k] + (b[k] - a[k]) * i / float(want - 1) for k in range(3)])
+        arr.vector = sub(b, a)
+
+
+def copy_member(state, arr, rec):
+    new = pickle.loads(pickle.dumps(rec, 2))
+    state.add(new)
+    group = state.add(Rec("Group", members=[new.id]))
+    arr.groups[new.id] = group.id
+    for (eid, key), pid in list(state.assoc.items()):
+        if eid == rec.id:
+            state.assoc[(new.id, key)] = pid
+    return new.id
+
+
+def place(rec):
+    if rec.cls != "FamilyInstance":
+        raise NotKnown("an array of something other than a nested part")
+    return list(rec.point)
+
+
+def put(rec, p):
+    rec.point = list(p)
+
+
+def drive(state, note):
+    """family parameters -> the settings of elements and nested parts linked to them."""
+    for (eid, key), pid in state.assoc.items():
+        rec = state.elements.get(eid)
+        if rec is None:
+            continue
+        v = state.value(pid)
+        if rec.cls == "FamilyInstance" and key[0] == "nested":
+            inner = rec.nested
+            p = inner.params[key[1]]
+            for t in inner.types:
+                inner.values[t.id][p.id] = v
+            inner.unset.discard(p.id)
+            inner.stale = True
+        else:
+            rec.settings[key[1]] = v
+
+
+def regenerate(state, note):
+    if state.current is not None:
+        state.work_formulas(note)
+    drive(state, note)
+    solve_planes(state, note)
+    for rec in state.all("FamilyInstance"):
+        regenerate(rec.nested, note)
+    for rec in state.all("Extrusion"):
+        for key, attr in (("EXTRUSION_START_PARAM", "start"), ("EXTRUSION_END_PARAM", "end")):
+            if (rec.id, ("setting", key)) in state.assoc:
+                setattr(rec, attr, rec.settings[key])
+    follow(state, note)
+    spread_arrays(state, note)
+    check_solids(state)
+    state.stale = False

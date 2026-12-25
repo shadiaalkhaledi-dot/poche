@@ -7,6 +7,7 @@ REM  One click:
 REM    1. backs up your working Poche to GitHub (git commit + push)
 REM    2. copies it into the shared OneDrive folder colleagues sync
 REM  Never published: .git, admin, tests, docs, exchange, sources, caches.
+REM  Families.panel is skipped too, until its first family has passed in Revit.
 REM  The shared folder location is remembered in %APPDATA%\Poche\publish-path.txt
 REM ==========================================================================
 
@@ -60,7 +61,7 @@ if errorlevel 1 (
 :SHARE
 REM ---- 2. shared folder ---------------------------------------------------------
 if not exist "%DEST%\" mkdir "%DEST%"
-robocopy "%EXT%" "%DEST%\Poche.extension" /MIR /XD .git __pycache__ admin tests docs install exchange sources /XF *.pyc .gitignore /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%EXT%" "%DEST%\Poche.extension" /MIR /XD .git __pycache__ admin tests docs install exchange sources Families.panel /XF *.pyc .gitignore /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 (
   echo    [Shared] copy FAILED. Is the shared folder open or read-only?
   pause & exit /b 1
