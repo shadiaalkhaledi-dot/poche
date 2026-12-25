@@ -123,6 +123,11 @@ def as_text(r):
                 l["id"], l["plane"], u"held" if l["held"] == l["tests"] else u"NOT HELD", l["held"], l["tests"],
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    if r.get("learned"):
+        out += [u"", u"WHAT REVIT ANSWERED"]
+        for q in r["learned"]:
+            same = u"as expected" if q["answer"] == q["expected"] else u"expected %s" % q["expected"]
+            out.append(u"- %s: %s (%s)" % (q["asked"], q["answer"], same))
     if r["not_known"]:
         out += [u"", u"NOT KNOWN YET (%d)" % len(r["not_known"])]
         for n in r["not_known"]:

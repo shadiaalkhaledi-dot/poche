@@ -14,7 +14,7 @@ with io.open(sys.argv[1], encoding="utf-8") as f:
 
 import behaviours
 import calls
-import poche_family_recipe as R
+import poche_family_run as run
 import standin
 
 clr.AddReference("ipy")
@@ -36,6 +36,8 @@ class Sim(standin.Sim):
 call_list = calls.CallList(job["calls"])
 with io.open(job["templates"], encoding="utf-8") as f:
     templates = json.load(f)
+with open(job["button"], "rb") as f:
+    compile(f.read(), "button", "exec")              # its windows can't open here, but it has to be valid
 reports, finished = [], []
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(templates[family["category"]])
@@ -46,9 +48,11 @@ for family in job["recipe"]["families"]:
     pyrevit = types.ModuleType("pyrevit")
     pyrevit.DB = sim.module("Autodesk.Revit").DB
     sys.modules["pyrevit"] = pyrevit
-    sys.modules.pop("poche_family_engine", None)     # it keeps the DB it was imported with
-    import poche_family_engine
-    r = poche_family_engine.build(sim.document, job["recipe"], job["standards"], family["name"], u"simulator", u"")
+    for name in ("poche_family_engine", "poche_family_settle"):
+        sys.modules.pop(name, None)                  # they keep the DB they were imported with
+    done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator")
+    r = done["report"]
+    r["said"] = [done["problems"], list(run.summary(done, job["recipe"], family["name"]))]
     reports.append(r)
     if r["break"]:
         break

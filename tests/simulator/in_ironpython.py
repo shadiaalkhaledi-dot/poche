@@ -20,6 +20,7 @@ import simulate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "ironpython")
+BUTTON = os.path.join(HERE, "..", "..", "Poche.tab", "Families.panel", "Build Family.pushbutton", "script.py")
 BUILT = os.path.join(tempfile.gettempdir(), "poche-ironpython")
 
 
@@ -47,7 +48,7 @@ def reports(recipe, standards):
     job, out = os.path.join(work, "job.json"), os.path.join(work, "out.json")
     try:
         with io.open(job, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"recipe": recipe, "standards": standards,
+            f.write(json.dumps({"recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
                                 "calls": os.path.join(folder, "revit-2025-calls.json"),
                                 "templates": os.path.join(folder, "templates.json")}))
         done = subprocess.run(["dotnet", console(), os.path.join(SOURCE, "run_engine.py"), job, out],

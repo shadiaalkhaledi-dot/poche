@@ -225,6 +225,7 @@ if in_ironpython.console():
         assert not theirs["break"], theirs["break"]
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
+        assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
     thin = in_ironpython.reports(too_thin, standards)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
     late = in_ironpython.reports(refused, standards)[0]["break"]

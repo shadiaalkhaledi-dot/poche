@@ -82,6 +82,8 @@ def importer(sim, script, folders, loaded):
             if name not in sim.calls.namespaces():
                 raise ImportError("No module named '%s'" % name)
             return sim.module(name if fromlist else root)
+        if name in loaded:
+            return loaded[name]
         if root in ("RevitServices", "System", "pyrevit"):
             if name not in shims:
                 raise NotKnown("the module " + name)
@@ -155,14 +157,15 @@ def run_code(path, sim, folders, loaded, names):
     exec(compile(tree, path, "exec"), names)
 
 
-def run_script(path, sim, folders=(), names=None, watch=None):
+def run_script(path, sim, folders=(), names=None, watch=None, modules=None):
     """run one script against a simulated Revit. Never raises for anything the script does.
-    watch = the file whose line numbers the report shows, when that isn't the script itself."""
+    watch = the file whose line numbers the report shows, when that isn't the script itself.
+    modules = stand-ins for modules that show windows, {name: object}."""
     names = {} if names is None else names
     sim.script = watch or path
     status, error = "finished", None
     try:
-        run_code(path, sim, list(folders), {}, names)
+        run_code(path, sim, list(folders), dict(modules or {}), names)
         if sim.breaks:
             status, error = "stopped", sim.breaks[-1]["ex"]
     except NotKnown as ex:

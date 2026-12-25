@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""What the Build Family button and the Dynamo script share around the engine: reading the file from the
+family page, checking that it may be built, running it, saving the report, and saying what to do next.
+
+The file from the page is a "build file" (format dlg-build/1): {"format", "recipe", "standards"}. It carries the
+standards it was checked with, so there is one file to download. A plain recipe works too when a standards.json is given.
+"""
+import io
+import json
+import os
+import time
+
+import poche_family_recipe as R
+import poche_family_report as report
+
+BUILD_FILE = u"dlg-build/1"
+BIGGEST = 5000000                                    # bytes. A build file is far smaller
+NEWEST = 60                                          # how many files of a folder are looked at
+
+
+def unpack(data):
+    """(recipe, standards or None) of a file's content. (None, None) when it is something else."""
+    kind = data.get("format") if isinstance(data, dict) else None
+    if kind == BUILD_FILE:
+        return data.get("recipe"), data.get("standards")
+    return (data, None) if kind == R.FORMAT else (None, None)
+
+
+def read(path):
+    """{"path", "recipe", "standards", "when"} of a file from the page, or None."""
+    try:
+        if os.path.getsize(path) > BIGGEST:
+            return None
+        with io.open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+        if BUILD_FILE not in text and R.FORMAT not in text:
+            return None
+        recipe, standards = unpack(json.loads(text))
+    except (IOError, OSError, ValueError):
+        return None
+    return recipe and {"path": path, "recipe": recipe, "standards": standards, "when": os.path.getmtime(path)}
+
+
+def find(folders):
+    """every build file or recipe in these folders, newest first. The same recipe in two places is listed once."""
+    paths, out, seen = [], [], set()
+    for folder in folders:
+        if os.path.isdir(folder):
+            paths += [os.path.join(folder, n) for n in os.listdir(folder) if n.lower().endswith(".json")]
+    for path in sorted(paths, key=os.path.getmtime, reverse=True)[:NEWEST]:
+        hit = read(path)
+        if hit:
+            key = json.dumps([hit["recipe"], hit["standards"] is None], sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                out.append(hit)
+    return out
+
+
+def why_not(recipe, standards):
+    """every reason this file may not be built, in plain words. Empty means it may."""
+    if not standards:
+        return [u"This file has the recipe but not the standards. Download the build file from the family page."]
+    try:
+        return R.why_not(recipe, standards)
+    except (KeyError, TypeError, AttributeError, R.RecipeError) as ex:
+        return [u"This file is damaged or not finished (%s). Download it again from the family page." % ex]
+
+
+def needs(family):
+    """names of the families that must be loaded before this one is built."""
+    return sorted(set(n["family"] for n in family.get("nested", [])))
+
+
+def after(recipe, name):
+    """the families of this recipe that nest this one."""
+    return [f for f in recipe["families"] if name in needs(f)]
+
+
+def file_name(r):
+    return u"%s v%s %s %s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""))
+
+
+def run(doc, recipe, standards, name, folder, how, where=u"revit"):
+    """build one family in the open document, then save its report and type catalog in folder.
+    {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
+    import poche_family_engine as engine
+    import poche_family_settle as settle
+    app, problems = doc.Application, []
+    versions = {"Revit": u"%s" % app.VersionNumber, "host": how}
+    r = engine.build(doc, recipe, standards, name, where, u"" + time.strftime("%Y-%m-%d %H:%M"), versions)
+    r["learned"] = settle.ask(doc)
+    out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
+    try:
+        out["text"] = report.save(r, folder, file_name(r))
+        out["file"] = out["text"][:-4] + u".json"
+    except (IOError, OSError) as ex:
+        problems.append(u"The report could not be saved in %s (%s)." % (folder, ex))
+    try:
+        text = R.catalog(recipe, R.family_of(recipe, name))
+        if text and not r["break"]:
+            path = os.path.join(folder, name + u".txt")
+            with io.open(path, "w", encoding="ascii", newline="") as f:
+                f.write(text)
+            out["catalog"] = path
+    except (IOError, OSError, R.RecipeError) as ex:
+        problems.append(u"The type catalog could not be written (%s)." % ex)
+    return out
+
+
+def summary(done, recipe, name):
+    """(headline, [what to do next]) in plain words."""
+    r = done["report"]
+    b, cases = r["break"], [c for c in r["cases"] if not c.get("skipped")]
+    bad = [c for c in cases if c.get("faults")]
+    upload = u"Upload the report to the family page: %s" % done["file"] if done["file"] else u"Copy the whole report below."
+    if b:
+        stay = u"Nothing in the family was changed." if b["undone"] else u"The family was left half built. Close it without saving."
+        return u"It stopped at step %s of %s, %s. %s" % (b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
+    if bad:
+        return u"It was built, but %d of %d test sizes went wrong." % (len(bad), len(cases)), [
+            u"Close the family without saving.", upload]
+    steps = [upload]
+    if r["result"] != report.PASSED:
+        steps.insert(0, u"Don't use it in a project yet.")
+        return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
+    steps.insert(0, u"Look at it in the 3D view. Then save it as %s.rfa" % name)
+    if done["catalog"]:
+        steps.insert(1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
+    for f in after(recipe, name):
+        steps.append(u"Next: open a new %s, load %s, and build %s." % (f["template"], u" and ".join(needs(f)), f["name"]))
+    return u"Revit built it, and all %d test sizes passed." % len(cases), steps
+
+
+def left_open(r):
+    out = []
+    if r["refused"]:
+        out.append(u"%d settings have to be made by hand (see the report)" % len(r["refused"]))
+    loose = [l for l in r["locks"] if l["held"] < l["tests"] or not l["tests"]]
+    if loose:
+        out.append(u"%d locks could not be checked" % len(loose))
+    return out
