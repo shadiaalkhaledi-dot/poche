@@ -397,13 +397,7 @@ def value_of(tree, values, note=quiet):
         return math.pi
     if f == "if":
         test = value_of(args[0], values, note)
-        answer = value_of(args[1 if test else 2], values, note)
-        try:
-            value_of(args[2 if test else 1], values)
-        except FormulaError as ex:
-            note("whether if( ) skips an unused answer that can't be worked out (%s)" % ex.why,
-                 "One line in the first build's report")
-        return answer
+        return value_of(args[1 if test else 2], values, note)     # seen in Revit: the other answer isn't worked out
     if f == "and":
         return all([value_of(a, values, note) for a in args])
     if f == "or":
@@ -419,18 +413,9 @@ def value_of(tree, values, note=quiet):
         raise fail("%s has no answer for that number" % f)
     if f in ("asin", "acos"):
         x = max(-1.0, min(1.0, x))
-    if f in ("roundup", "rounddown") and abs(x - half_up(x)) < 1e-9 and not whole(args[0]):
-        note("which way %s( ) goes when the value lands exactly on a step" % f, "One line in the first build's report")
     return {"sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin, "acos": math.acos,
             "atan": math.atan, "exp": math.exp, "log": math.log10, "ln": math.log, "sqrt": math.sqrt, "abs": abs,
             "round": half_up, "roundup": lambda v: float(math.ceil(v - 1e-9)), "rounddown": lambda v: float(math.floor(v + 1e-9))}[f](x)
-
-
-def whole(tree):
-    """no division or size in it, so a whole answer is exactly whole."""
-    if tree[0] == "number":
-        return tree[1] == math.floor(tree[1])
-    return tree[0] in ("+", "-", "*", "neg") and all(whole(t) for t in tree[1:])
 
 
 def check(text, result_kind, kinds, instance=True, instances=()):

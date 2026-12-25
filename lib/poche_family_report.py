@@ -61,7 +61,7 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
     elif where != "revit":
         result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
     else:
-        whole = cases and not refused and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        whole = cases and not refused and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
         result = PASSED if whole else INCOMPLETE
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
@@ -136,6 +136,10 @@ def as_text(r):
         for c in r["cases"]:
             if c.get("skipped"):
                 out.append(u"- SKIPPED %s: %s" % (c["name"], c["skipped"]))
+        bare = [c["name"] for c in r["cases"] if c.get("no_answers")]
+        if bare:
+            out.append(u"- FORMULAS NOT CHECKED at %d sizes, because Revit gave no answers to compare with: %s" % (
+                len(bare), u", ".join(bare[:8]) + (u" and more" if len(bare) > 8 else u"")))
     if r["locks"]:
         out += [u"", u"LOCKS (%d)" % len(r["locks"])]
         for l in r["locks"]:
@@ -145,6 +149,12 @@ def as_text(r):
                 u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    odd = [f for f in r.get("formulas") or [] if not f["determined"] or not f["text"]]
+    if odd:
+        out += [u"", u"FORMULAS THAT REVIT GIVES BACK DIFFERENTLY"]
+        out += [u"- %s, %s: text '%s', determined by formula: %s, value %s%s" % (
+            f["name"], f["when"], f["text"], u"yes" if f["determined"] else u"no", f["value"],
+            u". It could not be read: " + f["unread"] if f.get("unread") else u"") for f in odd]
     if r.get("learned"):
         out += [u"", u"WHAT REVIT ANSWERED"]
         for q in r["learned"]:

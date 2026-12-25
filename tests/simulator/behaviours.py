@@ -972,12 +972,13 @@ def _(sim, o, a, b):
 # ------------------------------------------------------------------ measuring
 @rule("new", "Options", label="revit")
 def _(sim, o, *a):
-    o._refs = False
+    o._refs = o._every = False
 
 
 rule("get", "Options.ComputeReferences", label="reference")(lambda sim, o: o._refs)
 rule("set", "Options.ComputeReferences", label="reference")(lambda sim, o, v: setattr(o, "_refs", v))
-rule("set", "Options.DetailLevel", "Options.IncludeNonVisibleObjects", "Options.View", label="reference")(lambda sim, o, v: None)
+rule("set", "Options.DetailLevel", "Options.View", label="reference")(lambda sim, o, v: None)
+rule("set", "Options.IncludeNonVisibleObjects", label="reference")(lambda sim, o, v: setattr(o, "_every", bool(v)))
 
 
 def built(sim, rec):
@@ -1002,6 +1003,8 @@ def _(sim, e, options):
         return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
     if rec.cls not in SOLIDS:
         raise NotKnown("the geometry of a " + rec.cls)
+    if sim.unseen and sim.unseen(rec, options._every):
+        return sim.make("GeometryElement", _items=[])
     faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
     return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec),
                                                              _edges=M.edges(rec))])
@@ -1320,6 +1323,7 @@ def _(sim, fm, p, text):
     q, s = family_param(sim, p), sim.state
     before = q.formula
     no_type(sim)
+    q.claims = None
     if text is None:
         q.formula = None
         return
@@ -1330,6 +1334,9 @@ def _(sim, fm, p, text):
         q.formula = before
         recalculate(sim)
         sim.fail("InvalidOperationException", str(ex), "a formula", "%s = %s: %s" % (q.name, text, ex.why))
+    how = sim.drops and sim.drops(q.name)
+    if how:                                          # only in a test: the answer stays, the formula doesn't
+        q.formula, q.claims = None, text if how == "keeps its text" else None
     s.stale = True
 
 
@@ -1359,8 +1366,23 @@ rule("get", "FamilyParameter.Definition", label="revit")(
     lambda sim, p: sim.make("InternalDefinition", _name=family_param(sim, p).name, _pid=p._id))
 rule("get", "FamilyParameter.Id", label="reference")(lambda sim, p: sim.eid(p._id))
 rule("get", "FamilyParameter.IsInstance", label="reference")(lambda sim, p: family_param(sim, p).instance)
-rule("get", "FamilyParameter.Formula", label="reference")(lambda sim, p: family_param(sim, p).formula)
-rule("get", "FamilyParameter.IsDeterminedByFormula", label="reference")(lambda sim, p: bool(family_param(sim, p).formula))
+rule("get", "FamilyParameter.Formula", label="reference")(
+    lambda sim, p: family_param(sim, p).formula or getattr(family_param(sim, p), "claims", None))
+
+
+@rule("get", "FamilyParameter.IsDeterminedByFormula", label="revit")
+def _(sim, p):
+    """Revit 2025 said False right after "Plate Height / 2" went in, and True after "Fin + 2 * Pad". It had worked out
+    both. Which formulas are like the first one is a guess: those that read one size and could be solved backwards."""
+    q = family_param(sim, p)
+    if not q.formula:
+        return False
+    if len(set(F.reads(sim.state.trees()[q.name]))) != 1:
+        return True
+    sim.note("which formulas Revit doesn't call 'determined by formula'", "Each build's report shows it, formula by formula")
+    return False
+
+
 rule("get", "FamilyParameter.IsReadOnly", label="assumed")(lambda sim, p: bool(family_param(sim, p).formula))
 rule("get", "FamilyParameter.StorageType", label="reference")(
     lambda sim, p: sim.value("StorageType", STORAGE.get(family_param(sim, p).kind, "Double")))

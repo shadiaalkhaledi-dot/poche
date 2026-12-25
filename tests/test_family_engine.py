@@ -112,8 +112,7 @@ MISTAKES = [
     ("one lock left out", '        hit = [f for f in faces if', '        if key == "Plate/Top":\n            return\n'
      '        hit = [f for f in faces if', "FAIL", "Lock Plate/Top NOT HELD"),
     ("a dimension without its label", "d.FamilyLabel = self.params[label]", "d.IsLocked = True", "FAIL", "Plane Plate_Left is at"),
-    ("a formula that is never set", '            self.fm.SetFormula(self.params[p["name"]], p["formula"])\n            if not',
-     "            if not", "BROKE", "didn't keep it"),
+    ("a formula that is never set", "lambda: self.put_formula(p)", "lambda: None", "FAIL", "Its formula gives"),
     ("a plane with no dimension", "self.dimension(p[\"axis\"], [a, p[\"name\"], b], None)", "pass", "FAIL",
      "Plane Bracket 2_Centre is at"),
     ("a nested part without its height lock", 'for h in n["holds"]:\n                key', 'for h in n["holds"][:2]:\n                key',
@@ -247,6 +246,74 @@ assert with_revit(says("cancel"))["result"] == "BROKE"
 r = with_revit(says("remove constraints"))
 assert r["result"] == "FAIL" and "Lock Plate/Top is no longer locked." in r["cases"][-1]["faults"], report.as_text(r)
 print("UNKNOWN REVIT PASSED (one run names every refusal, and lost locks are noticed)")
+
+# ---- 5aa. the first run in Revit, 2026-12-25: it kept "Plate Height / 2", but didn't call it determined by formula
+odd = [f for f in clean[0][1]["formulas"] if not f["determined"] and f["name"] == "Centre Formula"]
+assert [(f["name"], f["text"], f["when"]) for f in odd] == [("Centre Formula", "Plate Height / 2", w) for w in (
+    "in the empty family", "in the built family")], clean[0][1]["formulas"]
+assert "determined by formula: no" in report.as_text(clean[0][1])
+
+
+def drops(how, times, first=2):
+    """Revit drops a formula in the built family. The first time one goes in is in the empty family."""
+    def prepare(sim):
+        count = {}
+
+        def drop(name):
+            count[name] = count.get(name, 0) + 1
+            return how if name == "Centre Formula" and first <= count[name] < first + times else None
+        sim.drops = drop
+    return prepare
+r = with_revit(drops("gone", 1))
+assert fine(r) and [f["text"] for f in r["formulas"] if f["name"] == "Centre Formula"] == ["Plate Height / 2", "", "Plate Height / 2"]
+r = with_revit(drops("gone", 9))
+assert r["result"] == "BROKE" and r["break"]["undone"] and "twice but didn't keep it" in r["break"]["error"], report.as_text(r)
+assert len(r["cases"]) == 12 and "Its formula gives" in report.as_text(r)      # the other steps still ran and were measured
+r = with_revit(drops("keeps its text", 9))
+assert r["result"] == "FAIL" and "Centre Formula is" in report.as_text(r) and "Its formula gives" in report.as_text(r)
+
+
+def unreadable(sim):
+    sim.deny = lambda member, args: "No." if member == "FamilyManager.get_Parameter" and args == ("Centre Formula",) else None
+r = with_revit(unreadable)
+assert fine(r) and "It could not be read: No." in report.as_text(r), report.as_text(r)
+
+
+# the two together: the formula is dropped in silence, and there was nothing to compare it with
+def no_answers(sim):
+    drops("keeps its text", 9)(sim)
+    sim.deny = lambda member, args: "No." if member == "Document.Regenerate" and sim.state.param_named("Centre Formula") and \
+        not sim.state.all("Extrusion") and sim.state.param_named("Centre Formula").formula else None
+r = with_revit(no_answers)
+assert len([c for c in r["cases"] if c.get("no_answers")]) == 12 and "FORMULAS NOT CHECKED at 12 sizes" in report.as_text(r), report.as_text(r)
+again = report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"])
+assert not r["break"] and again["result"] == "INCOMPLETE" and report.make_report("revit", "x", "", {}, cases=[
+    dict(c, no_answers=False) for c in r["cases"]], locks=r["locks"])["result"] == "PASS"
+
+# one size of one type refused: every test still runs, so the report shows the rest too
+def one_size(sim):
+    seen = []
+
+    def deny(member, args):
+        seen.append(member)
+        after = seen[len(seen) - seen[::-1].index("FamilyManager.NewType"):] if seen.count("FamilyManager.NewType") == 2 else []
+        return "No." if member == "FamilyManager.Set" and after.count(member) == 1 else None
+    sim.deny = deny
+r = with_revit(one_size, panel["name"], ((bracket["name"], finished),))
+assert r["result"] == "BROKE" and [x["step"] for x in r["refused"]] == ["types"] and len(r["cases"]) > 12, report.as_text(r)
+print("FORMULA READ BACK PASSED (kept, set again, dropped, dropped in silence, and not readable)")
+
+
+# ---- 5ab. what a hidden part gives when it is measured: its shape as always, only when asked for hidden shapes, or nothing
+def unseen(asked_helps):
+    def prepare(sim):
+        sim.unseen = lambda rec, asked: rec.settings.get("IS_VISIBLE_PARAM", 1) == 0 and not (asked and asked_helps)
+    return prepare
+r = with_revit(unseen(True))
+assert fine(r) and not [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
+r = with_revit(unseen(False))
+assert fine(r) and [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
+print("HIDDEN PARTS PASSED")
 
 # ---- 5b. a hollow part and an arc on fixed corners: both build, and every corner is measured
 r = build_family.build_all(tube, standards)[0][1]
