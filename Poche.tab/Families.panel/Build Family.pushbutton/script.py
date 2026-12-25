@@ -120,4 +120,7 @@ out.print_html(u'<div class="dt-page">%s</div>' % u"".join(html))
 if done["file"] and D.confirm(u"The report is saved", headline, yes=u"Open its folder", no=u"Close",
                               detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
                               eyebrow=u"Families", section=SEC):
-    os.startfile(os.path.dirname(done["file"]))
+    try:
+        os.startfile(os.path.dirname(done["file"]))
+    except Exception as ex:
+        stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (os.path.dirname(done["file"]), ex))

@@ -575,7 +575,7 @@ lined = sample_recipe.outlined_drawing()
 drawn_as = lambda r: dict(line.split(", drawn as ") for line in r["outlines"])
 ring = build_family.build(lined, standards, "DET_Sample Square")
 assert fine(ring[0]) and not ring[0]["refused"] and drawn_as(ring[0]) == {"Tube Wall": "Sample Cut"}, report.as_text(ring[0])
-assert not ring[1].all("DetailCurve") and not ring[0]["dropped"] and len(ring[0]["locks"]) == 8
+assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "sizes": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
 
 
 def draw_lined(prepare=None):
@@ -594,8 +594,12 @@ r = draw_lined(lambda sim: setattr(sim, "one_outline", True))[0]
 assert fine(r) and [(x["call"], x["why"]) for x in r["refused"]] == [
     ("Skin/side 3, outline", "Select 'Skin', click Edit Boundary, pick side 3 and give it the line style Sample Swing")], report.as_text(r)
 assert "Clip, side 4 keeps its line. Revit refused to hide it: " in report.as_text(r), r["outlines"]     # only a remark
-# the whole outline is refused
+# the whole outline is refused, or Revit doesn't offer our line for it: side by side instead. With neither, a hand step
 r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FilledRegion.SetLineStyleId" else None))[0]
+assert fine(r) and not r["refused"] and drawn_as(r) == {"Clip": "<Invisible lines>, Sample Cut", "Skin": "Sample Cut, Sample Swing"}, report.as_text(r)
+r = draw_lined(lambda sim: setattr(sim, "not_offered", "Sample Cut"))[0]
+assert fine(r) and not r["refused"] and [1 for m in r["log"] if "It offers: " in m["what"] and "<Invisible lines>" in m["what"]], report.as_text(r)
+r = draw_lined(lambda sim: (setattr(sim, "not_offered", "Sample Cut"), setattr(sim, "one_outline", True)))[0]
 assert fine(r) and "pick its lines and give it the line style Sample Cut" in r["refused"][0]["why"], report.as_text(r)
 print("OUTLINES PASSED")
 
@@ -603,12 +607,22 @@ print("OUTLINES PASSED")
 tube_locks = lambda r: sorted(l.split("/")[1] for l in r["dropped"]["locks"])
 r = build_family.build(hatched, standards, "DET_Sample Square")[0]
 assert fine(r) and r["dropped"]["sizes"] == len(r["cases"]) and tube_locks(r) == ["end", "line", "line", "line"], report.as_text(r)
-assert "Every part still followed, so they were doubles" in report.as_text(r) and all(l["tests"] == len(r["cases"]) for l in r["locks"])
+assert "4 of them had to move in the tests, and their parts still did" in report.as_text(r) and "NOT JUDGED" not in report.as_text(r) and all(l["tests"] == len(r["cases"]) for l in r["locks"])
 r, state = build_family.build(hatched, standards, "DET_Sample Square", prepare=lambda sim: setattr(sim.state, "lines_apart", True))
 last = r["cases"][-1]
-assert r["result"] == "FAIL" and last["name"] == "after Revit kept the changes" and "Some went wrong" in report.as_text(r), report.as_text(r)
+assert r["result"] == "FAIL" and last["name"] == "after Revit kept the changes" and "Something changed" in report.as_text(r), report.as_text(r)
 assert [f for f in last["faults"] if f.endswith(" is gone.")] and [f for f in last["faults"] if "max" in f], last
-# a dimension that is gone is a fault, whatever the sizes say
+# fixed sizes are formulas by then. They are freed for the last test, and stay fixed in the family that is kept
+r, state = build_family.build(recipe, standards, bracket["name"])
+set_ones = [p["name"] for p in bracket["parameters"] if p.get("locked")]
+assert fine(r) and set_ones and r["dropped"]["sizes"] == len(r["cases"]) and all(state.param_named(n).formula for n in set_ones), r["dropped"]
+r = build_family.build(recipe, standards, bracket["name"], prepare=lambda sim: setattr(
+    sim, "deny", lambda m, args: "No." if m == "FamilyManager.SetFormula" and args[1] is None else None))[0]
+assert fine(r) and 0 < r["dropped"]["sizes"] < len(r["cases"]), report.as_text(r)
+# a lock on a plane that never moves is named apart
+r = draw_fills()
+face = [l for l in r["dropped"]["locks"] if l.startswith("Lock Fillet/") or l.startswith("Lock Bump/")]
+assert face and "NOT JUDGED" in report.as_text(r) and set(r["dropped"]["not judged"]) < set(r["dropped"]["locks"]), r["dropped"]
 print("DOUBLE LOCKS PASSED")
 
 # ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out

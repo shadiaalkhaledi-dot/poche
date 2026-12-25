@@ -157,9 +157,15 @@ def as_text(r):
     if r.get("dropped"):
         d = r["dropped"]
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
-        out += [u"", u"LOCKS THAT REVIT TOOK OUT WHEN IT KEPT THE FAMILY (%d)" % len(d["locks"]), u"- " + u", ".join(d["locks"]),
-                u"- All %d sizes were tested again without them. %s" % (d["sizes"], u"Some went wrong, see the test sizes." if bad else
-                    u"Every part still followed, so they were doubles of the other locks.")]
+        out += [u"", u"AFTER REVIT KEPT THE FAMILY", u"- All %d sizes were tested again. %s" % (
+            d["sizes"], u"Something changed, see the test sizes." if bad else u"The result was the same.")]
+        if d["locks"]:
+            out.append(u"- Revit took out %d locks: %s" % (len(d["locks"]), u", ".join(d["locks"])))
+            judged = len(d["locks"]) - len(d["not judged"])
+            if judged and not [c for c in r["cases"] if c.get("faults")]:
+                out.append(u"- %d of them had to move in the tests, and their parts still did. So the other locks hold them." % judged)
+        if d["not judged"]:
+            out.append(u"- NOT JUDGED, because their planes never move in the tests: " + u", ".join(d["not judged"]))
     if r.get("unused"):
         out += [u"", u"LOADED BUT NOT USED, take out before you save: %s" % u", ".join(r["unused"])]
     if r.get("found_hidden"):

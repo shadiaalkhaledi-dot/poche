@@ -169,7 +169,7 @@ class Build(object):
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
         self.outlines = []                           # what Revit says of each fill's own outline
-        self.dropped = None                          # {"locks": [name], "sizes": tested again} after Revit took locks out
+        self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again} once it is kept
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
@@ -932,7 +932,9 @@ class Build(object):
         by_hand = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
         called = lambda name: name or u"<Invisible lines>"
         self.one_of(f["name"] + u", outline", by_hand % (f["name"], u"its lines", called(main)), [
-            (u"Outline drawn as " + called(main), lambda: region.SetLineStyleId(self.line_style(main)))])
+            (u"Outline drawn as " + called(main), lambda: region.SetLineStyleId(self.line_style(main, True))),
+            (u"Outline drawn side by side as " + called(main), lambda: [
+                self.draw_side(f, shape["loops"][hole], i, region, main) for hole, i, _ in R.side_lines(f)])])
         for hole, i, name in R.side_lines(f):
             if name != main:
                 loop, before = shape["loops"][hole], len(self.refused)
@@ -952,15 +954,23 @@ class Build(object):
                 return
         raise BuildError(u"Its sketch gives no line for it.")
 
-    def line_style(self, name):
-        """the id of a line name's style, or of Revit's invisible one."""
+    def line_style(self, name, whole=False):
+        """the id of a line name's style, or of Revit's invisible one. whole = for a fill's whole outline: it has to be one
+        that Revit offers for that."""
+        offered = [self.doc.GetElement(i) for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc)]
         if name:
-            return self.sub[name].GetGraphicsStyle(DB.GraphicsStyleType.Projection).Id
-        for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc):
-            style = self.doc.GetElement(i)
+            style = self.sub[name].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            if style is None:
+                raise BuildError(u"Revit gives no line style for %s." % name)
+            hit = [s for s in offered if s.Id == style.Id] or [s for s in offered if name_of(s) == name]
+            if whole and not hit:
+                raise BuildError(u"Revit doesn't offer %s for a fill's outline. It offers: %s." % (
+                    name, u", ".join(sorted(name_of(s) for s in offered)) or u"nothing"))
+            return hit[0].Id if hit else style.Id
+        for style in offered:
             c = style.GraphicsStyleCategory
             if name_of(style) == u"<Invisible lines>" or c is not None and c.Id == DB.ElementId(DB.BuiltInCategory.OST_InvisibleLines):
-                return i
+                return style.Id
         raise BuildError(u"This template doesn't offer invisible lines for a fill.")
 
     def fill_now(self, f, shape, region, want, numbers, faults):
@@ -1624,30 +1634,49 @@ class Build(object):
         self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
 
     def test_again(self, gone):
-        """Revit took locks out when it kept the family. In the 2D family where that was seen (2026-12-25) they were doubles:
-        its lines met at their corners, so the other locks already held each corner. Whether that is all is tested here, at
-        every size, and undone. Gives the faults."""
+        """every size once more after Revit kept the family, and undone. Revit may take locks out then. In the 2D family where
+        that was seen (2026-12-25) they look like doubles: its lines met at their corners, so the other locks already held each
+        corner. A lock that never has to move can't be judged this way, so it is named apart. Gives the faults."""
         first, rows = self.held, []
         change = DB.Transaction(self.doc, "Poche: test again")
         change.Start()
         try:
             types = dict((name_of(t), t) for t in self.fm.Types)
             table = R.locks(self.family)
-            self.held = dict((l["id"], dict(first[l["id"]])) for l in table)
-            self.try_sizes(types, table, rows)
+            self.held = dict((l["id"], dict(first[l["id"]], tests=0, held=0, moved=0, worst=0.0)) for l in table)
+            self.try_sizes(types, table, rows, self.free_fixed_sizes())
+            still = [u"Lock " + l for l, row in self.held.items() if not row["moved"]]
         finally:
             self.held = first
             left = change.GetStatus() == DB.TransactionStatus.Started and not undo(change)
         if left:
             raise BuildError(u"The last test could not be undone.")
-        self.dropped = {"locks": [what for what, _ in gone], "sizes": len([c for c in rows if not c.get("skipped")])}
-        return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"]]
+        self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
+                        "sizes": len([c for c in rows if not c.get("skipped")])}
+        known = dict((c["name"], c["faults"]) for c in self.cases)       # what was off before doesn't have to be said twice
+        return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"] if f not in known.get(c["name"], [])]
 
-    def try_sizes(self, types, table, rows):
+    def free_fixed_sizes(self):
+        """fixed sizes are formulas by now. Taken off for the last test, so it can change them too. Gives those that stay fixed."""
+        stay = []
+        for p in self.family["parameters"]:
+            if p.get("locked"):
+                try:
+                    self.fm.SetFormula(self.params[p["name"]], None)
+                except Exception as ex:
+                    if own_mistake(ex):
+                        raise
+                    stay.append(p["name"])
+        return stay
+
+    def try_sizes(self, types, table, rows, fixed=()):
         for case in R.cases(self.recipe, self.family):
             self.start(13, case["name"])
             row = {"name": case["name"], "numbers": {}, "faults": []}
             rows.append(row)
+            if [n for n in fixed if n in case["set"]]:
+                row["skipped"] = u"it changes a size that is fixed by now"
+                continue
             if case["skipped"]:
                 row["skipped"] = case["skipped"]
                 continue
@@ -2039,8 +2068,8 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             if change.Commit() != DB.TransactionStatus.Committed:
                 raise BuildError(u"Revit didn't keep the changes. %s" % u" ".join(m["text"] for m in b.said if m["error"]))
             gone, faults = lost(b.kept)
-            off = b.test_again(gone) if gone else []
-            if off:                                  # without those locks it doesn't follow any more
+            off = b.test_again(gone)
+            if off:                                  # as Revit kept it, it doesn't follow any more
                 faults += [wrong for _, wrong in gone] + off
             if faults:
                 b.cases.append({"name": u"after Revit kept the changes", "numbers": {}, "faults": faults})

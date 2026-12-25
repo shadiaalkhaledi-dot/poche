@@ -1149,7 +1149,7 @@ def _(sim, r):
 def _(sim, o, doc):
     """an empty template offers its own lines and Revit's invisible ones."""
     return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and not (
-        sim.no_invisible and r.name == "<Invisible lines>")]
+        sim.no_invisible and r.name == "<Invisible lines>" or r.name == sim.not_offered)]
 
 
 @rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)
