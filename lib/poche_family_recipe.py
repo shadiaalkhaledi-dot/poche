@@ -94,8 +94,6 @@ def not_built_yet(family):
         out.append(u"fills")
     if family.get("lines") and family["kind"] == "3d":
         out.append(u"lines in a 3D family")
-    if [l for l in family.get("lines", []) if l.get("arc") or l.get("circle")]:
-        out.append(u"round lines")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
@@ -346,6 +344,8 @@ def locks(family):
     for line in family.get("lines", []):
         for hold in line_holds(line):
             add(*hold)
+        if line.get("arc"):
+            add(line["name"] + u"/arc", None, u"arc")
     for n in family.get("nested", []):
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
@@ -355,16 +355,31 @@ def locks(family):
 
 def line_holds(line):
     """[(lock id, plane, how, axis)] of a 2D line. Straight along an axis: the whole line, then each end to the plane
-    across it. Sloped: each end to two planes."""
-    name, ends = line["name"], ((u"start", line["from"]), (u"end", line["to"]))
+    across it. Sloped, or an arc: each end to two planes. A circle: its centre to two planes."""
+    name = line["name"]
+    if line.get("circle"):
+        return [(u"%s/centre %s" % (name, a), line["circle"]["centre"][a.lower()], u"centre", a) for a in u"XY"]
+    ends = ((u"start", line["from"]), (u"end", line["to"]))
     along = [a for a in u"XY" if line["from"][a.lower()] == line["to"][a.lower()]]
     if len(along) == 2:
         raise RecipeError(u"The line '%s' starts and ends at the same point." % name)
-    if not along:
+    if line.get("arc") or not along:
         return [(u"%s/%s %s" % (name, end, a), at[a.lower()], u"line_end", a) for end, at in ends for a in u"XY"]
     across = u"Y" if along[0] == u"X" else u"X"
     return [(name + u"/line", line["from"][along[0].lower()], u"line", along[0])] + [
         (u"%s/%s" % (name, end), at[across.lower()], u"line_end", across) for end, at in ends]
+
+
+def line_shape(line, at, sizes):
+    """where a 2D line runs, in mm: {"ends": two points, or none for a circle, "middle": the point half way along an arc,
+    "centre": of a circle, "radius"}."""
+    spot = lambda c: [at[c["x"]][1], at[c["y"]][1]]
+    if line.get("circle"):
+        return {"ends": [], "middle": None, "centre": spot(line["circle"]["centre"]), "radius": sizes[line["circle"]["radius"]]["value"]}
+    ends, arc = [spot(line["from"]), spot(line["to"])], line.get("arc")
+    radius = sizes[arc["radius"]]["value"] if arc else None
+    return {"ends": ends, "middle": arc and arc_middle(ends[0], ends[1], (radius, arc["centre"]), [u"X", u"Y"]),
+            "centre": None, "radius": radius}
 
 
 def corner_id(name, hole, i):

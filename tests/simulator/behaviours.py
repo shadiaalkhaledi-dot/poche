@@ -39,7 +39,8 @@ for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
 SETTINGS["Extrusion"].update(EXTRUSION_START_PARAM="Double", EXTRUSION_END_PARAM="Double")
 for _c in CURVES:
-    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer"}
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer",
+                    "ARC_CENTER_MARK": "Integer"}
 TYPE_NAME = ("SYMBOL_NAME_PARAM", "ALL_MODEL_TYPE_NAME")
 
 
@@ -241,7 +242,13 @@ def _(sim, o, a, b, c, *more):
     return curve(sim, "Arc", at(c), at(more[0]), at((c + more[0]) / 2.0))
 
 
-rule("call", "Curve.GetEndPoint", label="reference")(lambda sim, o, i: sim.xyz(o._b if i else o._a))
+@rule("call", "Curve.GetEndPoint", label="reference")
+def _(sim, o, i):
+    if getattr(o, "_circle", None):
+        sim.fail("ArgumentException", "The input curve is not bound.")
+    return sim.xyz(o._b if i else o._a)
+
+
 @rule("call", "Curve.Evaluate", label="reference")
 def _(sim, o, t, normalized):
     if not normalized:
@@ -285,6 +292,8 @@ def _(sim, o):
 
 @rule("call", "Curve.GetEndPointReference", label="revit")
 def _(sim, o, i):
+    if getattr(o, "_circle", None):
+        sim.fail("InvalidOperationException", "This curve is unbound.")
     return None if o._owner is None else sim.make("Reference", _ref=("end", o._owner, i))
 
 
@@ -878,13 +887,15 @@ def _(sim, o, view, a, b):
         rec = sim.state.elements[end[1]]
         if M.main_axis(M.unit(M.sub(rec.b, rec.a))) is None:        # Revit took it for lines along X and Y on 2026-12-25
             sim.note("whether each end of a sloped line can be locked to two planes", "The first 2D family with one shows it")
+        if rec.mid is not None:
+            sim.note("whether the ends of an arc can be locked to planes", "The first 2D family with an arc shows it")
         at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
     elif "centre" in (refs[0][0], refs[1][0]):
         sim.note("whether the centre of a circle can be locked to a plane from a script",
                  "The first build of a family without nested parts asks Revit")
         centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
-        other, loop = M.where(sim.state, plane), sim.state.elements[centre[1]].loops[centre[2]]
-        at = [other, (other[0], M.arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[other[0]])] if other else [None, None]
+        other = M.where(sim.state, plane)
+        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2])[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
@@ -976,6 +987,12 @@ def _(sim, s):
 @rule("get", "CurveElement.CenterPointReference", label="revit")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls in CURVES and (rec.mid or rec.circle):
+        sim.note("whether a circle drawn as a detail line gives its centre to a script, and whether Center Mark Visible has to be on",
+                 "The first 2D family with a circle shows it")
+        if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")):
+            return None
+        return sim.make("Reference", _ref=("centre", rec.id, None))
     if rec.cls != "ModelArc":
         raise NotKnown("the centre of a %s" % rec.cls)
     sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
@@ -1019,7 +1036,10 @@ def _(sim, o, view, c):
     n = sim.rec(view).n
     if any(abs(M.dot(p, n)) > 1e-6 for p in (c._a, c._b)):
         sim.fail("ArgumentException", "The curve is not in the plane of the view.")
-    return sim.create(new_line("DetailCurve", c, n))
+    rec = new_line("DetailCurve", c, n)
+    if sim.turned_arcs and rec.mid:
+        rec.a, rec.b = rec.b, rec.a
+    return sim.create(rec)
 
 
 @rule("call", "FamilyItemFactory.NewSymbolicCurve", "ItemFactoryBase.NewModelCurve", label="reference", edits=True)
@@ -1028,7 +1048,9 @@ def _(sim, o, c, plane):
 
 
 def new_line(cls, c, n):
-    return Rec(cls, a=list(c._a), b=list(c._b), mid=c._mid, view_n=list(n), settings={}, style=None, visibility=None)
+    circle = getattr(c, "_circle", None)
+    return Rec(cls, a=list(c._a), b=list(c._b), mid=c._mid, circle=circle and [list(p) for p in circle], view_n=list(n),
+               settings={}, style=None, visibility=None)
 
 
 @rule("get", "CurveElement.GeometryCurve", label="reference")
@@ -1038,8 +1060,18 @@ def _(sim, e):
         loop = sim.state.elements[rec.owner].loops[rec.loop]
         if loop.get("circle"):
             (a, c), (b, d) = loop["v"], loop["mid"]
-            return sim.make("Arc", _a=list(a), _b=list(a), _mid=None, _owner=rec.id, _size=0.0, _circle=[a, b, c, d])
+            return full_circle(sim, rec.id, [a, b, c, d])
         return curve(sim, "Arc", loop["v"][rec.side], loop["v"][(rec.side + 1) % len(loop["v"])], loop["mid"][rec.side], owner=rec.id)
+    return drawn(sim, rec)
+
+
+def full_circle(sim, owner, points):
+    return sim.make("Arc", _a=list(points[0]), _b=list(points[0]), _mid=None, _owner=owner, _size=0.0, _circle=points)
+
+
+def drawn(sim, rec):
+    if rec.circle:
+        return full_circle(sim, rec.id, rec.circle)
     return curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, owner=rec.id)
 
 
@@ -1135,7 +1167,7 @@ def _(sim, e, options):
     if rec.cls == "FamilyInstance":
         return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _eid=rec.id)])
     if rec.cls in CURVES:
-        return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
+        return sim.make("GeometryElement", _items=[drawn(sim, rec)])
     if rec.cls == "FilledRegion":
         if len(rec.loops) > 1 or any(m for loop in rec.loops for m in loop["mid"]):      # a plain rectangle does
             sim.note("whether a fill with a hole or an arc keeps its edges on their planes",

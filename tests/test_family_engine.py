@@ -168,8 +168,6 @@ breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
 breaks_with("can't build these yet: lines in a 3D family", odd)
-for key, value in (("arc", {"radius": "Depth", "centre": "+X"}), ("circle", {"centre": {}, "radius": "Depth"})):
-    assert R.not_built_yet({"kind": "2d", "parameters": [], "lines": [{"name": "Swing", key: value}]}) == ["round lines"]
 odd = sample_recipe.drawing()
 odd["families"][0]["fills"] = [{"name": "Hatch"}]
 got = build_family.build(odd, standards, odd["main"].replace("Section", "Square"))[0]
@@ -433,6 +431,51 @@ for what, old, new, words in (
     finally:
         shutil.rmtree(folder)
 print("2D DETAILS PASSED")
+
+
+# ---- 5b4. 2D arcs and circles
+bent = sample_recipe.round_drawing()
+
+
+def draw_round(prepare=None):
+    return build_family.build(bent, standards, bent["main"], (("DET_Sample Square", square),), prepare=prepare)[0]
+
+
+r = draw_round()
+assert fine(r) and not r["refused"], report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+usual, long, deep = [n["Standard / " + k] for k in ("normal", "Length max", "Depth max")]      # worked out by hand
+assert [usual["lock:" + k] for k in ("Fillet/start X", "Fillet/start Y", "Fillet/end X", "Fillet/end Y")] == [400, 0, 410, 10]
+assert [long["lock:" + k] for k in ("Fillet/start X", "Fillet/end X", "Bump/end X", "Pin/centre X")] == [500, 510, 510, 45]
+assert [deep["lock:" + k] for k in ("Bump/start Y", "Bump/end Y", "Pin/centre X", "Pin/centre Y")] == [30, 30, 55, 55]
+assert deep["circle:Pin:radius"] == 5 and "lock:Fillet/arc" not in usual and "circle:Fillet:radius" not in usual
+held = dict((l["id"], l) for l in r["locks"])
+assert len(held) == 15 + 5 + 5 + 2 and held["Fillet/arc"]["plane"] == "-" and all(l["held"] == l["tests"] for l in r["locks"])
+assert held["Fillet/arc"]["moved"] and held["Bump/arc"]["moved"] > held["Fillet/arc"]["moved"]
+told = dict((m["name"], m) for m in r["log"] if m["what"] in ("Arc", "Circle"))
+assert told["Fillet"]["numbers"] == {"from x": 400, "from y": 0, "to x": 410, "to y": 10, "radius": 10}, told
+assert told["Pin"]["numbers"] == {"centre x": 45, "centre y": 45, "radius": 5}, told
+
+# Revit may run an arc from its other end. The right end still goes to the right plane
+r = draw_round(lambda sim: setattr(sim, "turned_arcs", True))
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if "the other way round" in m["what"]]) == 2, report.as_text(r)
+assert [c["numbers"] for c in r["cases"]] == [n[c["name"]] for c in r["cases"]]
+# the ends follow but the curve between them doesn't: a fault that gives the radius, never a pass
+r = draw_round(lambda sim: setattr(sim.state, "stiff_arcs", True))
+assert r["result"] == "FAIL" and "Lock Fillet/arc NOT HELD" in report.as_text(r) and "Fillet has a radius of" in report.as_text(r), report.as_text(r)
+# a circle gives its centre only once its mark is on, or never
+r = draw_round(lambda sim: setattr(sim, "no_centre", "mark"))
+assert fine(r) and [m for m in r["log"] if "Center Mark Visible had to be turned on" in m["what"] and m["name"].startswith("Pin/")], report.as_text(r)
+r = draw_round(lambda sim: setattr(sim, "no_centre", "ever"))
+assert r["result"] == "BROKE" and r["break"]["undone"] and [x["item"] for x in r["refused"]] == [
+    "Pin/centre X to Tube_Across", "Pin/centre Y to Tube_Middle"], report.as_text(r)
+assert "Lock Pin/centre X NOT HELD" in report.as_text(r)
+# an arc that can't reach from one end to the other stops the build
+odd = copy.deepcopy(bent)
+odd["sizes"]["Bump Radius"]["value"] = 5
+r = build_family.build(odd, standards, odd["main"], (("DET_Sample Square", square),))[0]
+assert r["result"] == "BROKE" and "An arc of radius 5" in r["break"]["error"], report.as_text(r)
+print("ROUND LINES PASSED")
 
 # ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out
 house = sample_recipe.door()

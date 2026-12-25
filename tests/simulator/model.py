@@ -37,6 +37,7 @@ class State(object):
         self.params, self.param_order = {}, []
         self.types, self.current, self.values = [], None, {}
         self.unset = set()
+        self.stiff_arcs = False                      # True = the middle of a drawn arc stays where it is when its ends move
         self.assoc = {}
         self.stale = False
 
@@ -183,6 +184,9 @@ def corners(rec):
             out += corners(inner)
         return [[p[i] + rec.point[i] for i in range(3)] for p in out]
     if rec.cls in ("DetailCurve", "SymbolicCurve", "ModelCurve"):
+        if rec.circle:
+            p = rec.circle
+            return arc_points(p[0], p[2], p[1]) + arc_points(p[2], p[0], p[3])
         return [rec.a, rec.b] if rec.mid is None else arc_points(rec.a, rec.b, rec.mid)
     if rec.cls == "FilledRegion":
         return [p for loop in rec.loops for p in outline(loop)]
@@ -396,7 +400,7 @@ def _solve(rows, pos, fixed):
 # ------------------------------------------------------------------ locks
 def follow(state, note):
     """move every locked face, line and nested part to its plane."""
-    held = {}
+    held, arcs = {}, {}
     for d in state.all("Dimension"):
         if d.sub != "align" or not d.locked:
             continue
@@ -430,17 +434,20 @@ def follow(state, note):
                     loop["v"][i][axis] = pos
                     rec.moved = True
         elif b[0] == "centre":                       # a circle moves whole
-            loop = rec.loops[b[2]]
-            by = pos - arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[axis]
-            for p in loop["v"] + loop["mid"]:
+            by = pos - centre_now(rec, b[2])[axis]
+            for p in rec.circle if b[2] is None else rec.loops[b[2]]["v"] + rec.loops[b[2]]["mid"]:
                 p[axis] += by
         elif b[0] == "curve":
             for end in (rec.a, rec.b):
                 end[axis] = pos
         elif b[0] == "end":
+            if rec.mid is not None:
+                arcs.setdefault(rec.id, (list(rec.a), list(rec.b), list(rec.mid)))
             (rec.b if b[2] else rec.a)[axis] = pos
         else:
             raise NotKnown("a lock on a %s" % b[0])
+    for eid, before in arcs.items():
+        bend_again(state, state.elements[eid], before, note)
     for eid, corners_held in held.items():
         rec = state.elements[eid]
         if not getattr(rec, "moved", False):
@@ -455,6 +462,33 @@ def follow(state, note):
             rec.loose = True
             note("what the unlocked or slanted sides of a solid do when its locked sides move",
                  "Lock every side, or nest the part and move it whole. Otherwise the first build shows it")
+
+
+def centre_now(rec, loop):
+    """the centre of a circle: a drawn one, or a loop of a solid."""
+    if loop is None:
+        a, mid, b = rec.circle[:3] if rec.circle else (rec.a, rec.mid, rec.b)
+    else:
+        a, b, mid = rec.loops[loop]["v"][0], rec.loops[loop]["v"][1], rec.loops[loop]["mid"][0]
+    return arc_centre(a, b, mid)
+
+
+def bend_again(state, rec, before, note):
+    """a drawn arc whose ends moved keeps its radius and its side (assumed)."""
+    a, b, mid = before
+    if max(length(sub(rec.a, a)), length(sub(rec.b, b))) <= TOL:
+        return
+    note("whether an arc keeps its radius when both its ends move with their planes", "The first 2D family with an arc shows it")
+    if state.stiff_arcs:
+        return
+    radius, chord = length(sub(a, arc_centre(a, b, mid))), sub(rec.b, rec.a)
+    half = length(chord) / 2.0
+    if half >= radius:
+        raise SizeError("an arc of radius %.4g mm can't reach over %.4g mm" % (radius / MM, 2 * half / MM))
+    rise = [mid[i] - (a[i] + b[i]) / 2.0 for i in range(3)]
+    way = unit(cross(rec.view_n, chord))
+    way = way if dot(way, rise) > 0 else [-v for v in way]
+    rec.mid = [(rec.a[i] + rec.b[i]) / 2.0 + way[i] * (radius - math.sqrt(radius ** 2 - half ** 2)) for i in range(3)]
 
 
 def check_solids(state):

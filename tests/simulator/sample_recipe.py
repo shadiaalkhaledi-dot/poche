@@ -180,6 +180,28 @@ def drawing():
         "Square Size": size(50, 40, 60), "Tube Size": size(50, 40, 60), "Depth": size(20, 10, 30), "Length": size(400, 300, 500)})
 
 
+def round_drawing():
+    """the same section with a rounded corner, a bump and a pin: two arcs and a circle that move with the sizes."""
+    r = drawing()
+    section, corner = r["families"][1], lambda x, y: {"x": x, "y": y}
+    section["parameters"].insert(3, param("Fillet"))
+    r["sizes"]["Fillet"] = {"kind": "length", "value": 10, "source": "made up"}
+    r["sizes"]["Bump Radius"] = {"kind": "length", "value": 8, "source": "made up"}
+    r["sizes"]["Pin Radius"] = {"kind": "length", "value": 5, "source": "made up"}
+    face = "Center (Front/Back)"
+    section["planes"] += [
+        {"name": "Fillet_Right", "axis": "X", "from": "Skin_Cut", "direction": 1, "distance": "Fillet"},
+        {"name": "Fillet_Back", "axis": "Y", "from": face, "direction": 1, "distance": "Fillet"}]
+    section["lines"] += [
+        {"name": "Fillet", "from": corner("Skin_Cut", face), "to": corner("Fillet_Right", "Fillet_Back"),
+         "arc": {"radius": "Fillet", "centre": "+Y"}, "subcategory": "Sample Cut"},
+        {"name": "Bump", "from": corner("Skin_Cut", "Skin_Back"), "to": corner("Fillet_Right", "Skin_Back"),
+         "arc": {"radius": "Bump Radius", "centre": "-Y"}, "subcategory": "Sample Cut"},
+        {"name": "Pin", "circle": {"centre": corner("Tube_Across", "Tube_Middle"), "radius": "Pin Radius"},
+         "subcategory": "Sample Swing", "visible": "Show Swing"}]
+    return r
+
+
 def door():
     """a leaf in a wall. The template brings the wall, its opening and the planes at the opening's sides."""
     leaf = {"name": "DOR_Sample Leaf", "kind": "3d", "category": "Doors", "template": "Metric Generic Model.rft",

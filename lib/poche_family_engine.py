@@ -23,7 +23,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
-  Arc: Create Center Radius  Curve: IsBound Length  Extrusion.Sketch  Sketch.GetAllElements
+  Arc: Create Center Radius  Curve: IsBound Length Evaluate  Extrusion.Sketch  Sketch.GetAllElements
   CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
   2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
@@ -42,7 +42,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"6"
+VERSION = u"7"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -166,6 +166,7 @@ class Build(object):
         self.found_hidden = set()                    # solids that gave their shape only when hidden shapes were asked for
         self.shared = []                             # the office's shared parameters, as read back by their id
         self.answers = {}                            # {test size: {formula parameter: what Revit makes of it in the empty family}}
+        self.reversed = set()                        # arcs that Revit runs from their second end to their first
         self.level_way = 0                           # which of the two references of the level works
         self.say = None                              # say(text) notes where the build is, in case Revit dies
 
@@ -834,35 +835,71 @@ class Build(object):
                 ("min x", "max x", "min y", "max y", "min z", "max z"), size)))
 
     def make_lines(self):
-        """2D: every line runs between two crossings of planes."""
+        """2D: a line or an arc runs between two crossings of planes. A circle sits on one."""
         if not self.family.get("lines"):
             return
         self.doc.Regenerate()                        # the new subcategories need a line style first
         for l in self.family.get("lines", []):
             self.start(7, l["name"])
-            a, b = [self.xyz((self.at[p["x"]][1], self.at[p["y"]][1], 0.0)) for p in (l["from"], l["to"])]
-            line = self.make.NewDetailCurve(self.plan, DB.Line.CreateBound(a, b))
+            line = self.make.NewDetailCurve(self.plan, self.curve_of(R.line_shape(l, self.at, self.recipe["sizes"])))
             line.LineStyle = self.sub[l["subcategory"]].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
             self.lines[l["name"]] = (l, line)
         self.start(7, u"measuring the new lines")
         self.doc.Regenerate()
         for l, line in self.in_order(self.lines, "lines"):
             self.item = l["name"]
+            want = R.line_shape(l, self.at, self.recipe["sizes"])
+            if l.get("arc"):
+                a, b = [max(abs(v - w) for v, w in zip(p, want["ends"][0])) for p in self.ends_of(l, line)]
+                if b < a:
+                    self.reversed.add(l["name"])
+                    self.note(u"Revit runs this arc the other way round", l["name"])
             spots = self.line_now(l, line)
             for key, plane, _, _ in R.line_holds(l):
                 if max(abs(v - self.at[plane][1]) for v in spots[key]) > NEAR:
                     raise BuildError(u"'%s' came out at %s mm. It should be at %.3f, on '%s'." % (
                         key, [rounded(v) for v in spots[key]], self.at[plane][1], plane))
-            (x1, y1), (x2, y2) = self.ends_of(line)
-            self.note(u"Line", l["name"], **{"from x": x1, "from y": y1, "to x": x2, "to y": y2})
+            radius, bent = self.bend_now(l, line, want)
+            if want["radius"] and max(abs(radius - want["radius"]), bent) > NEAR:
+                raise BuildError(u"'%s' came out with a radius of %.3f mm, %.3f mm from its curve. The radius should be %s." % (
+                    l["name"], radius, bent, flat(want["radius"])))
+            told = dict(radius=rounded(radius)) if want["radius"] else {}
+            for word, p in zip((u"from", u"to"), self.ends_of(l, line)) if want["ends"] else [(u"centre", want["centre"])]:
+                told.update({word + " x": p[0], word + " y": p[1]})
+            self.note(u"Circle" if want["centre"] else u"Arc" if l.get("arc") else u"Line", l["name"], **told)
 
-    def ends_of(self, line):
+    def curve_of(self, shape):
+        """the line, arc or circle, for Revit."""
+        spot = lambda p: self.xyz((p[0], p[1], 0.0))
+        if shape["centre"]:
+            return DB.Arc.Create(spot(shape["centre"]), shape["radius"] / MM, 0.0, 2 * math.pi, DB.XYZ.BasisX, DB.XYZ.BasisY)
+        a, b = shape["ends"]
+        if shape["middle"]:
+            return DB.Arc.Create(spot(a), spot(b), spot(shape["middle"]))
+        return DB.Line.CreateBound(spot(a), spot(b))
+
+    def ends_of(self, l, line):
+        """its two ends in mm, in the recipe's order."""
         c = line.GeometryCurve
-        return [(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+        ends = [(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+        return ends[::-1] if l["name"] in self.reversed else ends
+
+    def bend_now(self, l, line, want):
+        """(radius, how far the middle of an arc is from where it should be), in mm. A straight line has neither."""
+        if not want["radius"]:
+            return None, 0.0
+        c = line.GeometryCurve
+        if want["centre"]:
+            return c.Radius * MM, 0.0
+        p = c.Evaluate(0.5, True)
+        return c.Radius * MM, max(abs(p.X * MM - want["middle"][0]), abs(p.Y * MM - want["middle"][1]))
 
     def line_now(self, l, line):
         """{lock id: where what it holds is now, in mm}. A whole line has two places, one for each end."""
-        ends, out = self.ends_of(line), {}
+        if l.get("circle"):
+            c = line.GeometryCurve.Center
+            return dict((key, [{u"X": c.X, u"Y": c.Y}[axis] * MM]) for key, _, _, axis in R.line_holds(l))
+        ends, out = self.ends_of(l, line), {}
         for key, _, _, axis in R.line_holds(l):
             part = key.split(u"/")[-1].split(u" ")[0]
             out[key] = [p[R.AXES.index(axis)] for p in {u"line": ends, u"start": ends[:1], u"end": ends[1:]}[part]]
@@ -1021,7 +1058,7 @@ class Build(object):
             self.start(8, l["name"])
             self.doc.Regenerate()
             for key, plane, _, axis in R.line_holds(l):
-                self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(line, key, plane, axis))
+                self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -1033,11 +1070,14 @@ class Build(object):
         faces.remove(hit[0])
         self.lock(axis, plane, hit[0][3], key)
 
-    def lock_line(self, line, key, plane, axis):
-        """the whole line or one of its ends. The script that locked lines in Revit on 2026-12-25 tried both orders
+    def lock_line(self, l, line, key, plane, axis):
+        """the whole line, one of its ends, or the centre of a circle. The script that locked lines in Revit on 2026-12-25 tried both orders
         of the two references, with two kinds of reference to the plane, and didn't say which one Revit took."""
         c, part = line.GeometryCurve, key.split(u"/")[-1].split(u" ")[0]
-        spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if part == u"start" else 1)
+        if part == u"centre":
+            return self.lock_ways(axis, plane, self.centre_mark(line, key), key)
+        first = part == (u"end" if l["name"] in self.reversed else u"start")
+        spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if first else 1)
         if spot is None:
             raise BuildError(u"Revit gives no reference for it.")
         self.lock_ways(axis, plane, spot, key)
@@ -1069,12 +1109,17 @@ class Build(object):
                     hit.append(e)
         if not hit:
             raise BuildError(u"The circle was not found in the sketch, so its centre can't be locked.")
-        spot = hit[0].CenterPointReference
-        if spot is None:                             # by hand this is Center Mark Visible
-            hit[0].get_Parameter(DB.BuiltInParameter.ARC_CENTER_MARK).Set(1)
+        return self.centre_mark(hit[0], loop["sides"][0]["id"])
+
+    def centre_mark(self, circle, key):
+        """the reference of the centre of a circle, drawn as a line or in a sketch."""
+        spot = circle.CenterPointReference
+        mark = circle.get_Parameter(DB.BuiltInParameter.ARC_CENTER_MARK) if spot is None else None
+        if mark is not None:                         # by hand this is Center Mark Visible
+            mark.Set(1)
             self.doc.Regenerate()
-            spot = hit[0].CenterPointReference
-            self.note(u"Center Mark Visible had to be turned on", loop["sides"][0]["id"])
+            spot = circle.CenterPointReference
+            self.note(u"Center Mark Visible had to be turned on", key)
         if spot is None:
             raise BuildError(u"Revit gives no reference for the centre of the circle.")
         return spot
@@ -1387,6 +1432,15 @@ class Build(object):
             goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
             for key, at in self.line_now(l, line).items():
                 spots[key] = max(at, key=lambda v: abs(v - goal[key]))
+            shape = R.line_shape(l, want, self.recipe["sizes"])
+            radius, bent = self.bend_now(l, line, shape)
+            if l.get("circle"):
+                numbers[u"circle:%s:radius" % l["name"]] = rounded(radius)
+            if l.get("arc"):                         # held by nothing of its own: judged by its ends and its middle
+                spots[l["name"] + u"/arc"] = max([bent] + [abs(v - w) for p, q in zip(self.ends_of(l, line), shape["ends"])
+                                                           for v, w in zip(p, q)])
+            if shape["radius"] and abs(radius - shape["radius"]) > NEAR:
+                faults.append(u"%s has a radius of %.3f mm. It should be %s." % (l["name"], radius, flat(shape["radius"])))
         for n, part in self.in_order(self.nested, "nested"):
             shown = self.is_shown(part)
             self.check_visible(n, shown, params, numbers, faults)
@@ -1513,6 +1567,9 @@ class Build(object):
                 for i, side in enumerate(loop["sides"]):
                     out[R.corner_id(s["name"], loop["hole"], i)] = points[i]
                     out.setdefault(side["id"], [points[i], points[(i + 1) % len(points)]])
+        for l in [l for l in self.family.get("lines", []) if l.get("arc")]:
+            ends = R.line_shape(l, at, self.recipe["sizes"])["ends"]
+            out[l["name"] + u"/arc"] = [[rounded(v) for v in p] for p in ends]
         return out
 
     def check_locks(self, table, spots, hidden, want, numbers, faults, goals):
@@ -1528,7 +1585,7 @@ class Build(object):
                 faults.append(u"Lock %s could not be measured." % key)
                 continue
             if l["held_by"] in R.OPEN:
-                miss = spots[key]                    # already the distance from where its corners should be
+                miss = spots[key]                    # already the distance from where it should be
             else:
                 numbers[u"lock:" + key] = rounded(spots[key])
                 miss = abs(spots[key] - want[l["plane"]][1])
@@ -1537,7 +1594,7 @@ class Build(object):
                 line["held"] += 1
             else:
                 faults.append(u"Lock %s NOT HELD: it is %.3f mm from %s." % (
-                    key, miss, l["plane"] if l["plane"] != u"-" else u"where its corners should be"))
+                    key, miss, l["plane"] if l["plane"] != u"-" else u"where it should be"))
 
     # -------------------------------------------------------------- after the tests
     def lock_fixed_sizes(self):
