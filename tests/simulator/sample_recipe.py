@@ -121,6 +121,31 @@ def tube():
     return r
 
 
+def bolted():
+    """the bracket with a round bolt through a round hole in its plate. Both move with a plane."""
+    r = recipe()
+    bracket = r["families"][0]
+    r["families"] = [bracket]
+    r["main"] = bracket["name"]
+    fixed = lambda v: {"kind": "length", "value": v, "source": "made up"}
+    r["sizes"].update({"Bolt Edge": size(20, 15, 30), "Hole Radius": fixed(6), "Bolt Radius": fixed(5)})
+    bracket["parameters"].append(param("Bolt Edge"))
+    bracket["planes"] += [
+        {"name": "Bolt_Centre", "axis": "X", "from": "Plate_Right", "direction": -1, "distance": "Bolt Edge"},
+        {"name": "Bolt_Level", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Bolt Edge"}]
+    round_one = lambda radius: {"centre": {"x": "Bolt_Centre", "z": "Bolt_Level"}, "radius": radius}
+    look = {"kind": "extrusion", "along": "Y", "subcategory": "Sample Metal", "material": "Metal Finish"}
+    corner = lambda x, z: {"x": x, "z": z}
+    bracket["solids"] = [
+        dict(look, name="Plate", between=["Plate_Front", "Center (Front/Back)"],
+             profile=[corner("Plate_Left", "Ref. Level"), corner("Plate_Right", "Ref. Level"),
+                      corner("Plate_Right", "Plate_Top"), corner("Plate_Left", "Plate_Top")],
+             holes=[round_one("Hole Radius")]),
+        dict(look, name="Bolt", between=["Arm_Front", "Center (Front/Back)"], profile=round_one("Bolt Radius"))]
+    bracket["locks"] = [{"id": i, "open": True, "reason": "made up"} for i in ("Plate/*", "Bolt/*")]
+    return r
+
+
 def standards():
     style = lambda seen, cut: {"seen": seen, "cut": cut, "pattern": "Solid", "colour": [0, 0, 0]}
     kinds = {"length": "SpecTypeId.Length", "yesno": "SpecTypeId.Boolean.YesNo", "material": "SpecTypeId.Reference.Material"}

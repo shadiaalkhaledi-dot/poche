@@ -63,6 +63,10 @@ proc.WaitForExit()
 if proc.ExitCode == 0:
     D.notice(u"Poch\u00e9 is up to date", u"Click pyRevit > Reload to load the new version.",
              eyebrow=u"Help", section="help")
+elif u"authentication" in text.lower():
+    D.notice(u"This copy can't sign in to GitHub", u"Nothing changed. Poch\u00e9 is private on GitHub, and pyRevit has no "
+             u"sign-in for it. Get the update with GitHub Desktop instead: open it, pick Poche.extension, click Fetch origin, "
+             u"then Pull origin. Then click pyRevit > Reload.", detail=ext_dir, eyebrow=u"Help", section="help")
 else:
     D.notice(u"The update did not finish", u"Nothing changed.", detail=text.strip()[-800:] or u"No details from pyRevit.",
              eyebrow=u"Help", section="help")
