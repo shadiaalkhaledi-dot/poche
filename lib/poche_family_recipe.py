@@ -15,6 +15,7 @@ FORMAT = u"dlg-recipe/1"
 COVERED = ("format", "id", "standards", "version", "main", "sizes", "families")
 AXES = u"XYZ"
 SIDES = {u"X": (u"Left", u"Right"), u"Y": (u"Front", u"Back"), u"Z": (u"Bottom", u"Top")}
+GUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 OPEN = (u"corners", u"none", u"arc")                 # held by nothing we know: judged by their corners
 
 try:
@@ -95,8 +96,8 @@ def not_built_yet(family):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
         out.append(u"turning parts")
-    if [p for p in family["parameters"] if p.get("shared")]:
-        out.append(u"shared parameters")
+    if [p for p in family["parameters"] if p.get("shared") and not GUID.match(p.get("guid") or u"")]:
+        out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
     return out
@@ -131,7 +132,7 @@ def reads(formula, names):
     longest = sorted(names, key=len, reverse=True)
     if not longest:
         return []
-    found = re.findall(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % u"|".join(re.escape(n) for n in longest),
+    found = re.findall(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % u"|".join(re.escape(n) for n in longest),
                        re.sub(r'"[^"]*"', u"", formula))
     return sorted(set(found))
 

@@ -152,6 +152,12 @@ def as_text(r):
                 u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    if r.get("found_hidden"):
+        out += [u"", u"MEASURED ONLY WHEN HIDDEN SHAPES WERE ASKED FOR: %s" % u", ".join(r["found_hidden"])]
+    if r.get("shared"):
+        out += [u"", u"OFFICE SHARED PARAMETERS (%d)" % len(r["shared"])]
+        out += [u"- %s: %s" % (s["name"], u", ".join(s["different"]) or u"read back by its id, and the same as the office's")
+                for s in r["shared"]]
     odd = [f for f in r.get("formulas") or [] if not f["determined"] or not f["text"]]
     if odd:
         out += [u"", u"FORMULAS THAT REVIT GIVES BACK DIFFERENTLY"]

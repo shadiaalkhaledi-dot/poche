@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """A made-up recipe and just enough of a standards file, so the engine can be tested without any project files.
 A bracket (a plate and an arm) and a panel that holds two of them. It uses every kind of plane rule."""
+import json
 
 
 def size(value, low, high):
@@ -143,6 +144,20 @@ def bolted():
              holes=[round_one("Hole Radius")]),
         dict(look, name="Bolt", between=["Arm_Front", "Center (Front/Back)"], profile=round_one("Bolt Radius"))]
     bracket["locks"] = [{"id": i, "open": True, "reason": "made up"} for i in ("Plate/*", "Bolt/*")]
+    return r
+
+
+IDS = {"Plate_Height": "01234567-89ab-4cde-8f01-23456789abcd", "Metal_Finish": "11234567-89ab-4cde-8f01-23456789abcd"}
+
+
+def with_shared():
+    """the two families with two sizes as shared parameters. The names and the ids are made up."""
+    text = json.dumps(recipe()).replace("Plate Height", "Plate_Height").replace("Metal Finish", "Metal_Finish")
+    r = json.loads(text)
+    for f in r["families"]:
+        for p in f["parameters"]:
+            if p["name"] in IDS:
+                p.update(shared=True, guid=IDS[p["name"]])
     return r
 
 

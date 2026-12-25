@@ -131,7 +131,7 @@ MISTAKES = [
 for what, old, new, result, words in MISTAKES:
     folder = tempfile.mkdtemp()
     try:
-        for f in ("poche_family_engine.py", "poche_family_recipe.py", "poche_family_report.py", "poche_names.py"):
+        for f in ("poche_family_engine.py", "poche_family_recipe.py", "poche_family_report.py", "poche_family_shared.py", "poche_names.py"):
             shutil.copy(os.path.join(build_family.LIB, f), folder)
         path = os.path.join(folder, "poche_family_engine.py")
         with io.open(path, encoding="utf-8") as f:
@@ -311,7 +311,7 @@ def unseen(asked_helps):
         sim.unseen = lambda rec, asked: rec.settings.get("IS_VISIBLE_PARAM", 1) == 0 and not (asked and asked_helps)
     return prepare
 r = with_revit(unseen(True))
-assert fine(r) and not [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
+assert r["found_hidden"] == ["Arm"] and fine(r) and not [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
 r = with_revit(unseen(False))
 assert fine(r) and [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
 print("HIDDEN PARTS PASSED")
@@ -379,6 +379,68 @@ moved["log"].insert(-4, dict(moved["log"][-4], name="something else"))
 assert not compare.compare_logs(clean[1][1]["log"], clean[1][1]["log"]) and compare.compare_logs(clean[1][1]["log"], moved["log"])
 print("COMPARISON PASSED")
 
+# ---- 6b. shared parameters: made with the office's id, read back by it, and Revit's own file setting put back
+shared, before = sample_recipe.with_shared(), u"X:\\made up\\office parameters.txt"
+
+
+def with_shared(prepare=None, folder=build_family.LIB):
+    """(report, the simulated Revit) of the first family."""
+    held = []
+
+    def keep(sim):
+        held.append(sim)
+        if prepare:
+            prepare(sim)
+    return build_family.build(shared, standards, bracket["name"], engine_folder=folder, prepare=keep)[0], held[0]
+
+
+for name, r in build_family.build_all(shared, standards):
+    assert fine(r) and [s["name"] for s in r["shared"]] == ["Plate_Height", "Metal_Finish"], report.as_text(r)
+    assert not [s for s in r["shared"] if s["different"]] and "OFFICE SHARED PARAMETERS (2)" in report.as_text(r)
+r, sim = with_shared()
+assert sim.shared_file == before and not [f for f in sim.shared_groups if os.path.exists(f)]
+mine = [p for p in sim.state.params.values() if p.guid]
+assert sorted((p.name, str(p.guid)) for p in mine) == sorted(sample_recipe.IDS.items()) and mine[0].description == "Plate_Height"
+
+# nothing set in Revit before: nothing is set after
+r, sim = with_shared(lambda sim: setattr(sim, "shared_file", u""))
+assert fine(r) and sim.shared_file == u""
+
+# wherever Revit refuses, all is undone and the person's own file is back
+for member in ("DefinitionGroups.Create", "Definitions.Create", "FamilyManager.AddParameter", "Application.OpenSharedParameterFile"):
+    r, sim = with_shared(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == member else None))
+    assert r["result"] == "BROKE" and r["break"]["step"] == "parameters" and r["break"]["undone"], report.as_text(r)
+    assert sim.shared_file == before and "No." in r["break"]["error"], (member, r["break"])
+
+
+def stuck(sim):
+    sim.deny = lambda m, args: "No." if m == "Application.SharedParametersFilename" and args == (before,) else None
+r, sim = with_shared(stuck)
+assert r["result"] == "INCOMPLETE" and "could not be put back" in report.as_text(r) and before in r["refused"][0]["why"], report.as_text(r)
+
+# an engine that loses the id: the name and the kind are right, and it still isn't the office's
+folder = tempfile.mkdtemp()
+try:
+    for f in ("engine", "recipe", "report", "shared"):
+        shutil.copy(os.path.join(build_family.LIB, "poche_family_%s.py" % f), folder)
+    shutil.copy(os.path.join(build_family.LIB, "poche_names.py"), folder)
+    path = os.path.join(folder, "poche_family_shared.py")
+    with io.open(path, encoding="utf-8") as f:
+        text = f.read()
+    assert text.count("options.GUID = mine") == 1
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace("options.GUID = mine", "pass"))
+    r, sim = with_shared(folder=folder)
+    assert r["result"] == "BROKE" and "no parameter with its id" in r["break"]["error"] and len(r["refused"]) == 2, report.as_text(r)
+finally:
+    shutil.rmtree(folder)
+assert R.not_built_yet(shared["families"][0]) == []
+for bad in (None, u"", u"01234567", sample_recipe.IDS["Plate_Height"].upper()):
+    f = json.loads(json.dumps(shared["families"][0]))
+    f["parameters"][0]["guid"] = bad
+    assert R.not_built_yet(f) == [u"shared parameters without the office's id"], bad
+print("SHARED PARAMETERS PASSED")
+
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed
 import in_ironpython
 if in_ironpython.console():
@@ -387,6 +449,8 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
+    for r in in_ironpython.reports(shared, standards):
+        assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     thin = in_ironpython.reports(too_thin, standards)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
     late = in_ironpython.reports(refused, standards)[0]["break"]

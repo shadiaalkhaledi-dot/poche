@@ -4,7 +4,9 @@ Error texts are Revit's own words only where a real run showed them. The rest ar
 
 edits=True means Revit needs an open transaction for it (that part is from the reference)."""
 import math
+import os
 import sys
+import uuid
 
 import formula as F
 import model as M
@@ -92,6 +94,77 @@ def _(sim, o, text=""):
 
 rule("get", "ForgeTypeId.TypeId", label="reference")(lambda sim, o: o._text)
 rule("call", "ForgeTypeId.Empty", label="reference")(lambda sim, o: o._text == "")
+
+
+# ------------------------------------------------------------------ shared parameters
+class Guid(object):
+    """.NET's Guid, as far as a script needs it."""
+    _sim_type = "Guid"
+
+    def __init__(self, text):
+        self._text = str(uuid.UUID(str(text)))
+
+    def __str__(self):
+        return self._text
+
+    def __eq__(self, other):
+        return isinstance(other, Guid) and self._text == other._text
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __hash__(self):
+        return hash(self._text)
+
+
+rule("get", "Application.SharedParametersFilename", label="reference")(lambda sim, a: sim.shared_file)
+
+
+@rule("set", "Application.SharedParametersFilename", label="reference")
+def _(sim, a, path):
+    sim.shared_file = path
+
+
+@rule("call", "Application.OpenSharedParameterFile", label="assumed")
+def _(sim, a):
+    """an empty file is taken as a new one. Autodesk's own examples start that way."""
+    if not os.path.isfile(sim.shared_file):
+        return None
+    sim.shared_groups.setdefault(sim.shared_file, {})
+    return sim.make("DefinitionFile", _file=sim.shared_file)
+
+
+rule("get", "DefinitionFile.Groups", label="reference")(lambda sim, f: sim.make("DefinitionGroups", _file=f._file))
+rule("get", "DefinitionGroup.Definitions", label="reference")(
+    lambda sim, g: sim.make("Definitions", _file=g._file, _group=g._name))
+
+
+@rule("call", "DefinitionGroups.Create", label="reference")
+def _(sim, groups, name):
+    have = sim.shared_groups[groups._file]
+    if name in have:
+        sim.fail("ArgumentException", "The group name is already in use.")
+    have[name] = {}
+    return sim.make("DefinitionGroup", _file=groups._file, _name=name)
+
+
+@rule("new", "ExternalDefinitionCreationOptions", label="reference")
+def _(sim, o, name, kind):
+    o._name, o._kind, o._guid, o._about = name, kind, Guid(uuid.uuid4()), ""
+
+
+rule("get", "ExternalDefinitionCreationOptions.GUID", label="reference")(lambda sim, o: o._guid)
+rule("set", "ExternalDefinitionCreationOptions.GUID", label="reference")(lambda sim, o, v: setattr(o, "_guid", v))
+rule("set", "ExternalDefinitionCreationOptions.Description", label="reference")(lambda sim, o, v: setattr(o, "_about", v))
+
+
+@rule("call", "Definitions.Create", label="reference")
+def _(sim, d, o):
+    whole = sim.shared_groups[d._file]
+    if any(o._name in g or o._guid in g.values() for g in whole.values()):
+        sim.fail("ArgumentException", "The parameter name or its GUID is already in this file.")
+    whole[d._group][o._name] = o._guid
+    return sim.make("ExternalDefinition", _name=o._name, _guid=o._guid, _kind=o._kind, _file=d._file, _about=o._about)
 
 
 @rule("call", "UnitUtils.ConvertToInternalUnits", label="revit")
@@ -1271,14 +1344,16 @@ def _(sim, fm, key):
             raise NotKnown("whether the family has the built-in parameter %s" % key)
     elif isinstance(key, (str, type(u""))):
         hit = sim.state.param_named(key)
+    elif isinstance(key, Guid):
+        hit = next((p for p in sim.state.params.values() if p.guid == key), None)
     else:
         raise NotKnown("get_Parameter with a definition")
     return hit and sim.make("FamilyParameter", _id=hit.id)
 
 
-def add_param(state, name, kind, group, instance, builtin=None, spec=""):
+def add_param(state, name, kind, group, instance, builtin=None, spec="", guid=None):
     p = Rec("FamilyParameter", id=state.next_id, name=name, kind=kind, group=group, instance=instance, formula=None,
-            builtin=builtin, spec=spec, description="")
+            builtin=builtin, spec=spec, description="", guid=guid)
     state.next_id += 1
     state.params[p.id] = p
     state.param_order.append(p.id)
@@ -1290,6 +1365,8 @@ def add_param(state, name, kind, group, instance, builtin=None, spec=""):
 
 @rule("call", "FamilyManager.AddParameter", label="revit", edits=True)
 def _(sim, fm, name, group, spec, *instance):
+    if getattr(name, "_sim_type", "") == "ExternalDefinition":
+        return shared_param(sim, name, group, spec)
     if not instance or spec._sim_type != "ForgeTypeId":
         raise NotKnown("a shared parameter or a nested family type parameter")
     if any(c in name for c in F.NAME_REFUSED):
@@ -1299,6 +1376,30 @@ def _(sim, fm, name, group, spec, *instance):
     p = add_param(sim.state, name, KINDS.get(spec._text, spec._text), group._text, instance[0], spec=spec._text)
     sim.made.append({"step": "parameters", "what": "Parameter", "id": p.id, "name": name})
     return sim.make("FamilyParameter", _id=p.id)
+
+
+def shared_param(sim, d, group, instance):
+    sim.note("whether Revit takes a shared parameter made from a file that is only there for a moment",
+             "The first build with shared parameters shows it")
+    if sim.shared_file != d._file:
+        raise NotKnown("adding a shared parameter after Revit was pointed at another file")
+    if sim.state.param_named(d._name) is not None or [p for p in sim.state.params.values() if p.guid == d._guid]:
+        sim.fail("InvalidOperationException", "The parameter is in the family already.")
+    p = add_param(sim.state, d._name, KINDS.get(d._kind._text, d._kind._text), group._text, instance, spec=d._kind._text,
+                  guid=d._guid)
+    p.description = d._about
+    sim.made.append({"step": "parameters", "what": "Parameter", "id": p.id, "name": d._name})
+    return sim.make("FamilyParameter", _id=p.id)
+
+
+rule("get", "FamilyParameter.IsShared", label="reference")(lambda sim, p: family_param(sim, p).guid is not None)
+
+
+@rule("get", "FamilyParameter.GUID", label="reference")
+def _(sim, p):
+    if family_param(sim, p).guid is None:
+        sim.fail("InvalidOperationException", "The parameter is not shared.")
+    return family_param(sim, p).guid
 
 
 @rule("call", "FamilyManager.Set", label="revit", edits=True)
@@ -1396,6 +1497,7 @@ def _(sim, p):
     return False
 
 
+rule("get", "FamilyParameter.CanAssignFormula", "FamilyParameter.UserModifiable", label="assumed")(lambda sim, p: True)
 rule("get", "FamilyParameter.IsReadOnly", label="assumed")(lambda sim, p: bool(family_param(sim, p).formula))
 rule("get", "FamilyParameter.StorageType", label="reference")(
     lambda sim, p: sim.value("StorageType", STORAGE.get(family_param(sim, p).kind, "Double")))

@@ -16,7 +16,7 @@ import poche_family_report as report
 
 BUILD_FILE = u"dlg-build/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
-FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_engine", "poche_family_settle",
+FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_shared", "poche_family_engine", "poche_family_settle",
          "poche_family_run")                         # what a build runs on, in the order they need each other
 NEWEST = 60                                          # how many files of a folder are looked at
 
@@ -156,6 +156,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
     r["learned"], r["tried"] = learned, tried
+    r["utc"] = u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime())           # "when" is the time on this computer
     say(u"saving the report")
     out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
     try:

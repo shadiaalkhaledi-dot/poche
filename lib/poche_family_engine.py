@@ -13,7 +13,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Family.FamilyCategory  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
   FamilyManager: NewType RenameCurrentType CurrentType Types AddParameter SetDescription Set SetFormula
     CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter get_Parameter
-  FamilyParameter: Formula IsDeterminedByFormula     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
+  Shared parameters: see poche_family_shared.py
+  FamilyParameter: Formula IsDeterminedByFormula CanAssignFormula IsReadOnly UserModifiable     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
@@ -33,9 +34,10 @@ from pyrevit import DB
 
 import poche_family_recipe as R
 import poche_family_report as report
+import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"3"
+VERSION = u"4"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -126,6 +128,8 @@ class Build(object):
         self.kept = []                               # [(what, element, how it holds)] to check again at the very end
         self.said = []                               # Revit's own messages, when the caller listens for them
         self.formulas = []                           # what Revit gives back for every formula, each time one goes in
+        self.found_hidden = set()                    # solids that gave their shape only when hidden shapes were asked for
+        self.shared = []                             # the office's shared parameters, as read back by their id
         self.answers = {}                            # {test size: {formula parameter: what Revit makes of it in the empty family}}
         self.level_way = 0                           # which of the two references of the level works
         self.say = None                              # say(text) notes where the build is, in case Revit dies
@@ -305,12 +309,29 @@ class Build(object):
 
     def make_parameters(self):
         rules = self.standards["parameters"]
-        for p in self.family["parameters"]:
-            self.start(3, p["name"])
-            new = self.fm.AddParameter(p["name"], forge(rules["groups"][p["group"]]["revit"]),
-                                       forge(rules["kinds"][p["kind"]]["revit"]), bool(p["instance"]))
-            self.params[p["name"]], self.kinds[p["name"]] = new, p["kind"]
-            self.fm.SetDescription(new, p["tooltip"])
+        group = lambda p: forge(rules["groups"][p["group"]]["revit"])
+        kind = lambda p: forge(rules["kinds"][p["kind"]]["revit"])
+        shared, ready = [p for p in self.family["parameters"] if p.get("shared")], {}
+        book = office.SharedFile(self.doc.Application, self.say)
+        try:
+            if shared:
+                self.start(3, u"the office's shared parameters")
+                ready = book.open([(p["name"], p["guid"], kind(p), p["tooltip"]) for p in shared])
+            for p in self.family["parameters"]:
+                self.start(3, p["name"])
+                if p.get("shared"):
+                    new = self.fm.AddParameter(ready[p["name"]][0], group(p), bool(p["instance"]))
+                else:
+                    new = self.fm.AddParameter(p["name"], group(p), kind(p), bool(p["instance"]))
+                    self.fm.SetDescription(new, p["tooltip"])
+                self.params[p["name"]], self.kinds[p["name"]] = new, p["kind"]
+        finally:
+            left = book.close()
+            if left:
+                self.refused.append({"call": u"Application.SharedParametersFilename", "error": left, "line": None, "step": self.step,
+                                     "why": u"In Manage > Shared Parameters, pick your own file again: %s" % (book.before or u"none was set")})
+        for p in shared:
+            self.attempt(u"shared parameter " + p["name"], lambda p=p: self.check_shared(p, ready[p["name"]][1], kind(p)))
         self.values = R.values(self.recipe, self.family, self.family["types"][0]["name"])
         for p in self.family["parameters"]:
             if p["name"] in self.values:
@@ -326,6 +347,13 @@ class Build(object):
         if about:
             self.item = u"Description"
             self.fm.Set(self.fm.get_Parameter(DB.BuiltInParameter.ALL_MODEL_DESCRIPTION), about)
+
+    def check_shared(self, p, mine, kind):
+        """is the parameter in the family the office's own? A schedule reads it by its id."""
+        off = office.differences(self.fm, p["name"], p["guid"], mine, kind)
+        self.shared.append({"name": p["name"], "guid": p["guid"], "kind": p["kind"], "different": off})
+        if off:
+            raise BuildError(u"'%s' is not the office's shared parameter: %s." % (p["name"], u", ".join(off)))
 
     def set(self, name, value):
         kind, p = self.kinds[name], self.params[name]
@@ -406,6 +434,11 @@ class Build(object):
         except Exception as ex:
             row["unread"] = first_line(ex)
             return True
+        for word in ("CanAssignFormula", "IsReadOnly", "UserModifiable"):
+            try:
+                row[word] = bool(getattr(now, word))
+            except Exception as ex:                  # nice to know, no more than that
+                row[word] = first_line(ex)
         return bool(row["text"] or row["determined"])
 
     # -------------------------------------------------------------- 4 and 5. planes and dimensions
@@ -590,7 +623,12 @@ class Build(object):
         """what Revit draws for a solid. If it draws nothing, as it may for a part that is hidden or shows only in finer
         views, it is asked for hidden shapes too."""
         look = self.shape_of(name, False)
-        return look if look["volume"] else self.shape_of(name, True)
+        if look["volume"]:
+            return look
+        look = self.shape_of(name, True)
+        if look["volume"]:
+            self.found_hidden.add(name)
+        return look
 
     def shape_of(self, name, hidden):
         """{"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the ends of every edge, "bulge": the
@@ -1284,5 +1322,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
     r["formulas"] = b.formulas if b else []
+    r["shared"] = b.shared if b else []
+    r["found_hidden"] = sorted(b.found_hidden) if b else []
     r["angles"] = angle_names(b) if b else []
     return r
