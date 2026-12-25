@@ -155,10 +155,11 @@ def run_code(path, sim, folders, loaded, names):
     exec(compile(tree, path, "exec"), names)
 
 
-def run_script(path, sim, folders=(), names=None):
-    """run one script against a simulated Revit. Never raises for anything the script does."""
+def run_script(path, sim, folders=(), names=None, watch=None):
+    """run one script against a simulated Revit. Never raises for anything the script does.
+    watch = the file whose line numbers the report shows, when that isn't the script itself."""
     names = {} if names is None else names
-    sim.script = path
+    sim.script = watch or path
     status, error = "finished", None
     try:
         run_code(path, sim, list(folders), {}, names)

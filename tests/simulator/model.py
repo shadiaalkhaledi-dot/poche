@@ -232,6 +232,21 @@ def faces(rec):
     return out
 
 
+def edges(rec):
+    """[(from, to, mid point of an arc or None)] of an extrusion. A revolve gives none, because nothing reads them yet."""
+    out = []
+    if rec.cls != "Extrusion":
+        return out
+    up = lambda p, s: [p[i] + rec.n[i] * s for i in range(3)]
+    for loop in rec.loops:
+        n = len(loop["v"])
+        for i in range(n):
+            a, b, mid = loop["v"][i], loop["v"][(i + 1) % n], loop["mid"][i]
+            out += [(up(a, s), up(b, s), mid and up(mid, s)) for s in (rec.start, rec.end)]
+            out.append((up(a, rec.start), up(a, rec.end), None))
+    return out
+
+
 # ------------------------------------------------------------------ where a reference is
 def inner_offset(rec, kind):
     """position of a nested part's own reference plane, from its insertion point."""

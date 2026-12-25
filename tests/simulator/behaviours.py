@@ -413,10 +413,11 @@ def _(sim, e, key):
 @rule("call", "Element.LookupParameter", label="reference")
 def _(sim, e, name):
     rec = sim.rec(e)
-    if rec.cls != "FamilyInstance":
+    if rec.cls not in ("FamilyInstance", "FamilySymbol"):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
-    p = rec.nested.param_named(name)
-    if p is None or not p.instance:                  # a type size sits on the symbol, not on the placed part
+    on_type = rec.cls == "FamilySymbol"
+    p = (sim.state.elements[rec.family] if on_type else rec).nested.param_named(name)
+    if p is None or p.instance == on_type:           # a type size sits on the symbol, not on the placed part
         return None
     return sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=name)
 
@@ -430,8 +431,9 @@ def setting(sim, p):
     if p._key[0] == "typename":
         return rec, "String", rec.name
     if p._key[0] == "nested":
-        q = rec.nested.params[p._key[1]]
-        return rec, STORAGE.get(q.kind, "Double"), rec.nested.value(q.id)
+        inner = sim.state.elements[rec.family].nested if rec.cls == "FamilySymbol" else rec.nested
+        q = inner.params[p._key[1]]
+        return rec, STORAGE.get(q.kind, "Double"), inner.value(q.id, getattr(rec, "type_id", None))
     name = p._key[1]
     kind = SETTINGS[rec.cls][name]
     if name == "ELEM_REFERENCE_NAME":
@@ -473,6 +475,8 @@ def _(sim, p, v):
             return False
         raise NotKnown("a whole number set on the size %s" % p._text, "Write it as a decimal, such as 3.0")
     if p._key[0] == "nested":
+        if rec.cls == "FamilySymbol":
+            raise NotKnown("changing a type size of a nested family", "Change it in the nested family itself")
         q = rec.nested.params[p._key[1]]
         if q.formula:
             sim.fail("InvalidOperationException", "The parameter is read-only.")
@@ -556,6 +560,9 @@ def _(sim, o, doc, on):
             sim.fail("ArgumentException", "A sketch plane needs a level or a reference plane.")
         n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
     return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at)))
+
+
+rule("call", "SketchPlane.GetPlane", label="reference")(lambda sim, p: sim.make("Plane", _n=list(sim.rec(p).n), _o=list(sim.rec(p).at)))
 
 
 # ================================================================== dimensions and locks
@@ -870,11 +877,16 @@ def _(sim, e, options):
     if rec.cls not in SOLIDS:
         raise NotKnown("the geometry of a " + rec.cls)
     faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
-    return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec))])
+    return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec),
+                                                             _edges=M.edges(rec))])
 
 
 rule("get", "Solid.Volume", label="reference")(lambda sim, s: s._volume)
 rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray", _items=s._faces))
+rule("get", "Solid.Edges", label="reference")(lambda sim, s: sim.make("EdgeArray", _items=[
+    sim.make("Edge", _a=a, _b=b, _mid=mid) for a, b, mid in s._edges]))
+rule("call", "Edge.AsCurve", label="reference")(
+    lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
 rule("get", "PlanarFace.Origin", label="reference")(lambda sim, f: sim.xyz(f._o))
 rule("get", "Face.Reference", label="reference")(lambda sim, f: f._ref and sim.make("Reference", _ref=f._ref))
@@ -1258,6 +1270,18 @@ def _(sim, o, g):
 
 
 # ------------------------------------------------------------------ links
+LINKABLE = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
+            "EXTRUSION_END_PARAM": "length"}
+
+
+@rule("call", "FamilyManager.CanElementParameterBeAssociated", label="assumed")
+def _(sim, fm, p):
+    if p._key[0] == "nested":
+        rec = sim.state.elements[p._eid]
+        return rec.cls == "FamilyInstance" and not rec.nested.params[p._key[1]].formula
+    return p._key[1] in LINKABLE
+
+
 @rule("call", "FamilyManager.AssociateElementParameterToFamilyParameter", label="revit", edits=True)
 def _(sim, fm, p, f):
     if p is None:
@@ -1273,8 +1297,7 @@ def _(sim, fm, p, f):
         if inner.formula:
             sim.fail("ArgumentException", "The two parameters are different kinds, or one has a formula, so they can't be linked.")
     else:
-        wants = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
-                 "EXTRUSION_END_PARAM": "length"}.get(p._key[1])
+        wants = LINKABLE.get(p._key[1])
         if wants is None:
             raise NotKnown("linking the setting %s to a family parameter" % p._key[1])
         fits = wants == q.kind
@@ -1335,6 +1358,19 @@ rule("get", "FamilyInstance.Location", "Element.Location", label="reference")(
 
 def not_known_location(rec):
     raise NotKnown("the location of a " + rec.cls)
+
+
+@rule("call", "ElementTransformUtils.MoveElement", label="reference", edits=True)
+def _(sim, o, doc, eid, by):
+    rec = sim.state.elements.get(eid._id)
+    if rec is None:
+        sim.fail("ArgumentException", "The part to move does not exist.")
+    if rec.cls != "FamilyInstance":
+        raise NotKnown("moving a " + rec.cls)
+    if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
+        raise NotKnown("moving a part that is already locked", "Move it first, then lock it")
+    rec.point = [rec.point[i] + by._v[i] for i in range(3)]
+    sim.state.stale = True
 
 
 rule("get", "LocationPoint.Point", label="reference")(lambda sim, l: sim.xyz(sim.state.elements[l._eid].point))

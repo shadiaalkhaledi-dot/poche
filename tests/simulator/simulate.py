@@ -68,7 +68,8 @@ def report_of(result):
     out = result.out if isinstance(result.out, list) else [result.out] if result.out else []
     return report.make_report("simulator", os.path.basename(result.script), time.strftime("%Y-%m-%d %H:%M"),
                               {"simulator": VERSION, "Revit": "2025", "host": sim.host}, broke, carried_on, sim.made,
-                              own_tests(out), unknown, sure, None, out)
+                              own_tests(out), unknown, sure, None, out,
+                              unproven=sorted(k for k, v in sim.used.items() if v in ("seen", "assumed")))
 
 
 def own_tests(out):

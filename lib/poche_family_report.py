@@ -47,9 +47,10 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=()):
-    """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}]. The result is worked out here,
-    so neither side can call a run better than it was."""
+                recipe=None, output=(), locks=(), unproven=()):
+    """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
+    case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
+    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. The result is worked out here, so neither side can call a run better than it was."""
     faults = [c for c in cases if c.get("faults")]
     if broke:
         result = BROKE
@@ -58,10 +59,12 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
     elif where != "revit":
         result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
     else:
-        result = PASSED if cases and not refused else INCOMPLETE
+        whole = cases and not refused and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        result = PASSED if whole else INCOMPLETE
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
-            "not_known": list(not_known), "sure": sure or {}, "output": [text_of(o) for o in output]}
+            "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
+            "output": [text_of(o) for o in output]}
 
 
 def count_made(made):
@@ -80,7 +83,8 @@ def as_text(r):
            u"%s, %s" % (u"Revit simulator" if r["where"] == "simulator" else u"Revit", r["when"]),
            u"Versions: " + u", ".join(u"%s %s" % (k, v) for k, v in sorted(r["versions"].items()))]
     if r["recipe"]:
-        out.append(u"Recipe: %s version %s" % (r["recipe"].get("id"), r["recipe"].get("version")))
+        out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
+                                                           r["recipe"].get("family")))
     b = r["break"]
     if b:
         out += [u"", u"WHERE IT BROKE"]
@@ -106,7 +110,19 @@ def as_text(r):
         out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
         for c in bad:
             out.append(u"- " + c["name"])
-            out += [u"    " + text_of(f) for f in c["faults"]]
+            out += [u"    " + text_of(f) for f in c["faults"][:8]]
+            if len(c["faults"]) > 8:
+                out.append(u"    and %d more, all in the .json file" % (len(c["faults"]) - 8))
+        for c in r["cases"]:
+            if c.get("skipped"):
+                out.append(u"- SKIPPED %s: %s" % (c["name"], c["skipped"]))
+    if r["locks"]:
+        out += [u"", u"LOCKS (%d)" % len(r["locks"])]
+        for l in r["locks"]:
+            out.append(u"- %s to %s: %s in %d of %d tests%s" % (
+                l["id"], l["plane"], u"held" if l["held"] == l["tests"] else u"NOT HELD", l["held"], l["tests"],
+                u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
+                u", the rest could not be measured"))
     if r["not_known"]:
         out += [u"", u"NOT KNOWN YET (%d)" % len(r["not_known"])]
         for n in r["not_known"]:
@@ -114,6 +130,8 @@ def as_text(r):
     if r["sure"]:
         out += [u"", u"Revit calls used, by how sure we are: " + u", ".join(
             u"%s %d" % (k, r["sure"][k]) for k in (u"revit", u"reference", u"seen", u"assumed") if r["sure"].get(k))]
+    if r["unproven"]:
+        out += [u"", u"NOT PROVEN IN REVIT YET", u"This run leans on: " + u", ".join(r["unproven"])]
     if r["output"]:
         out += [u"", u"WHAT THE SCRIPT SAID"] + r["output"]
     return u"\n".join(out) + u"\n"
