@@ -27,11 +27,13 @@ ENGINE = os.path.join(LIB, "poche_family_engine.py")
 LAUNCH = os.path.join(HERE, "launch_engine.py")
 
 
-def build(recipe, standards, name, families=(), engine_folder=LIB):
-    """(report, finished family or None)"""
+def build(recipe, standards, name, families=(), engine_folder=LIB, prepare=None):
+    """(report, finished family or None). prepare(sim) changes how the simulated Revit behaves, for a test."""
     family = R.family_of(recipe, name)
     call_list, templates = simulate.data()
     sim = hosts.new_sim(call_list, templates[family["category"]], "pyrevit", families)
+    if prepare:
+        prepare(sim)
     names = {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards, "NAME": name,
              "WHEN": time.strftime("%Y-%m-%d %H:%M")}
     result = hosts.run_script(LAUNCH, sim, [engine_folder], names, watch=os.path.join(engine_folder, "poche_family_engine.py"))
@@ -54,9 +56,11 @@ def merged(result, recipe, name):
     unknown = [dict(n) for n in sim.notes.values()]
     sure = dict((k, len([v for v in sim.used.values() if v == k])) for k in standin.LABELS)
     versions = dict(r["versions"], simulator=simulate.VERSION, Revit="2025", host=sim.host)
-    return report.make_report("simulator", name, r["when"], versions, b, r["refused"], r["log"], r["cases"], unknown, sure,
-                              r["recipe"], locks=r["locks"],
-                              unproven=sorted(k for k, v in sim.used.items() if v in ("seen", "assumed")))
+    out = report.make_report("simulator", name, r["when"], versions, b, r["refused"], r["log"], r["cases"], unknown, sure,
+                             r["recipe"], locks=r["locks"],
+                             unproven=sorted(k for k, v in sim.used.items() if v in ("seen", "assumed")))
+    out.update((k, r[k]) for k in ("revit_said", "angles"))
+    return out
 
 
 def build_all(recipe, standards, only=None, engine_folder=LIB):

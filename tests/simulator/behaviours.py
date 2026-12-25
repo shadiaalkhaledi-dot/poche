@@ -319,7 +319,50 @@ def _(sim, o):
     return push(sim, o, "sub", "")
 
 
-rule("call", "Transaction.Commit", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, True))
+rule("call", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, True))
+
+
+@rule("call", "Transaction.Commit", label="revit")
+def _(sim, o):
+    """Revit says what is wrong when a change is kept: to a listener, or else in a window the person answers."""
+    if not sim.posted:
+        return pop(sim, o, True)
+    listener, messages, answer = getattr(o, "_listener", None), sim.posted, "Continue"
+    sim.posted = []
+    if listener is not None:
+        found = [sim.make("FailureMessageAccessor", _severity=s, _text=t) for s, t in messages]
+        accessor = sim.make("FailuresAccessor", _found=found)
+        answer = listener.PreprocessFailures(accessor)._name
+        messages = [(f._severity, f._text) for f in accessor._found]
+    if answer == "ProceedWithRollBack" or [s for s, _ in messages if s == "Error"] and sim.window == "cancel":
+        return pop(sim, o, False)
+    if [s for s, _ in messages if s == "Error"]:             # Remove Constraints
+        for d in sim.state.all("Dimension"):
+            d.locked = False
+    return pop(sim, o, True)
+
+
+rule("call", "Transaction.GetFailureHandlingOptions", label="reference")(
+    lambda sim, o: sim.make("FailureHandlingOptions", _listener=getattr(o, "_listener", None)))
+
+
+@rule("call", "Transaction.SetFailureHandlingOptions", label="reference")
+def _(sim, o, options):
+    o._listener = options._listener
+
+
+@rule("call", "FailureHandlingOptions.SetFailuresPreprocessor", "FailureHandlingOptions.SetClearAfterRollback", label="reference")
+def _(sim, options, v):
+    if sim.now[-1].endswith("Preprocessor"):
+        options._listener = v
+    return options
+
+
+rule("call", "FailuresAccessor.GetFailureMessages", label="reference")(lambda sim, a: list(a._found))
+rule("call", "FailuresAccessor.DeleteWarning", label="reference")(lambda sim, a, f: a._found.remove(f))
+rule("call", "FailureMessageAccessor.GetSeverity", label="reference")(lambda sim, f: sim.value("FailureSeverity", f._severity))
+rule("call", "FailureMessageAccessor.GetDescriptionText", label="reference")(lambda sim, f: f._text)
+rule("call", "FailureMessageAccessor.GetFailingElementIds", label="reference")(lambda sim, f: [])
 
 
 @rule("call", "Transaction.RollBack", "SubTransaction.RollBack", label="revit")
@@ -531,9 +574,11 @@ rule("get", "ReferencePlane.Normal", label="reference")(lambda sim, p: sim.xyz(s
 @rule("new", "Reference", label="reference")
 def _(sim, o, e):
     rec = sim.rec(e)
-    if rec.cls != "ReferencePlane":
+    if rec.cls not in ("ReferencePlane", "Level"):
         raise NotKnown("Reference( ) of a whole %s" % rec.cls)
-    o._ref = ("plane", rec.id)
+    if rec.cls == "Level":
+        sim.note("whether Reference(level) can hold a dimension or a lock", "The old kit tries it when GetPlaneReference fails")
+    o._ref = ("plane" if rec.cls == "ReferencePlane" else "level", rec.id)
 
 
 @rule("call", "ItemFactoryBase.NewReferencePlane", label="reference", edits=True)
@@ -687,7 +732,7 @@ def _(sim, o, view, a, b):
         sim.fail("ArgumentException", "The two references are not lined up, so they can't be aligned.")
     if abs(sim.rec(view).n[at[0][0]]) > 0.5:
         sim.note("whether a lock works in a view that looks straight at the plane", "Lock heights in the Front view")
-    return sim.create(Rec("Dimension", sub="align", axis=at[0][0], refs=refs, label=None, eq=False, locked=False))
+    return sim.create(Rec("Dimension", sub="align", axis=at[0][0], refs=refs, label=None, eq=False, locked=True))
 
 
 # ================================================================== solids and lines
@@ -1338,6 +1383,8 @@ rule("call", "Family.GetFamilySymbolIds", label="reference")(
 
 @rule("call", "ItemFactoryBase.NewFamilyInstance", label="seen", edits=True)
 def _(sim, o, point, symbol, where, *more):
+    if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
+        where, more = more[0], ()
     if more or point._sim_type != "XYZ" or where._sim_type not in ("StructuralType",) and not sim.calls.is_a(
             where._sim_type, "View"):
         raise NotKnown("placing a nested part this way", "Place it at a point")

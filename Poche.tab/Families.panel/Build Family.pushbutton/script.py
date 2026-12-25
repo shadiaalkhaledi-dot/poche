@@ -16,6 +16,7 @@ import os
 from pyrevit import DB, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
+import poche_family_listen as listen
 import poche_family_recipe as R
 import poche_family_report as report
 import poche_family_run as run
@@ -96,7 +97,7 @@ detail = u"\n".join([u"Recipe     %s, version %s" % (recipe["id"], recipe["versi
 if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then tries every test size. Revit is busy until it is "
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):
     script.exit()
-done = run.run(doc, recipe, standards, name, os.path.join(home, "reports"), u"Poche button")
+done = run.run(doc, recipe, standards, name, os.path.join(home, "reports"), u"Poche button", listen=listen.listen)
 
 # ---- 4. what happened ------------------------------------------------------------
 out = script.get_output()

@@ -125,7 +125,8 @@ class Net(object):
         self._sim.construct(self, args)
 
     def __setattr__(self, name, value):
-        if not name.startswith("_") and not isinstance(getattr(type(self), name, None), Prop):
+        own_class = "_full" not in type(self).__dict__           # made by the script, so it may keep what it likes
+        if not name.startswith("_") and not own_class and not isinstance(getattr(type(self), name, None), Prop):
             raise AttributeError("'%s' object has no attribute '%s'" % (self._sim_type, name))
         object.__setattr__(self, name, value)
 
@@ -287,6 +288,10 @@ class Sim(object):
         self.refusals, self.breaks, self.made = [], [], []
         self.now, self.script, self.step = [], None, None
         self.dynamo_open = None
+        # what a test makes Revit do: refuse a call, or have something to say when a change is kept
+        self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None
+        self.posted = []                    # [(severity, text)] at the next Commit
+        self.window = "cancel"              # what the person presses when nobody listens: cancel or remove constraints
 
     # -------------------------------------------------------------- classes
     def short(self, obj, cls):
@@ -359,6 +364,9 @@ class Sim(object):
                 self.fail("ModificationOutsideTransactionException",
                           "Attempt to modify the model outside of transaction.")
             self.used.setdefault(where, label)
+            text = self.deny and self.deny(where, args)
+            if text:
+                self.fail("InvalidOperationException", text)
             out = f(self, obj, *args)
         except Exception as ex:
             if self.is_revits(ex):

@@ -14,10 +14,25 @@ import sys
 LENGTH, ANGLE = 0.01, 0.001                          # mm and degrees, from the project's standards file
 
 
-def load(path, family=None):
+def load(path):
     with io.open(path, encoding="utf-8") as f:
-        d = json.load(f)
-    return side(d, family)
+        return json.load(f)
+
+
+def headline(d):
+    """how one run ended, in one line. A prediction has no ending."""
+    if not d.get("format", "").startswith("dlg-report"):
+        return "a prediction"
+    b = d["break"]
+    loose = [l["id"] for l in d.get("locks", []) if l["held"] < l["tests"] or not l["tests"]]
+    return "%s, %d refused, %d test sizes with faults, %d locks not held%s" % (
+        d["result"], len(d["refused"]), len([c for c in d["cases"] if c.get("faults")]), len(loose),
+        ", broke at %s: %s" % (b["step"], b["error"]) if b else "")
+
+
+def angles_of(d):
+    """the numbers of a report that are angles, by name."""
+    return d.get("angles", ())
 
 
 def side(d, family=None):
@@ -51,7 +66,9 @@ def compare_cases(a, b, angles=()):
 
 
 def compare_logs(a, b):
-    """the build steps, one by one: the same things made, in the same order, with the same numbers."""
+    """the build steps, one by one: the same things made, in the same order, with the same numbers. What the
+    template held is left out: it isn't something the build made."""
+    a, b = [[m for m in s if not m["what"].startswith("Template has ")] for s in (a, b)]
     out = []
     for i in range(max(len(a), len(b))):
         x, y = [s[i] if i < len(s) else None for s in (a, b)]
@@ -80,8 +97,10 @@ def main(args):
         args = args[:i] + args[i + 2:]
     if len(args) != 2:
         return __doc__
-    (a, log_a), (b, log_b) = [load(p, family) for p in args]
-    rows, count = compare_cases(a, b)
+    first, second = [load(p) for p in args]
+    print("First:  %s\nSecond: %s" % (headline(first), headline(second)))
+    (a, log_a), (b, log_b) = side(first, family), side(second, family)
+    rows, count = compare_cases(a, b, set(angles_of(first)) | set(angles_of(second)))
     print("%d cases, %d numbers, %d different. Match: %.1f percent" % (len(a), count, len(rows), score(len(rows), count)))
     for case, name, x, y in rows[:60]:
         print("- %s, %s: %s against %s" % (case, name, x, y))

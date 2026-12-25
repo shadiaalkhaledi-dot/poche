@@ -15,8 +15,10 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(HERE, "..", "..", "lib")
-FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_engine", "poche_family_settle",
-         "poche_family_run")
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+import poche_family_run as run
+
 RECIPE, FAMILY = "@@RECIPE_JSON_BASE64@@", "@@FAMILY_NAME@@"
 
 
@@ -28,7 +30,7 @@ def read(path):
 def code():
     """the text of the Python node."""
     parts = []
-    for name in FILES:
+    for name in run.FILES:
         text = read(os.path.join(LIB, name + ".py"))
         if "'''" in text or text.endswith(("'", "\\")) or "@@" in text:
             raise ValueError("%s.py can't be put inside the node as it is" % name)

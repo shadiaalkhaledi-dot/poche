@@ -109,8 +109,8 @@ print("SAMPLE FAMILIES PASSED (%d and %d test sizes)" % tuple(len(r["cases"]) fo
 
 # ---- 3. the engine broken on purpose. Each time it has to be noticed: (what, old code, new code, result, words)
 MISTAKES = [
-    ("one lock left out", '                hit = [f for f in faces if', '                if key == "Plate/Top":\n                    continue\n'
-     '                hit = [f for f in faces if', "FAIL", "Lock Plate/Top NOT HELD"),
+    ("one lock left out", '        hit = [f for f in faces if', '        if key == "Plate/Top":\n            return\n'
+     '        hit = [f for f in faces if', "FAIL", "Lock Plate/Top NOT HELD"),
     ("a dimension without its label", "d.FamilyLabel = self.params[label]", "d.IsLocked = True", "FAIL", "Plane Plate_Left is at"),
     ("a formula that is never set", '            self.fm.SetFormula(self.params[p["name"]], p["formula"])\n            if not',
      "            if not", "BROKE", "didn't keep it"),
@@ -118,8 +118,8 @@ MISTAKES = [
      "Plane Bracket 2_Centre is at"),
     ("a nested part without its height lock", 'for h in n["holds"]:\n                key', 'for h in n["holds"][:2]:\n                key',
      "FAIL", "Lock Bracket 2/Z NOT HELD"),
-    ("a nested size not linked", 'self.link(part.LookupParameter(l["nested"])',
-     'l["nested"] == "Plate Height" or self.link(part.LookupParameter(l["nested"])', "FAIL", "Plate Height inside Bracket 1 is"),
+    ("a nested size not linked", 'lambda: self.link(\n                    part.LookupParameter(l["nested"])',
+     'lambda: l["nested"] == "Plate Height" or self.link(\n                    part.LookupParameter(l["nested"])', "FAIL", "Plate Height inside Bracket 1 is"),
     ("a nested part locked before it is moved", "DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))", "pass",
      "BROKE", "not lined up"),
     ("visibility not linked", "self.link_visible(solid, s)", "pass", "FAIL", "Arm is shown. It should be hidden."),
@@ -185,6 +185,61 @@ r = build_family.build_all(sample_recipe.slanted(), standards)[0][1]
 assert r["result"] == "FAIL" and "Arm/side 5" in [l["id"] for l in r["locks"] if l["held"] < l["tests"]], report.as_text(r)
 print("SLANTED SIDE PASSED (reported as not held)")
 
+# ---- 5a. what Revit might do that nobody has seen yet
+def with_revit(prepare, name=bracket["name"], loaded=()):
+    return build_family.build(recipe, standards, name, loaded, prepare=prepare)[0]
+
+
+def fine(r):
+    return not r["break"] and not [c for c in r["cases"] if c.get("faults")] and all(l["held"] == l["tests"] for l in r["locks"])
+
+
+# it refuses three things that have nothing to do with each other: one run has to name all three
+def three(sim):
+    count = {}
+
+    def deny(member, args):
+        count[member] = count.get(member, 0) + 1
+        if (member, count[member]) in (("Dimension.FamilyLabel", 1), ("FamilyItemFactory.NewAlignment", 3), ("FamilyItemFactory.NewAlignment", 6)):
+            return "Refused for the test.\nParameter name: number %d" % count[member]
+    sim.deny = deny
+r = with_revit(three)
+assert r["result"] == "BROKE" and r["break"]["undone"] and len(r["refused"]) == 3 and len(r["cases"]) == 12, report.as_text(r)
+assert r["break"]["step"] == "dimensions and labels" and "3 things were refused" in r["break"]["error"]
+assert [x["step"] for x in r["refused"]] == ["dimensions and labels", "locks", "locks"] and "number 6" in report.as_text(r)
+
+# the level has two references, a nested part may want the level: the other way is taken, and the report says which
+def no_plane_reference(sim):
+    sim.deny = lambda member, args: "No." if member == "Level.GetPlaneReference" else None
+def needs_level(sim):
+    sim.deny = lambda member, args: "A level is required." if member.endswith(".NewFamilyInstance") and len(args) == 3 else None
+def refuses_level(sim):
+    sim.deny = lambda member, args: "No." if member in ("Level.GetPlaneReference", "Reference") else None
+r = with_revit(no_plane_reference)
+assert fine(r) and [m for m in r["log"] if "GetPlaneReference was refused" in m["what"]], report.as_text(r)
+r = with_revit(needs_level, panel["name"], ((bracket["name"], finished),))
+assert fine(r) and len([m for m in r["log"] if m["what"] == "Nested part, placed on the level"]) == 2, report.as_text(r)
+r = with_revit(refuses_level)
+assert r["result"] == "BROKE" and len(r["refused"]) > 2 and "other reference" in r["refused"][0]["error"]
+
+# the template uses other names for its planes and views
+def other_names(sim):
+    for e in sim.state.elements.values():
+        if getattr(e, "name", None) in ("Center (Left/Right)", "Center (Front/Back)", "Front", "Ref. Level"):
+            e.name = "Office " + e.name
+r = with_revit(other_names)
+assert fine(r) and [m for m in r["log"] if m["name"] == "Office Front"], report.as_text(r)
+
+# it has something to say when the change is kept, and a person presses a button
+def says(window):
+    def prepare(sim):
+        sim.posted, sim.window = [("Warning", "Slightly off axis."), ("Error", "Constraints are not satisfied.")], window
+    return prepare
+assert with_revit(says("cancel"))["result"] == "BROKE"
+r = with_revit(says("remove constraints"))
+assert r["result"] == "FAIL" and "Lock Plate/Top is no longer locked." in r["cases"][-1]["faults"], report.as_text(r)
+print("UNKNOWN REVIT PASSED (one run names every refusal, and lost locks are noticed)")
+
 # ---- 5b. a hollow part and an arc on fixed corners: both build, and every corner is measured
 r = build_family.build_all(tube, standards)[0][1]
 assert not r["break"] and not [c for c in r["cases"] if c.get("faults")], report.as_text(r)
@@ -214,7 +269,7 @@ moved["cases"][0]["numbers"]["plane:Panel_Top"] += 0.02
 del moved["cases"][1]["numbers"]["plane:Panel_Top"]
 del moved["cases"][-1]
 assert not same and count > 500 and len(compare.compare_cases(clean[1][1]["cases"], moved["cases"])[0]) == 3
-moved["log"].insert(4, dict(moved["log"][4], name="something else"))
+moved["log"].insert(-4, dict(moved["log"][-4], name="something else"))
 assert not compare.compare_logs(clean[1][1]["log"], clean[1][1]["log"]) and compare.compare_logs(clean[1][1]["log"], moved["log"])
 print("COMPARISON PASSED")
 

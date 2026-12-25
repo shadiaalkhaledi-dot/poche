@@ -5,6 +5,7 @@ family page, checking that it may be built, running it, saving the report, and s
 The file from the page is a "build file" (format dlg-build/1): {"format", "recipe", "standards"}. It carries the
 standards it was checked with, so there is one file to download. A plain recipe works too when a standards.json is given.
 """
+import hashlib
 import io
 import json
 import os
@@ -15,6 +16,9 @@ import poche_family_report as report
 
 BUILD_FILE = u"dlg-build/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
+FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_engine", "poche_family_settle",
+         "poche_family_run")                         # what a build runs on, in the order they need each other
+TRY_HOLLOW = True                                    # until a Revit report has answered it, then set it to False
 NEWEST = 60                                          # how many files of a folder are looked at
 
 
@@ -81,15 +85,47 @@ def file_name(r):
     return u"%s v%s %s %s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""))
 
 
-def run(doc, recipe, standards, name, folder, how, where=u"revit"):
-    """build one family in the open document, then save its report and type catalog in folder.
+def code_id(texts):
+    """eight letters that change with any change in the code. texts = {name: text} of FILES. In the report it says
+    exactly which code ran, and it is the same for the button and for the Dynamo script made from the same files."""
+    h = hashlib.sha256()
+    for name in FILES:
+        h.update((name + u"\n" + texts[name].replace(u"\r\n", u"\n")).encode("utf-8"))
+    return u"" + h.hexdigest()[:8]
+
+
+def code_on_disk():
+    folder, texts = os.path.dirname(os.path.abspath(__file__)), {}
+    for name in FILES:
+        with io.open(os.path.join(folder, name + ".py"), encoding="utf-8") as f:
+            texts[name] = f.read()
+    return code_id(texts)
+
+
+def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, listen=None):
+    """build one family in the open document, then save its report and type catalog in folder. code = code_id() of
+    what runs, worked out from disk when it isn't given. listen: see poche_family_engine.build.
     {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
     import poche_family_engine as engine
     import poche_family_settle as settle
     app, problems = doc.Application, []
-    versions = {"Revit": u"%s" % app.VersionNumber, "host": how}
-    r = engine.build(doc, recipe, standards, name, where, u"" + time.strftime("%Y-%m-%d %H:%M"), versions)
-    r["learned"] = settle.ask(doc)
+    versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
+    when, tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None
+    learned = settle.ask(doc)                        # first, in the empty family, so it never touches a built one
+    if TRY_HOLLOW and not needs(R.family_of(recipe, name)):
+        try:
+            tried = settle.hollow(doc, standards, R.family_of(recipe, name), where, when, versions, listen)
+        except Exception as ex:                      # a trial that can't start must not cost the real build
+            if doc.IsModifiable:                     # its change is still open: stop here
+                raise
+            tried = {"question": settle.HOLLOW, "answer": u"no answer: the trial itself failed. %s" % ex, "worked": False,
+                     "undone": True, "report": None}
+    if tried and not tried["undone"]:                # never build on top of a trial that is still there
+        r = tried["report"]
+        r["break"]["error"] = u"The trial with a hollow tube could not be undone, so nothing was built. " + r["break"]["error"]
+    else:
+        r = engine.build(doc, recipe, standards, name, where, when, versions, listen)
+    r["learned"], r["tried"] = learned, tried and dict(tried)
     out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
     try:
         out["text"] = report.save(r, folder, file_name(r))
@@ -116,13 +152,14 @@ def summary(done, recipe, name):
     upload = u"Upload the report to the family page: %s" % done["file"] if done["file"] else u"Copy the whole report below."
     if b:
         stay = u"Nothing in the family was changed." if b["undone"] else u"The family was left half built. Close it without saving."
-        return u"It stopped at step %s of %s, %s. %s" % (b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
+        return u"Not built. Step %s of %s, %s: %s" % (b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
     if bad:
         return u"It was built, but %d of %d test sizes went wrong." % (len(bad), len(cases)), [
             u"Close the family without saving.", upload]
     steps = [upload]
     if r["result"] != report.PASSED:
         steps.insert(0, u"Don't use it in a project yet.")
+        steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
     steps.insert(0, u"Look at it in the 3D view. Then save it as %s.rfa" % name)
     if done["catalog"]:

@@ -12,6 +12,7 @@ FORMAT = u"dlg-report/1"
 STEPS = [u"template and category", u"family type", u"parameters", u"reference planes", u"dimensions and labels",
          u"subcategories", u"solids", u"locks", u"nested parts and links", u"visibility and detail levels",
          u"formulas", u"types", u"tests"]
+TEMPLATE = u"Template has "                          # log lines that say what was there, not what was made
 KINDS = [u"script fault", u"wrong call", u"Revit refused it", u"a size that breaks", u"a formula"]
 
 BROKE, FAILED, INCOMPLETE, CLEAN, PASSED = (u"BROKE", u"FAIL", u"INCOMPLETE", u"NO DIFFERENCE EXPECTED", u"PASS")
@@ -37,13 +38,14 @@ def classify(kind_of_error, error, call=u"", namespace=u""):
 
 
 def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines=(), made=(), undone=True, why=u"",
-               namespace=u""):
-    """what the report says about the thing that stopped the build."""
+               namespace=u"", words=u""):
+    """what the report says about the thing that stopped the build. error = its first line, words = all of it."""
+    made = [m for m in made if not text_of(m.get("what")).startswith(TEMPLATE)]
     return {"step": step, "step_number": STEPS.index(step) + 1 if step in STEPS else None, "steps": len(STEPS),
             "call": call, "item": item, "lines": list(lines), "error": text_of(error), "error_type": error_type,
             "kind": kind or classify(error_type, error, call, namespace), "why": why,
             "made": [{"step": m.get("step"), "what": m.get("what"), "name": m.get("name") or u""} for m in made],
-            "undone": undone}
+            "undone": undone, "words": words or text_of(error)}
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
@@ -94,6 +96,8 @@ def as_text(r):
         if b["lines"]:
             out.append(u"Script lines: " + u", ".join(text_of(n) for n in b["lines"]))
         out.append(u"Error: " + b["error"])
+        if b.get("words") and b["words"] != b["error"]:
+            out.append(u"In full: " + b["words"])
         if b["why"]:
             out.append(u"Why: " + b["why"])
         out.append(u"Kind of fault: " + b["kind"])
@@ -103,8 +107,12 @@ def as_text(r):
     if r["refused"]:
         out += [u"", u"REFUSED, BUT THE SCRIPT CARRIED ON (%d)" % len(r["refused"])]
         for x in r["refused"]:
-            out.append(u"- line %s, %s: %s%s" % (x.get("line"), x.get("call"), x.get("error"),
-                                                 u" (%s)" % x["why"] if x.get("why") else u""))
+            doing = u", ".join(w for w in (x.get("call"), x.get("item")) if w)
+            out.append(u"- %sline %s, %s: %s%s" % (u"%s, " % x["step"] if x.get("item") else u"", x.get("line"), doing,
+                                                   x.get("words") or x.get("error"), u" (%s)" % x["why"] if x.get("why") else u""))
+    if r.get("revit_said"):
+        out += [u"", u"WHAT REVIT SAID WHEN IT KEPT THE CHANGES (%d)" % len(r["revit_said"])]
+        out += [u"- %s: %s" % (u"ERROR" if m["error"] else u"warning", m["text"]) for m in r["revit_said"]]
     if r["cases"]:
         bad = [c for c in r["cases"] if c.get("faults")]
         out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
@@ -119,8 +127,10 @@ def as_text(r):
     if r["locks"]:
         out += [u"", u"LOCKS (%d)" % len(r["locks"])]
         for l in r["locks"]:
-            out.append(u"- %s to %s: %s in %d of %d tests%s" % (
+            moved = l.get("moved")
+            out.append(u"- %s to %s: %s in %d of %d tests%s%s" % (
                 l["id"], l["plane"], u"held" if l["held"] == l["tests"] else u"NOT HELD", l["held"], l["tests"],
+                u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
     if r.get("learned"):
@@ -128,6 +138,10 @@ def as_text(r):
         for q in r["learned"]:
             same = u"as expected" if q["answer"] == q["expected"] else u"expected %s" % q["expected"]
             out.append(u"- %s: %s (%s)" % (q["asked"], q["answer"], same))
+    if r.get("tried"):
+        t = r["tried"]
+        out += [u"", u"TRIED FIRST AND UNDONE", u"- %s %s." % (t["question"], t["answer"].rstrip(u"."))]
+        out += [u"    " + line for line in as_text(t["report"]).splitlines()] if t["report"] and not t["worked"] else []
     if r["not_known"]:
         out += [u"", u"NOT KNOWN YET (%d)" % len(r["not_known"])]
         for n in r["not_known"]:

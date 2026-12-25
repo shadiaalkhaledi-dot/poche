@@ -4,8 +4,9 @@
     report = build(doc, recipe, standards, family_name)
 
 Order: type, parameters, planes, dimensions, subcategories, solids, locks, nested parts, visibility,
-formulas, types, tests. Any error undoes everything and the report says where it broke. A part that
-doesn't follow a size is a FAIL. The same file runs in Revit (IronPython 2.7) and in the Revit
+formulas, types, tests. Any error undoes everything and the report says where it broke. Where Revit refuses
+one dimension, lock, link or nested part, the build carries on to the end to learn what else it refuses, and
+is undone then. A part that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython 2.7) and in the Revit
 simulator (tests/simulator), so it has no special case for either.
 
 NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
@@ -16,6 +17,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
+  View.ViewDirection  Element.IsValidObject  Reference(element)
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction, SubTransaction, Document.Regenerate
 """
@@ -28,7 +30,7 @@ import poche_family_recipe as R
 import poche_family_report as report
 from poche_names import name_of
 
-VERSION = u"1"
+VERSION = u"2"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -39,10 +41,15 @@ NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right
 SWITCHES = ((u"work_plane_based", "FAMILY_WORK_PLANE_BASED", False), (u"always_vertical", "FAMILY_ALWAYS_VERTICAL", True),
             (u"shared", "FAMILY_SHARED", False))
 STEPS = report.STEPS
+TEMPLATE = report.TEMPLATE
 
 
 class BuildError(Exception):
     """The build stops here, for a reason we can put in plain words."""
+
+
+class Refusals(BuildError):
+    """The build got to the end, but some things were refused on the way."""
 
 
 def first_line(ex):
@@ -50,8 +57,25 @@ def first_line(ex):
     return lines[0] if lines else type(ex).__name__
 
 
+def whole_text(ex):
+    """all of Revit's words. The second line often names the input it refused."""
+    return u" / ".join(l.strip() for l in (u"%s" % ex).splitlines() if l.strip())[:600]
+
+
 def rounded(x):
     return round(x, 4) + 0.0
+
+
+def is_reference(plane):
+    """a reference plane's Is Reference number, or -1 when it can't be read."""
+    p = plane.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME)
+    return -1 if p is None else p.AsInteger()
+
+
+def area_of(points):
+    """the area inside an outline, below zero when it runs clockwise."""
+    n = len(points)
+    return sum(points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1] for i in range(n)) / 2.0
 
 
 def off_by(size, want):
@@ -93,6 +117,10 @@ class Build(object):
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
         self.solids, self.nested = {}, {}
         self.dim_count = dict((a, 0) for a in R.AXES)
+        self.stopped = []                            # what Revit refused while the build carried on
+        self.kept = []                               # [(what, element, how it holds)] to check again at the very end
+        self.said = []                               # Revit's own messages, when the caller listens for them
+        self.level_way = 0                           # which of the two references of the level works
 
     # -------------------------------------------------------------- small helpers
     def start(self, step, item=u""):
@@ -113,9 +141,42 @@ class Build(object):
     def view(self, axis):
         return self.front if axis == u"Z" else self.plan
 
+    def attempt(self, item, work):
+        """do one thing. If it is refused, write it down and carry on, so that one run shows every refusal."""
+        self.item = item
+        try:
+            return work()
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            self.stopped.append({"call": u"", "item": item, "error": first_line(ex), "words": whole_text(ex),
+                                 "error_type": origin(ex)[0], "line": (lines_of(sys.exc_info()[2]) or [None])[-1],
+                                 "step": self.step, "why": u""})
+
     def reference(self, name):
         e = self.plane[name]
-        return e.GetPlaneReference() if isinstance(e, DB.Level) else e.GetReference()
+        if not isinstance(e, DB.Level):
+            return e.GetReference()
+        return DB.Reference(e) if self.level_way else e.GetPlaneReference()
+
+    def with_level(self, names, work):
+        """do something with references of these planes. The level has two kinds of reference: where Revit refuses
+        the first, the second is tried, and kept if it works."""
+        try:
+            return work()
+        except Exception as ex:
+            if own_mistake(ex) or self.level_way or not [n for n in names if isinstance(self.plane[n], DB.Level)]:
+                raise
+            self.level_way, first = 1, ex
+        try:
+            out = work()
+        except Exception as ex:
+            self.level_way = 0
+            if own_mistake(ex):
+                raise
+            raise BuildError(u"%s With the level's other reference: %s" % (first_line(first), first_line(ex)))
+        self.note(u"The level is held by Reference(element). GetPlaneReference was refused: " + first_line(first), names[0])
+        return out
 
     def where(self, name):
         """where a plane or the level is now, in mm along its own axis."""
@@ -135,16 +196,22 @@ class Build(object):
         cat = doc.OwnerFamily.FamilyCategory
         if name_of(cat) != f["category"]:
             raise BuildError(u"The open family is a '%s'. This recipe needs '%s'." % (name_of(cat), f["category"]))
-        planes = dict((name_of(p), p) for p in self.all(DB.ReferencePlane))
-        level = [l for l in self.all(DB.Level)]
+        found = self.all(DB.ReferencePlane)
+        planes = dict((name_of(p), p) for p in found)
+        level = self.all(DB.Level)
+        self.list_template(found, level)
         views = self.standards["templates"][f["template"]]["views"]
         for axis, name in sorted(R.origin_planes(f, self.standards).items()):
-            hit = [l for l in level if name_of(l) == name] if axis == u"Z" else [planes[name]] if name in planes else []
+            if axis == u"Z":
+                hit = [l for l in level if name_of(l) == name] or level
+            else:                                    # by name, or else by what it is a reference for
+                word = IS_REFERENCE[u"centre_lr" if axis == u"X" else u"centre_fb"]
+                hit = [planes[name]] if name in planes else [p for p in found if is_reference(p) == word]
             if len(hit) != 1:
-                raise BuildError(u"The template's own plane '%s' was not found." % name)
+                raise BuildError(u"The template's own plane '%s' was not found. The report lists what is there." % name)
             self.plane[name] = hit[0]
-        self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan)
-        self.front = self.one_view(views["front"], DB.ViewType.Elevation)
+        self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
+        self.front = self.one_view(views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
         used = [n for n, _ in R.references(f) if n in planes]
         if used or self.all(DB.Extrusion) or self.all(DB.FamilyInstance):
             raise BuildError(u"This family already has parts or planes in it. Start from a new, empty template.")
@@ -155,11 +222,23 @@ class Build(object):
         for key, setting, usual in SWITCHES:
             self.set_switch(setting, int((f.get("settings") or {}).get(key, usual)))
 
-    def one_view(self, name, kind):
-        for v in self.all(DB.View):
-            if name_of(v) == name and v.ViewType == kind and not v.IsTemplate:
-                return v
-        raise BuildError(u"The template's view '%s' was not found." % name)
+    def list_template(self, planes, levels):
+        """what the template holds, so a wrong name in the standards file can be put right from the report."""
+        for p in sorted(planes, key=name_of):
+            self.note(TEMPLATE + u"plane", name_of(p), **{"is reference": is_reference(p)})
+        for l in sorted(levels, key=name_of):
+            self.note(TEMPLATE + u"level", name_of(l), at=l.Elevation * MM)
+        for v in sorted(self.all(DB.View), key=name_of):
+            if not v.IsTemplate:
+                self.note(TEMPLATE + u"view, " + u"%s" % v.ViewType, name_of(v))
+
+    def one_view(self, name, kind, looks_right):
+        """a view by its name, or else the only one of its kind that looks the right way."""
+        views = [v for v in self.all(DB.View) if v.ViewType == kind and not v.IsTemplate]
+        hit = [v for v in views if name_of(v) == name] or [v for v in views if looks_right(v)]
+        if len(hit) != 1:
+            raise BuildError(u"The template's view '%s' was not found. The report lists what is there." % name)
+        return hit[0]
 
     def set_switch(self, setting, want):
         """a family switch, such as Always vertical. If Revit refuses, it is a hand step and the report says so."""
@@ -174,7 +253,8 @@ class Build(object):
                 why = first_line(ex)
         if why:
             self.refused.append({"call": setting, "error": why, "line": None, "step": self.step,
-                                 "why": u"Set it to %s by hand in Family Category and Parameters" % (u"on" if want else u"off")})
+                                 "why": u"Set it to %s by hand in Family Category and Parameters, in a new family, and build "
+                                        u"again" % (u"on" if want else u"off")})
         else:
             self.note(u"Family switch", setting, value=want)
 
@@ -310,18 +390,26 @@ class Build(object):
         names = sorted(names, key=lambda n: self.at[n][1])
         what = u"%s across %s" % (label or u"Equal", u", ".join(names))
         self.start(5, what)
+        self.attempt(what, lambda: self.one_dimension(axis, names, label, what))
+
+    def one_dimension(self, axis, names, label, what):
         self.dim_count[axis] += 1
         off = -(400.0 + 60.0 * self.dim_count[axis])
         a, b = self.at[names[0]][1], self.at[names[-1]][1]
         ends = {u"X": ((a, off, 0), (b, off, 0)), u"Y": ((off, a, 0), (off, b, 0)), u"Z": ((off, 0, a), (off, 0, b))}[axis]
-        refs = DB.ReferenceArray()
-        for n in names:
-            refs.Append(self.reference(n))
-        d = self.make.NewDimension(self.view(axis), DB.Line.CreateBound(self.xyz(ends[0]), self.xyz(ends[1])), refs)
+        line = DB.Line.CreateBound(self.xyz(ends[0]), self.xyz(ends[1]))
+
+        def across():
+            refs = DB.ReferenceArray()
+            for n in names:
+                refs.Append(self.reference(n))
+            return self.make.NewDimension(self.view(axis), line, refs)
+        d = self.with_level(names, across)
         if label:
             d.FamilyLabel = self.params[label]
         else:
             d.AreSegmentsEqual = True
+        self.kept.append((u"Dimension " + what, d, u"label" if label else u"equal"))
         self.note(u"Dimension", what, value=b - a)
 
     def check_planes(self, params, when):
@@ -380,8 +468,9 @@ class Build(object):
                 solid.StartOffset = low / MM
                 solid.EndOffset = high / MM
             solid.Subcategory = self.sub[s["subcategory"]]
-            self.link(solid.get_Parameter(DB.BuiltInParameter.MATERIAL_ID_PARAM), s["material"], u"its material")
             self.solids[s["name"]] = (s, shape, solid)
+            self.attempt(u"%s, material %s" % (s["name"], s["material"]), lambda: self.link(
+                solid.get_Parameter(DB.BuiltInParameter.MATERIAL_ID_PARAM), s["material"], u"its material"))
         self.start(7, u"measuring the new solids")
         self.doc.Regenerate()
         for s in self.family.get("solids", []):
@@ -391,8 +480,20 @@ class Build(object):
             if off_by(size, want) > NEAR:
                 raise BuildError(u"'%s' came out at %s. It should be at %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in want]))
+            self.check_hollow(s["name"], self.solids[s["name"]][1])
             self.note(u"Solid", s["name"], **dict((k, v) for k, v in zip(
                 ("min x", "max x", "min y", "max y", "min z", "max z"), size)))
+
+    def check_hollow(self, name, shape):
+        """an inner outline has to make a hole. Its volume shows it, whatever the faces look like."""
+        if len(shape["loops"]) < 2 or [1 for loop in shape["loops"] for c in loop["corners"] if c["arc"]]:
+            return
+        areas = [abs(area_of(R.corner_points(loop, self.at))) for loop in shape["loops"]]
+        long = self.at[shape["between"][1]][1] - self.at[shape["between"][0]][1]
+        want, now = (areas[0] - sum(areas[1:])) * long, self.look_at(name)["volume"]
+        if abs(now - want) > 0.001 * want:
+            raise BuildError(u"The inner outline of '%s' didn't make a hole: its volume is %.0f mm3, not %.0f." % (name, now, want))
+        self.note(u"Hollow", name, volume=now)
 
     def profile(self, shape):
         """the outline as Revit's list of lines, on the sketch plane through the origin."""
@@ -429,10 +530,11 @@ class Build(object):
         options = DB.Options()
         options.ComputeReferences = True
         options.DetailLevel = getattr(DB.ViewDetailLevel, str((s.get("detail") or [u"fine"])[-1]).capitalize())
-        out = {"faces": [], "points": [], "bulge": []}
+        out = {"faces": [], "points": [], "bulge": [], "volume": 0.0}
         for g in element.get_Geometry(options) or []:
             if not isinstance(g, DB.Solid) or g.Volume <= 0:
                 continue
+            out["volume"] += g.Volume * MM ** 3
             for f in g.Faces:
                 if not isinstance(f, DB.PlanarFace):
                     continue
@@ -470,8 +572,7 @@ class Build(object):
                for side, way, plane in zip(R.SIDES[shape["along"]], (-1, 1), shape["between"])]
         for loop in shape["loops"]:
             points = R.corner_points(loop, at)
-            n = len(points)
-            area = sum(points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1] for i in range(n))
+            n, area = len(points), area_of(points)
             if loop["hole"]:
                 area = -area                         # the faces of a hole look into it
             for i, side in enumerate(loop["sides"]):
@@ -491,58 +592,80 @@ class Build(object):
             self.doc.Regenerate()                    # the locks of the solid before this one
             faces = self.look_at(s["name"])["faces"]
             for key, axis, way, _, plane in sorted(f for f in self.facing(s["name"], self.at) if f[0]):
-                self.item = u"%s to %s" % (key, plane)
-                hit = [f for f in faces if f[:2] == (axis, way) and abs(f[2] - self.at[plane][1]) <= NEAR]
-                if not hit:
-                    raise BuildError(u"No face of '%s' lies on '%s', so it can't be locked." % (s["name"], plane))
-                faces.remove(hit[0])
-                self.lock(axis, plane, hit[0][3], key)
+                self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_face(faces, key, axis, way, plane))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
 
+    def lock_face(self, faces, key, axis, way, plane):
+        hit = [f for f in faces if f[:2] == (axis, way) and abs(f[2] - self.at[plane][1]) <= NEAR]
+        if not hit:
+            raise BuildError(u"No face of '%s' lies on '%s', so it can't be locked." % (key.split(u"/")[0], plane))
+        faces.remove(hit[0])
+        self.lock(axis, plane, hit[0][3], key)
+
     def lock(self, axis, plane, other, key):
-        d = self.make.NewAlignment(self.view(axis), self.reference(plane), other)
-        d.IsLocked = True
+        d = self.with_level([plane], lambda: self.make.NewAlignment(self.view(axis), self.reference(plane), other))
+        if not d.IsLocked:                           # the reference says an alignment is made locked
+            d.IsLocked = True
         if not d.IsLocked:
             raise BuildError(u"Revit made the alignment for '%s' but didn't keep the lock." % key)
+        self.kept.append((u"Lock " + key, d, u"lock"))
         self.note(u"Lock", key, at=self.at[plane][1])
 
     # -------------------------------------------------------------- 9. nested parts and links
     def make_nested(self):
         for n in self.family.get("nested", []):
             self.start(9, n["name"])
-            symbol = self.symbols[n["name"]]
-            if not symbol.IsActive:
-                symbol.Activate()
-                self.doc.Regenerate()
             goal = [self.at[h["plane"]][1] for h in sorted(n["holds"], key=lambda h: h["axis"])]
-            part = self.make.NewFamilyInstance(self.xyz(goal), symbol, DB.Structure.StructuralType.NonStructural)
+            part = self.attempt(n["name"], lambda: self.place(n, goal))
+            if part is None:
+                continue
             self.nested[n["name"]] = (n, part)
             self.doc.Regenerate()
+            self.item = n["name"]
             self.check_loaded(n, part)
             for l in n.get("links", []):
-                self.item = u"%s, %s" % (n["name"], l["nested"])
-                self.link(part.LookupParameter(l["nested"]), l["host"], u"'%s' inside it" % l["nested"])
-            self.item = n["name"]
+                self.attempt(u"%s, %s" % (n["name"], l["nested"]), lambda: self.link(
+                    part.LookupParameter(l["nested"]), l["host"], u"'%s' inside it" % l["nested"]))
             self.doc.Regenerate()
-            now = self.nested_at(n, part)
-            move = [goal[i] - now[i] for i in (0, 1, 2)]
-            if max(abs(m) for m in move) > 1e-6:
-                DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
-                self.doc.Regenerate()
+            self.attempt(u"%s, moved to its planes" % n["name"], lambda: self.move_to(n, part, goal))
             for h in n["holds"]:
                 key = u"%s/%s" % (n["name"], h["axis"])
-                self.item = u"%s to %s" % (key, h["plane"])
-                refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, NESTED_REF[h["ref"]])))
-                if len(refs) != 1:
-                    raise BuildError(u"'%s' gives %d references for %s. It should give one." % (
-                        n["family"], len(refs), h["ref"]))
-                self.lock(h["axis"], h["plane"], refs[0], key)
+                self.attempt(u"%s to %s" % (key, h["plane"]), lambda: self.lock_part(n, part, h, key))
         if self.nested:
             self.start(9, u"checking that nothing moved")
             self.doc.Regenerate()
             self.check_planes(self.values, u"after the nested parts")
+
+    def place(self, n, goal):
+        """the nested part, placed by its point. Revit may ask for the level too."""
+        symbol, flat_type = self.symbols[n["name"]], DB.Structure.StructuralType.NonStructural
+        if not symbol.IsActive:
+            symbol.Activate()
+            self.doc.Regenerate()
+        try:
+            part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            level = self.plane[R.origin_planes(self.family, self.standards)[u"Z"]]
+            part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, level, flat_type), u"on the level"
+        self.note(u"Nested part, placed " + how, n["name"])
+        return part
+
+    def move_to(self, n, part, goal):
+        now = self.nested_at(n, part)
+        move = [goal[i] - now[i] for i in (0, 1, 2)]
+        if max(abs(m) for m in move) > 1e-6:
+            DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
+            self.doc.Regenerate()
+
+    def lock_part(self, n, part, h, key):
+        refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, NESTED_REF[h["ref"]])))
+        if len(refs) != 1:
+            raise BuildError(u"'%s' gives %d references for %s. It should give one." % (n["family"], len(refs), h["ref"]))
+        self.lock(h["axis"], h["plane"], refs[0], key)
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -613,11 +736,14 @@ class Build(object):
 
     def link_visible(self, element, entry):
         if entry.get("visible"):
-            self.link(element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM), entry["visible"], u"its Visible setting")
-            self.note(u"Visible follows " + entry["visible"], entry["name"])
+            self.attempt(u"%s, Visible" % entry["name"], lambda: self.follow(element, entry))
+
+    def follow(self, element, entry):
+        self.link(element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM), entry["visible"], u"its Visible setting")
+        self.note(u"Visible follows " + entry["visible"], entry["name"])
 
     def in_order(self, made, key):
-        return [made[x["name"]] for x in self.family.get(key, [])]
+        return [made[x["name"]] for x in self.family.get(key, []) if x["name"] in made]
 
     # -------------------------------------------------------------- 11 and 12. formulas and types
     def make_formulas(self):
@@ -652,7 +778,7 @@ class Build(object):
         types = dict((name_of(t), t) for t in self.fm.Types)
         table = R.locks(self.family)
         self.held = dict((l["id"], {"id": l["id"], "plane": l["plane"], "held_by": l["held_by"], "tests": 0, "held": 0,
-                                    "worst": 0.0}) for l in table)
+                                    "moved": 0, "worst": 0.0}) for l in table)
         for case in R.cases(self.recipe, self.family):
             self.start(13, case["name"])
             row = {"name": case["name"], "numbers": {}, "faults": []}
@@ -728,7 +854,7 @@ class Build(object):
                 if abs(now - params[l["host"]]) > NEAR:
                     faults.append(u"%s inside %s is %s. %s is %s." % (
                         l["nested"], n["name"], flat(now), l["host"], flat(params[l["host"]])))
-        self.check_locks(table, spots, hidden, want, numbers, faults)
+        self.check_locks(table, spots, hidden, want, numbers, faults, self.goals(want))
         for name, v in sorted(case["expect"].items()):
             if name not in numbers or abs(numbers[name] - v) > NEAR:
                 faults.append(u"%s should be %s. It is %s." % (name, flat(v), flat(numbers.get(name, u"not measured"))))
@@ -796,12 +922,26 @@ class Build(object):
                     out[side["id"]] = max(miss, worst[(hole, (i + 1) % n)][0])
         return out
 
-    def check_locks(self, table, spots, hidden, want, numbers, faults):
+    def goals(self, at):
+        """{lock id: where the thing it holds should be}, to tell the tests that moved it from those that didn't."""
+        out = dict((l["id"], at[l["plane"]][1]) for l in R.locks(self.family) if l["plane"] != u"-")
+        for s, shape, _ in self.in_order(self.solids, "solids"):
+            for loop in shape["loops"]:
+                points = [[rounded(v) for v in p] for p in R.corner_points(loop, at)]
+                for i, side in enumerate(loop["sides"]):
+                    out[R.corner_id(s["name"], loop["hole"], i)] = points[i]
+                    out.setdefault(side["id"], [points[i], points[(i + 1) % len(points)]])
+        return out
+
+    def check_locks(self, table, spots, hidden, want, numbers, faults, goals):
+        normal = self.goals(self.at)
         for l in table:
             key, line = l["id"], self.held[l["id"]]
             if key.split(u"/")[0] in hidden:
                 continue
             line["tests"] += 1
+            if goals[key] != normal[key]:
+                line["moved"] += 1
             if key not in spots:
                 faults.append(u"Lock %s could not be measured." % key)
                 continue
@@ -874,8 +1014,37 @@ def lines_of(tb):
     return out
 
 
-def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None):
-    """build one family and return its report (poche_family_report). Never raises for a failed build."""
+def angle_names(b):
+    """which of the measured numbers are angles. They are compared more closely than lengths."""
+    links = [(n["name"], l) for n in b.family.get("nested", []) for l in n.get("links", [])]
+    return [u"param:" + n for n, kind in sorted(b.kinds.items()) if kind == u"angle"] + [
+        u"link:%s:%s" % (name, l["nested"]) for name, l in links if b.kinds.get(l["host"]) == u"angle"]
+
+
+def lost(kept):
+    """what the build made to hold the family, and Revit no longer has."""
+    out = []
+    for what, d, how in kept:
+        try:
+            if not d.IsValidObject:
+                out.append(u"%s is gone." % what)
+            elif how == u"lock" and not d.IsLocked:
+                out.append(u"%s is no longer locked." % what)
+            elif how == u"label" and d.FamilyLabel is None:
+                out.append(u"%s has lost its parameter." % what)
+            elif how == u"equal" and not d.AreSegmentsEqual:
+                out.append(u"%s is no longer equal." % what)
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            out.append(u"%s can't be read any more: %s" % (what, first_line(ex)))
+    return out
+
+
+def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None, listen=None, trial=False):
+    """build one family and return its report (poche_family_report). Never raises for a failed build.
+    listen(transaction, list) writes Revit's own messages into the list (poche_family_listen). Without it Revit
+    shows them in its own window. trial = build and test it, then undo it whatever happened."""
     b, broke = None, None
     about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
     change = DB.Transaction(doc, "Poche: build " + name)
@@ -885,21 +1054,42 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None)
         if missing:
             raise BuildError(u"The engine can't build these yet: %s." % u", ".join(missing))
         change.Start()
+        if listen:
+            listen(change, b.said)
         b.run()
-        b.start(13, u"keeping the changes")
-        if change.Commit() != DB.TransactionStatus.Committed:
-            raise BuildError(u"Revit didn't keep the changes.")
+        if b.stopped:
+            raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
+        if trial:
+            b.start(13, u"undoing the trial")
+            if change.RollBack() != DB.TransactionStatus.RolledBack:
+                raise BuildError(u"The trial could not be undone.")
+        else:
+            b.start(13, u"keeping the changes")
+            if change.Commit() != DB.TransactionStatus.Committed:
+                raise BuildError(u"Revit didn't keep the changes. %s" % u" ".join(m["text"] for m in b.said if m["error"]))
+            gone = lost(b.kept)
+            if gone:
+                b.cases.append({"name": u"after Revit kept the changes", "numbers": {}, "faults": gone})
     except Exception as ex:
         lines = lines_of(sys.exc_info()[2])
-        undone = True
         if change.GetStatus() == DB.TransactionStatus.Started:
-            undone = change.RollBack() == DB.TransactionStatus.RolledBack
+            change.RollBack()
+        undone = change.GetStatus() in (DB.TransactionStatus.RolledBack, DB.TransactionStatus.Uninitialized)
+        step, item, error, kind_of_error = b.step if b else STEPS[0], b.item if b else u"", first_line(ex), origin(ex)[0]
+        first = b.stopped[0] if b and b.stopped else None
+        if first:                                    # the break is the first thing refused, not what followed from it
+            step, item, kind_of_error = first["step"], first["item"], first["error_type"]
+            if not isinstance(ex, Refusals):
+                error = u"%d things were refused. The first: %s It then stopped at: %s" % (len(b.stopped), first["error"], error)
         kind = u"script fault" if own_mistake(ex) else None
-        broke = report.make_break(b.step if b else STEPS[0], first_line(ex), origin(ex)[0],
-                                  None if isinstance(ex, (BuildError, R.RecipeError)) else kind, item=b.item if b else u"",
+        broke = report.make_break(step, error, kind_of_error,
+                                  None if isinstance(ex, (BuildError, R.RecipeError)) else kind, item=item,
                                   lines=lines, made=b.log if b else [], undone=undone,
-                                  namespace=u"Autodesk" if kind is None else u"")
+                                  namespace=u"Autodesk" if kind is None else u"", words=whole_text(ex))
     versions = dict(versions or {}, engine=VERSION)
-    return report.make_report(where, name, when, versions, broke, b.refused if b else [], b.log if b else [],
-                              b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
-                              if b and b.held else [])
+    r = report.make_report(where, name, when, versions, broke, b.refused + b.stopped if b else [], b.log if b else [],
+                           b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
+                           if b and b.held else [])
+    r["revit_said"] = b.said if b else []
+    r["angles"] = angle_names(b) if b else []
+    return r

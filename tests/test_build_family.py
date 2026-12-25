@@ -67,7 +67,7 @@ try:
     CALLS, TEMPLATES = simulate.data()
 
     # ---- 2. the button
-    def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),)):
+    def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB):
         """click the button and answer its windows in order. Returns (everything it showed, finished family)."""
         home = tempfile.mkdtemp(dir=work)
         for folder, name, content in files:
@@ -87,6 +87,8 @@ try:
             return left.pop(0)
         page = []
         sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "pyrevit", families)
+        if prepare:
+            prepare(sim)
         fake = hosts.Plain
         pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, revit=fake(doc=sim.document if is_family else None),
                        forms=fake(pick_file=lambda **k: left.pop(0)),
@@ -97,7 +99,7 @@ try:
         keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
         os.environ["HOME"] = os.environ["USERPROFILE"] = home
         try:
-            result = hosts.run_script(BUTTON, sim, [build_family.LIB], watch=os.path.join(build_family.LIB, "poche_family_engine.py"),
+            result = hosts.run_script(BUTTON, sim, [lib], watch=os.path.join(lib, "poche_family_engine.py"),
                                       modules={"pyrevit": pyrevit, "poche_dialogs": dialogs, "poche_ui": ui})
         finally:
             for name, v in zip(("HOME", "USERPROFILE"), keep):
@@ -118,6 +120,36 @@ try:
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
     assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 5, page
+
+    # the hollow tube is tried before the inner family only, and leaves nothing behind
+    page = press([0, bracket["name"], True])[1]
+    assert "the inner outline makes a hole, and the wall kept its thickness in all 11 test sizes" in page, page
+    assert not [n for n in ("Tube Wall", "Tube_Top") if n in [getattr(e, "name", "") for e in finished.elements.values()] + [
+        p.name for p in finished.params.values()]]
+
+    # a trial that can't even start doesn't cost the build
+    other = os.path.join(tempfile.mkdtemp(dir=work), "lib")
+    shutil.copytree(build_family.LIB, other)
+    path = os.path.join(other, "poche_family_settle.py")
+    with io.open(path, encoding="utf-8") as f:
+        text = f.read().replace("def tube(category", "def tube(nothing, category")
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    page = press([0, bracket["name"], True], lib=other)[1]
+    assert "the trial itself failed" in page and "all 12 test sizes passed" in page, page[:3000]
+
+    # Revit's own words reach the report, and an error undoes the build without a window
+    def complains(kind):
+        def prepare(sim):
+            def post(member, args):                  # only once the real build is on its way
+                if member.endswith("NewReferencePlane") and [p for p in sim.state.params.values() if p.name == "Arm Length"]:
+                    sim.posted = [(kind, "Constraints are not satisfied.")]
+            sim.deny = post
+        return prepare
+    page = press([0, bracket["name"], True], prepare=complains("Error"))[1]
+    assert "Not built." in page and "ERROR: Constraints are not satisfied." in page and "Nothing in the family was changed." in page, page[:3000]
+    page = press([0, bracket["name"], True], prepare=complains("Warning"))[1]
+    assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied." in page
 
     # everything that has to stop it before anything is made
     def stops(title, answers, **more):
@@ -184,6 +216,10 @@ try:
     assert play(make_dynamo.fill(template, old, bracket["name"]))[0][0].startswith("NOT BUILT")
     shown, r, _ = play(make_dynamo.fill(template, build_file, panel["name"]))
     assert "is not loaded" in shown[0] and r["break"]["lines"] and r["break"]["undone"], shown[:5]
+    assert r["versions"]["code"] == run.code_on_disk(), "the graph and the button must say that they run the same code"
+    broken = template.replace(make_dynamo.RECIPE, "bm90IGpzb24=").replace(make_dynamo.FAMILY, "eA==")
+    shown = play(broken)[0]
+    assert shown[0].startswith("FAILED") and "JSONDecodeError" in shown[1] and "node.py line" in shown[2] and "Send this file" in shown[-1], shown
     print("DYNAMO GRAPH PASSED (same steps, same numbers as the engine alone)")
     handed = "/mnt/project-files/Revit simulator/dynamo/family.template.dyn"
     if os.path.isfile(handed) and make_dynamo.read(handed) != template:
