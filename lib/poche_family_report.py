@@ -128,6 +128,9 @@ def as_text(r):
     if r["cases"]:
         bad = [c for c in r["cases"] if c.get("faults")]
         out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
+        took = [c["seconds"] for c in r["cases"] if c.get("seconds") is not None]
+        if took:
+            out.append(u"Each size took %.1f seconds on average, %.1f at most." % (sum(took) / len(took), max(took)))
         for c in bad:
             out.append(u"- " + c["name"])
             out += [u"    " + text_of(f) for f in c["faults"][:8]]
