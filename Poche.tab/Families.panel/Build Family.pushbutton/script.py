@@ -63,9 +63,7 @@ if reasons:
     stop(u"This file can't be built yet", u"Go back to the family page, then download it again.", u"\n".join(reasons))
 
 # ---- 2. which family, and is the right template open ------------------------------
-families = [f for f in recipe["families"] if f["kind"] == "3d"]
-if not families:
-    stop(u"Nothing to build", u"This file only has 2D families. The button builds 3D families for now.")
+families = recipe["families"]
 open_family = doc is not None and doc.IsFamilyDocument
 loaded = [name_of(f) for f in DB.FilteredElementCollector(doc).OfClass(DB.Family)] if open_family else []
 rows = []
@@ -94,7 +92,7 @@ except (KeyError, R.RecipeError) as ex:
     stop(u"This file can't be built", u"Something in the recipe doesn't add up. Tell the family page.", u"%s" % ex)
 detail = u"\n".join([u"Recipe     %s, version %s" % (recipe["id"], recipe["version"]), u"Open now   %s" % doc.Title,
                      u"Parameters %d" % len(family["parameters"]),
-                     u"Parts      %d" % (len(family.get("solids", [])) + len(family.get("nested", []))),
+                     u"Parts      %d" % sum(len(family.get(k, [])) for k in ("solids", "lines", "nested")),
                      u"Locks      %d" % len(held), u"Test sizes %d" % len(sizes)])
 if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then tries every test size. Revit is busy until it is "
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):

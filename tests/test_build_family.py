@@ -68,7 +68,7 @@ try:
 
     # ---- 2. the button
     def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB,
-              trials=False):
+              trials=False, template="Generic Models"):
         """click the button and answer its windows in order. Returns (everything it showed, finished family).
         trials = with the two small trials switched on, which Revit has answered and the button now leaves out."""
         button = BUTTON
@@ -94,7 +94,7 @@ try:
             window(title, message, **k)
             return left.pop(0)
         page = []
-        sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "pyrevit", families)
+        sim = hosts.new_sim(CALLS, TEMPLATES[template], "pyrevit", families)
         if prepare:
             prepare(sim)
         fake = hosts.Plain
@@ -112,7 +112,7 @@ try:
         finally:
             for name, v in zip(("HOME", "USERPROFILE"), keep):
                 os.environ.pop(name, None) if v is None else os.environ.update({name: v})
-        if result.error and not isinstance(result.error, Leave):
+        if result.error and not isinstance(result.error, Leave) and not page:      # a page = the button reached its end
             raise result.error
         assert not left, "these answers were never asked for: %s" % left
         saved = os.path.join(home, "exchange", "families", "reports")
@@ -226,6 +226,20 @@ try:
         thin["recipe"]["approval"][key] = {"fingerprint": R.fingerprint(thin["recipe"])}
     page = press([0, bracket["name"], True], files=[("downloads", "t.json", thin)])[1]
     assert "2 of 12 test sizes went wrong" in page and "Close the family without saving." in page
+
+    # a 2D file: the inner detail, then the outer one, each in an empty detail item template
+    drawing = sample_recipe.drawing()
+    for key in ("tables_approved", "check_stamp"):
+        drawing["approval"][key] = {"fingerprint": R.fingerprint(drawing)}
+    flat_file, flat = dict(build_file, recipe=drawing), {"files": [("downloads", "d.json", dict(build_file, recipe=drawing))]}
+    shown, page, files, square = press([0, "DET_Sample Square", True], template="Detail Items", trials=True, **flat)
+    assert "all 5 test sizes passed" in page and "TRIED FIRST" not in page and "Parts      4" in shown[2][2], page[:2000]
+    assert "Look at it. Then save it as DET_Sample Square.rfa" in page and len(files) == 2, page
+    square = [("DET_Sample Square", square)]
+    shown, page, files, state = press([0, "DET_Sample Section", True], square, template="Detail Items", **flat)
+    assert "test sizes passed" in page and len(state.all("DetailLine") or state.all("DetailCurve")) == 4, (page[:2000], shown)
+    page = press([0, "DET_Sample Square", True], **flat)[1]              # the wrong template is open
+    assert "This recipe needs 'Detail Items'" in page and "Nothing in the family was changed." in page, page[:2000]
     print("BUTTON PASSED")
 
     # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's
@@ -234,13 +248,13 @@ try:
     template = make_dynamo.text_of(make_dynamo.code())
     assert "import *" not in template and "import System" not in template and "traceback" not in template.replace("_traceback", "")
 
-    def play(text, families=(), is_family=True):
+    def play(text, families=(), is_family=True, category="Generic Models"):
         """open the graph and press Run. Returns (what Watch shows, the saved report or None, finished family)."""
         home = tempfile.mkdtemp(dir=work)
         nodes = json.loads(text)["Nodes"]
         assert nodes[0]["Engine"] == "CPython3"
         path = put(os.path.basename(home), "node.py", nodes[0]["Code"])
-        sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "dynamo", families)
+        sim = hosts.new_sim(CALLS, TEMPLATES[category], "dynamo", families)
         if not is_family:
             sim.document = None
         keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
@@ -262,6 +276,11 @@ try:
         assert "test sizes passed" in shown[0] and r["versions"]["host"] == "Dynamo", shown[:12]
         assert compare.compare_cases(mine["cases"], r["cases"])[0] == [] and compare.compare_logs(mine["log"], r["log"]) == []
         assert all(q["answer"] == q["expected"] for q in r["learned"])
+        families.append((f["name"], state))
+    families = []
+    for f, (_, mine) in zip(drawing["families"], build_family.build_all(drawing, standards)):
+        shown, r, state = play(make_dynamo.fill(template, flat_file, f["name"]), families, category="Detail Items")
+        assert "test sizes passed" in shown[0] and compare.compare_cases(mine["cases"], r["cases"])[0] == [], shown[:12]
         families.append((f["name"], state))
     assert "empty template" in play(template)[0][0]
     assert play(make_dynamo.fill(template, build_file, bracket["name"]), is_family=False)[0][0].startswith("Open a new family")

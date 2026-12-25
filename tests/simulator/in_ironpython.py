@@ -45,12 +45,14 @@ def console():
 def reports(recipe, standards):
     """the reports of every family of a recipe, from real IronPython."""
     folder, work = simulate.data_folder(), tempfile.mkdtemp()
+    templates = simulate.data()[1]
     job, out = os.path.join(work, "job.json"), os.path.join(work, "out.json")
     try:
         with io.open(job, "w", encoding="utf-8") as f:
             f.write(json.dumps({"recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
                                 "calls": os.path.join(folder, "revit-2025-calls.json"),
-                                "templates": os.path.join(folder, "templates.json")}))
+                                "templates": dict((f["name"], build_family.template_of(templates, standards, f))
+                                                  for f in recipe["families"])}))
         done = subprocess.run(["dotnet", console(), os.path.join(SOURCE, "run_engine.py"), job, out],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                               env=dict(os.environ, IPYPATH=";".join([build_family.LIB, HERE])))

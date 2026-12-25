@@ -14,6 +14,8 @@ Each finished family is loaded into the next script, the way you load it by hand
 
 The first builds every family of a recipe with the engine the Poché button uses (`lib/poche_family_engine.py`), nested ones first. The second does the same in real IronPython 2.7.12, the Python Poché has inside Revit (needs the .NET 8 SDK). The third lays two runs side by side: a report against the family page's prediction, or a Revit report against the simulator's.
 
+The engine builds 3D families, and 2D detail families made of straight lines and nested details. Fills, round lines, arrays and parts that turn are refused before anything is made.
+
 ## What it never does
 - It never says PASS. At best it says "no difference expected". Only a run in Revit can say PASS.
 - It never guesses silently. A call without a rule stops the run and says so. A rule nobody has seen in Revit is listed under "not known yet", with what would settle it.

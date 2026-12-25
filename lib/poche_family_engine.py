@@ -3,7 +3,7 @@
 
     report = build(doc, recipe, standards, family_name)
 
-Order: type, parameters, planes, dimensions, subcategories, solids, locks, nested parts, visibility,
+Order: type, parameters, planes, dimensions, subcategories, solids or 2D lines, locks, nested parts, visibility,
 formulas, types, tests. Any error undoes everything and the report says where it broke. Where Revit refuses
 one dimension, lock, link or nested part, the build carries on to the end to learn what else it refuses, and
 is undone then. A part or a formula that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython
@@ -24,7 +24,9 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
   Arc: Create Center Radius  Curve: IsBound Length  Extrusion.Sketch  Sketch.GetAllElements
-  CurveElement: GeometryCurve CenterPointReference  BuiltInParameter.ARC_CENTER_MARK
+  CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
+  2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
+    Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
 """
 import math
 import sys
@@ -37,7 +39,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"4"
+VERSION = u"5"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -47,6 +49,7 @@ NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right
               u"top": "Top"}
 SWITCHES = ((u"work_plane_based", "FAMILY_WORK_PLANE_BASED", False), (u"always_vertical", "FAMILY_ALWAYS_VERTICAL", True),
             (u"shared", "FAMILY_SHARED", False))
+LEVELS = {u"coarse": 1 << 13, u"medium": 1 << 14, u"fine": 1 << 15}      # Autodesk's own answer for lines in a detail family
 STEPS = report.STEPS
 TEMPLATE = report.TEMPLATE
 
@@ -122,7 +125,8 @@ class Build(object):
         self.params, self.kinds = {}, {}             # FamilyParameter and kind by name
         self.values = {}                             # every value at the normal size, in mm or degrees
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
-        self.solids, self.nested = {}, {}
+        self.solids, self.nested, self.lines = {}, {}, {}
+        self.axes = R.axes(self.family)
         self.dim_count = dict((a, 0) for a in R.AXES)
         self.stopped = []                            # what Revit refused while the build carried on
         self.kept = []                               # [(what, element, how it holds)] to check again at the very end
@@ -156,6 +160,7 @@ class Build(object):
         """{element id as text: what the recipe calls it}, for messages in which Revit names elements by number."""
         out = {}
         for what, e in [(u"plane " + n, e) for n, e in self.plane.items()] + [(n, x[2]) for n, x in self.solids.items()] + [
+                (n, x[1]) for n, x in self.lines.items()] + [
                 (n, x[1]) for n, x in self.nested.items()] + [(what, e) for what, e, _ in self.kept]:
             try:
                 out[e.Id.ToString()] = what
@@ -236,7 +241,8 @@ class Build(object):
                 raise BuildError(u"The template's own plane '%s' was not found. The report lists what is there." % name)
             self.plane[name] = hit[0]
         self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
-        self.front = self.one_view(views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
+        self.front = None if f["kind"] == "2d" else self.one_view(
+            views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
         sides = [v for v in self.all(DB.View) if v.ViewType == DB.ViewType.Elevation and not v.IsTemplate
                  and abs(v.ViewDirection.X) > 0.999]
         self.side = sorted(sides, key=name_of)[0] if sides else None
@@ -247,8 +253,9 @@ class Build(object):
         for name in sorted(R.origin_planes(f, self.standards).values()):
             self.plane[name].Pinned = True
             self.note(u"Origin plane pinned", name)
-        for key, setting, usual in SWITCHES:
-            self.set_switch(setting, int((f.get("settings") or {}).get(key, usual)))
+        asked = f.get("settings") or {}
+        for key, setting, usual in [s for s in SWITCHES if f["kind"] == "3d" or s[0] in asked]:
+            self.set_switch(setting, int(asked.get(key, usual)))
 
     def list_template(self, planes, levels):
         """what the template holds, so a wrong name in the standards file can be put right from the report."""
@@ -521,7 +528,7 @@ class Build(object):
         have = dict((name_of(c), c) for c in parent.SubCategories)
         seen, cut = DB.GraphicsStyleType.Projection, DB.GraphicsStyleType.Cut
         self.sub = {}
-        for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []))):
+        for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []) + self.family.get("lines", []))):
             self.start(6, name)
             style = styles[name]
             c = have.get(name) or self.new_subcategory(parent, name)
@@ -588,6 +595,39 @@ class Build(object):
             self.check_hollow(s["name"], self.solids[s["name"]][1])
             self.note(u"Solid", s["name"], **dict((k, v) for k, v in zip(
                 ("min x", "max x", "min y", "max y", "min z", "max z"), size)))
+
+    def make_lines(self):
+        """2D: every line runs between two crossings of planes."""
+        self.doc.Regenerate()                        # the new subcategories need a line style first
+        for l in self.family.get("lines", []):
+            self.start(7, l["name"])
+            a, b = [self.xyz((self.at[p["x"]][1], self.at[p["y"]][1], 0.0)) for p in (l["from"], l["to"])]
+            line = self.make.NewDetailCurve(self.plan, DB.Line.CreateBound(a, b))
+            line.LineStyle = self.sub[l["subcategory"]].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            self.lines[l["name"]] = (l, line)
+        self.start(7, u"measuring the new lines")
+        self.doc.Regenerate()
+        for l, line in self.in_order(self.lines, "lines"):
+            self.item = l["name"]
+            spots = self.line_now(l, line)
+            for key, plane, _, _ in R.line_holds(l):
+                if max(abs(v - self.at[plane][1]) for v in spots[key]) > NEAR:
+                    raise BuildError(u"'%s' came out at %s mm. It should be at %.3f, on '%s'." % (
+                        key, [rounded(v) for v in spots[key]], self.at[plane][1], plane))
+            (x1, y1), (x2, y2) = self.ends_of(line)
+            self.note(u"Line", l["name"], **{"from x": x1, "from y": y1, "to x": x2, "to y": y2})
+
+    def ends_of(self, line):
+        c = line.GeometryCurve
+        return [(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+
+    def line_now(self, l, line):
+        """{lock id: where what it holds is now, in mm}. A whole line has two places, one for each end."""
+        ends, out = self.ends_of(line), {}
+        for key, _, _, axis in R.line_holds(l):
+            part = key.split(u"/")[-1].split(u" ")[0]
+            out[key] = [p[R.AXES.index(axis)] for p in {u"line": ends, u"start": ends[:1], u"end": ends[1:]}[part]]
+        return out
 
     def check_hollow(self, name, shape):
         """an inner outline has to make a hole. Its volume shows it, whatever the faces look like."""
@@ -738,6 +778,11 @@ class Build(object):
                 spot = self.attempt(loop["sides"][0]["id"], lambda: self.centre_of(loop, shape, solid))
                 for side in loop["sides"] if spot is not None else []:
                     self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spot))
+        for l, line in self.in_order(self.lines, "lines"):
+            self.start(8, l["name"])
+            self.doc.Regenerate()
+            for key, plane, _, axis in R.line_holds(l):
+                self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(line, key, plane, axis))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -748,6 +793,27 @@ class Build(object):
             raise BuildError(u"No face of '%s' lies on '%s', so it can't be locked." % (key.split(u"/")[0], plane))
         faces.remove(hit[0])
         self.lock(axis, plane, hit[0][3], key)
+
+    def lock_line(self, line, key, plane, axis):
+        """the whole line or one of its ends. The script that locked lines in Revit on 2026-12-25 tried both orders
+        of the two references, with two kinds of reference to the plane, and didn't say which one Revit took."""
+        c, part = line.GeometryCurve, key.split(u"/")[-1].split(u" ")[0]
+        spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if part == u"start" else 1)
+        if spot is None:
+            raise BuildError(u"Revit gives no reference for it.")
+        first = None
+        for how, turned, whole in ((u"the plane first", False, False), (u"the line first", True, False),
+                                   (u"the whole plane first", False, True), (u"the line first and the whole plane", True, True)):
+            try:
+                self.lock(axis, plane, spot, key, turned=turned, whole=whole)
+                if first:
+                    self.note(u"Locked with %s. The usual way was refused: %s" % (how, first), key)
+                return
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                first = first or first_line(ex)
+        raise BuildError(u"All four ways were refused. The first: " + first)
 
     def centre_of(self, loop, shape, solid):
         """the reference of a circle's centre, found through the circle in the solid's sketch."""
@@ -786,8 +852,11 @@ class Build(object):
         self.note(u"Locked in the usual view. " + (u"The view of the circle was refused: " + first if facing is not None
                                                    else u"The template has no side view"), side["id"])
 
-    def lock(self, axis, plane, other, key, view=None):
-        d = self.with_level([plane], lambda: self.make.NewAlignment(view or self.view(axis), self.reference(plane), other))
+    def lock(self, axis, plane, other, key, view=None, turned=False, whole=False):
+        def line_up():
+            pair = [DB.Reference(self.plane[plane]) if whole else self.reference(plane), other]
+            return self.make.NewAlignment(view or self.view(axis), *(pair[::-1] if turned else pair))
+        d = self.with_level([plane], line_up)
         if not d.IsLocked:                           # the reference says an alignment is made locked
             d.IsLocked = True
         if not d.IsLocked:
@@ -799,7 +868,8 @@ class Build(object):
     def make_nested(self):
         for n in self.family.get("nested", []):
             self.start(9, n["name"])
-            goal = [self.at[h["plane"]][1] for h in sorted(n["holds"], key=lambda h: h["axis"])]
+            held = dict((h["axis"], self.at[h["plane"]][1]) for h in n["holds"])
+            goal = [held.get(a, 0.0) for a in R.AXES]                  # a 2D part has no height
             part = self.attempt(n["name"], lambda: self.place(n, goal))
             if part is None:
                 continue
@@ -826,6 +896,9 @@ class Build(object):
         if not symbol.IsActive:
             symbol.Activate()
             self.doc.Regenerate()
+        if self.family["kind"] == "2d":
+            self.note(u"Nested part, placed in the view", n["name"])
+            return self.make.NewFamilyInstance(self.xyz(goal), symbol, self.plan)
         try:
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
         except Exception as ex:
@@ -912,9 +985,32 @@ class Build(object):
                 solid.SetVisibility(show)
                 self.note(u"Detail levels: " + u", ".join(s["detail"]), s["name"])
             self.link_visible(solid, s)
-        for n, part in self.in_order(self.nested, "nested"):
-            self.start(10, n["name"])
-            self.link_visible(part, n)
+        for entry, element in self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
+            self.start(10, entry["name"])
+            if entry.get("detail") and len(entry["detail"]) < len(LEVELS):
+                self.show_at(element, entry)
+            self.link_visible(element, entry)
+
+    def show_at(self, element, entry):
+        """detail levels of a 2D line or a nested part. Revit has no call for them, only the number behind its Visibility
+        Settings. Where that doesn't take, it is a hand step and the report says so."""
+        want, every = sum(LEVELS[l] for l in entry["detail"]), sum(LEVELS.values())
+        levels, why = u", ".join(entry["detail"]), u""
+        try:
+            p = element.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
+            before = p.AsInteger()
+            if before & every != every:              # a new part shows at all three, so this number means something else here
+                raise BuildError(u"The number behind it is %s, which isn't known." % before)
+            p.Set((before & ~every) | want)
+            if p.AsInteger() & every != want:
+                why = u"It was %s and now reads %s." % (before, p.AsInteger())
+        except Exception as ex:
+            why = first_line(ex)
+        if why:
+            self.refused.append({"call": u"Visibility Settings of " + entry["name"], "error": why, "line": None, "step": self.step,
+                                 "why": u"Select '%s', click Visibility Settings and tick only %s" % (entry["name"], levels)})
+        else:
+            self.note(u"Detail levels: " + levels, entry["name"], before=before)
 
     def link_visible(self, element, entry):
         if entry.get("visible"):
@@ -1035,13 +1131,18 @@ class Build(object):
             if [1 for l in shape["loops"] for side in l["sides"] if side["held_by"] != u"align"] and off_by(size, goal) > NEAR:
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
+        for l, line in self.in_order(self.lines, "lines"):
+            self.check_visible(l, line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger(), params, numbers, faults)
+            goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
+            for key, at in self.line_now(l, line).items():
+                spots[key] = max(at, key=lambda v: abs(v - goal[key]))
         for n, part in self.in_order(self.nested, "nested"):
             shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
             self.check_visible(n, shown, params, numbers, faults)
             p = part.Location.Point
-            for axis, v in zip(u"xyz", (p.X, p.Y, p.Z)):
+            for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
                 numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v * MM)
-            for axis, v in zip(R.AXES, self.nested_at(n, part)):
+            for axis, v in zip(self.axes, self.nested_at(n, part)):
                 spots[u"%s/%s" % (n["name"], axis)] = v
             for l in n.get("links", []):
                 kind = self.kinds[l["host"]]
@@ -1202,6 +1303,7 @@ class Build(object):
         self.make_dimensions()
         self.make_subcategories()
         self.make_solids()
+        self.make_lines()
         self.make_locks()
         self.make_nested()
         self.make_visibility()
