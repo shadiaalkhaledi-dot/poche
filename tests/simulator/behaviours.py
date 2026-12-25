@@ -299,7 +299,7 @@ rule("get", "Document.Title", label="assumed")(lambda sim, d: "Family1")
 rule("get", "Document.IsModifiable", label="reference")(lambda sim, d: bool(sim.open))
 rule("get", "Document.IsReadOnly", label="reference")(lambda sim, d: False)
 rule("get", "Application.VersionNumber", label="revit")(lambda sim, a: "2025")
-rule("get", "Application.ShortCurveTolerance", label="assumed")(lambda sim, a: M.SHORT)
+rule("get", "Application.ShortCurveTolerance", label="revit")(lambda sim, a: M.SHORT)
 rule("get", "Document.OwnerFamily", label="reference")(
     lambda sim, d: sim.proxy(next(f for f in sim.state.all("Family") if f.owner)))
 
@@ -660,7 +660,7 @@ def set_is_reference(sim, rec, v):
 # ================================================================== views, planes, level
 rule("get", "View.IsTemplate", label="reference")(lambda sim, v: False)
 rule("get", "View.ViewType", label="reference")(lambda sim, v: sim.value("ViewType", sim.rec(v).kind))
-rule("get", "View.ViewDirection", label="assumed")(lambda sim, v: sim.xyz(sim.rec(v).n))
+rule("get", "View.ViewDirection", label="revit")(lambda sim, v: sim.xyz(sim.rec(v).n))
 rule("get", "Level.Elevation", "Level.ProjectElevation", label="reference")(lambda sim, l: sim.rec(l).elevation)
 rule("call", "Level.GetPlaneReference", label="reference")(lambda sim, l: sim.make("Reference", _ref=("level", sim.rec(l).id)))
 rule("call", "ReferencePlane.GetReference", label="reference")(
@@ -724,7 +724,7 @@ rule("call", "SketchPlane.GetPlane", label="reference")(lambda sim, p: sim.make(
 
 
 # ================================================================== dimensions and locks
-@rule("call", "ItemFactoryBase.NewDimension", label="seen", edits=True)
+@rule("call", "ItemFactoryBase.NewDimension", label="revit", edits=True)
 def _(sim, o, view, line, refs, *more):
     refs = [r._ref for r in refs._items]
     if len(refs) < 2:
@@ -753,7 +753,7 @@ def _(sim, o, view, line, refs, *more):
                           label=None, eq=False, locked=False))
 
 
-@rule("set", "Dimension.FamilyLabel", label="seen", edits=True)
+@rule("set", "Dimension.FamilyLabel", label="revit", edits=True)
 def _(sim, d, p):
     rec = sim.rec(d)
     if p is None:
@@ -778,7 +778,7 @@ def _(sim, d):
     return None if pid is None else sim.make("FamilyParameter", _id=pid)
 
 
-@rule("set", "Dimension.AreSegmentsEqual", label="seen", edits=True)
+@rule("set", "Dimension.AreSegmentsEqual", label="revit", edits=True)
 def _(sim, d, v):
     rec = sim.rec(d)
     if len(rec.refs) < 3:
@@ -806,7 +806,7 @@ def _(sim, d, v):
     sim.state.stale = True
 
 
-@rule("call", "ItemFactoryBase.NewAlignment", label="seen", edits=True)
+@rule("call", "ItemFactoryBase.NewAlignment", label="revit", edits=True)
 def _(sim, o, view, a, b):
     if a is None or b is None:
         sim.fail("ArgumentNullException", "One of the two things to align is missing.")
@@ -917,7 +917,7 @@ def _(sim, s):
     return [sim.eid(i) for i in sim.rec(s).arcs]
 
 
-@rule("get", "CurveElement.CenterPointReference", label="assumed")
+@rule("get", "CurveElement.CenterPointReference", label="revit")
 def _(sim, e):
     rec = sim.rec(e)
     if rec.cls != "ModelArc":
@@ -930,7 +930,7 @@ def _(sim, e):
 for _n, _a in (("StartOffset", "start"), ("EndOffset", "end")):
     rule("get", "Extrusion." + _n, label="reference")(lambda sim, e, a=_a: getattr(sim.rec(e), a))
 
-    @rule("set", "Extrusion." + _n, label="assumed", edits=True)
+    @rule("set", "Extrusion." + _n, label="revit", edits=True)
     def _(sim, e, v, a=_a):
         rec = sim.rec(e)
         setattr(rec, a, v)
@@ -1069,10 +1069,10 @@ def built(sim, rec):
     if sim.state.stale:
         sim.note("whether sizes read before Regenerate are the old ones", "Regenerate after every change, then measure")
     if rec.cls in SOLIDS and rec.settings.get("IS_VISIBLE_PARAM", 1) == 0:
-        sim.note("whether a hidden solid still gives its size in the family editor", "Turn it on, then measure")
+        sim.note("whether a hidden solid gives its size without asking for hidden shapes", "The build report names the parts it had to ask twice for")
 
 
-@rule("call", "Element.get_Geometry", label="assumed")
+@rule("call", "Element.get_Geometry", label="revit")
 def _(sim, e, options):
     rec = sim.rec(e)
     built(sim, rec)
@@ -1486,12 +1486,13 @@ rule("get", "FamilyParameter.Formula", label="reference")(
 
 @rule("get", "FamilyParameter.IsDeterminedByFormula", label="revit")
 def _(sim, p):
-    """Revit 2025 said False right after "Plate Height / 2" went in, and True after "Fin + 2 * Pad". It had worked out
-    both. Which formulas are like the first one is a guess: those that read one size and could be solved backwards."""
+    """Seen in Revit 2025: False for "Plate Height / 2", though it keeps the formula and works it out. True for sums of
+    two sizes and for every yes/no answer, also one that reads a single size. So the ones it says False for are likely
+    those it can solve backwards, and those reading one size are taken as such."""
     q = family_param(sim, p)
     if not q.formula:
         return False
-    if len(set(F.reads(sim.state.trees()[q.name]))) != 1:
+    if q.kind == "yesno" or len(set(F.reads(sim.state.trees()[q.name]))) != 1:
         return True
     sim.note("which formulas Revit doesn't call 'determined by formula'", "Each build's report shows it, formula by formula")
     return False
@@ -1539,7 +1540,7 @@ LINKABLE = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRU
             "EXTRUSION_END_PARAM": "length"}
 
 
-@rule("call", "FamilyManager.CanElementParameterBeAssociated", label="assumed")
+@rule("call", "FamilyManager.CanElementParameterBeAssociated", label="revit")
 def _(sim, fm, p):
     if p._key[0] == "nested":
         rec = sim.state.elements[p._eid]
@@ -1587,7 +1588,7 @@ rule("call", "Family.GetFamilySymbolIds", label="reference")(
     lambda sim, f: [sim.eid(s.id) for s in sim.state.all("FamilySymbol") if s.family == f._id])
 
 
-@rule("call", "ItemFactoryBase.NewFamilyInstance", label="seen", edits=True)
+@rule("call", "ItemFactoryBase.NewFamilyInstance", label="revit", edits=True)
 def _(sim, o, point, symbol, where, *more):
     if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
         where, more = more[0], ()
@@ -1607,7 +1608,7 @@ def _(sim, o, point, symbol, where, *more):
                           visibility=None), fam.name)
 
 
-@rule("call", "FamilyInstance.GetReferences", label="seen")
+@rule("call", "FamilyInstance.GetReferences", label="revit")
 def _(sim, i, kind):
     rec = sim.rec(i)
     if getattr(rec, "fresh", False):
