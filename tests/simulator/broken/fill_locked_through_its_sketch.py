@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # A fill's sketch can't be opened from a script in a family.
 # RUN: dynamo | Detail Items
-# EXPECT: stopped | locks | Revit refused it | only in a project
+# EXPECT: stopped | locks | Revit refused it | document is not a project document
 import clr
 clr.AddReference("RevitAPI")
 from Autodesk.Revit.DB import (Transaction, SketchEditScope)

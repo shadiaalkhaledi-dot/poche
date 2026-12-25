@@ -279,12 +279,12 @@ def _(sim, o):
     return sim.xyz(M.arc_centre(p[0], p[2], p[1]))
 
 
-@rule("get", "Curve.Reference", label="assumed")
+@rule("get", "Curve.Reference", label="revit")
 def _(sim, o):
     return None if o._owner is None else sim.make("Reference", _ref=("curve", o._owner))
 
 
-@rule("call", "Curve.GetEndPointReference", label="assumed")
+@rule("call", "Curve.GetEndPointReference", label="revit")
 def _(sim, o, i):
     return None if o._owner is None else sim.make("Reference", _ref=("end", o._owner, i))
 
@@ -650,8 +650,8 @@ def _(sim, p, v):
 
 
 def set_is_reference(sim, rec, v):
-    if v >= 12:
-        sim.note("which number means Strong, Weak or Not a Reference in a plane's Is Reference setting (12, 13 and 14 used)",
+    if v >= 12 and v not in (13, 14):                # seen in Revit 2025: 13 is Strong Reference, 14 is Weak Reference
+        sim.note("whether 12 means Not a Reference in a plane's Is Reference setting",
                  "Read the setting back from one plane set by hand")
     if v < 9 and any(q.is_ref == v and q.id != rec.id for q in sim.state.all("ReferencePlane")):
         sim.note("what happens when a second plane is set to Left, Right, Front, Back, Top, Bottom or a centre",
@@ -1037,9 +1037,9 @@ def _(sim, e, how):
     raise NotKnown("what depends on a " + rec.cls)
 
 
-@rule("new", "SketchEditScope", label="reference")
+@rule("new", "SketchEditScope", label="revit")
 def _(sim, o, doc, name):
-    sim.fail("ArgumentException", "Sketches can't be opened from a script in a family, only in a project.")
+    sim.fail("ArgumentException", "document is not a project document.")
 
 
 @rule("call", "SolidSolidCutUtils.CutExistsBetweenElements", label="assumed")
@@ -1084,8 +1084,9 @@ def _(sim, e, options):
     if rec.cls in CURVES:
         return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
     if rec.cls == "FilledRegion":
-        sim.note("whether a filled region gives its edges with references a lock takes, and whether the fill then follows",
-                 "The first 2D family that asks Revit shows it")
+        if len(rec.loops) > 1 or any(m for loop in rec.loops for m in loop["mid"]):      # a plain rectangle does
+            sim.note("whether a fill with a hole or an arc keeps its edges on their planes",
+                     "The first 2D family with such a fill shows it")
         return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=[], _volume=0.0, _edges=[
             (loop["v"][i], loop["v"][(i + 1) % len(loop["v"])], loop["mid"][i], ("fill", rec.id, k, i) if options._refs else None)
             for k, loop in enumerate(rec.loops) for i in range(len(loop["v"]))])])
