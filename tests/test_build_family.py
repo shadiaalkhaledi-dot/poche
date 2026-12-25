@@ -240,6 +240,21 @@ try:
     assert "test sizes passed" in page and len(state.all("DetailLine") or state.all("DetailCurve")) == 4, (page[:2000], shown)
     page = press([0, "DET_Sample Square", True], **flat)[1]              # the wrong template is open
     assert "This recipe needs 'Detail Items'" in page and "Nothing in the family was changed." in page, page[:2000]
+
+    # a family in a template that brings its own wall and opening
+    house = sample_recipe.door()
+    for key in ("tables_approved", "check_stamp"):
+        house["approval"][key] = {"fingerprint": R.fingerprint(house)}
+    house_file = dict(build_file, recipe=house)
+    TEMPLATES["Sample Door.rft"] = sample_recipe.door_template(TEMPLATES["Generic Models"])
+    leaf = [("DOR_Sample Leaf", build_family.build(house, standards, "DOR_Sample Leaf")[1])]
+    given = {"files": [("downloads", "h.json", house_file)], "families": leaf}
+    page = press([0, "DOR_Sample Door", True], template="Sample Door.rft", **given)[1]
+    assert "test sizes passed" in page, page[:2000]
+    plain = dict(TEMPLATES["Generic Models"], category="Doors", builtin="OST_Doors")
+    TEMPLATES["no wall"] = plain
+    page = press([0, "DOR_Sample Door", True], template="no wall", **given)[1]
+    assert "Not built." in page and "'Inside' was not found" in page and "Nothing in the family was changed." in page, page[:2000]
     print("BUTTON PASSED")
 
     # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's
@@ -282,6 +297,9 @@ try:
         shown, r, state = play(make_dynamo.fill(template, flat_file, f["name"]), families, category="Detail Items")
         assert "test sizes passed" in shown[0] and compare.compare_cases(mine["cases"], r["cases"])[0] == [], shown[:12]
         families.append((f["name"], state))
+    shown, r, _ = play(make_dynamo.fill(template, house_file, "DOR_Sample Door"), leaf, category="Sample Door.rft")
+    mine = build_family.build(house, standards, "DOR_Sample Door", leaf)[0]
+    assert "test sizes passed" in shown[0] and compare.compare_cases(mine["cases"], r["cases"])[0] == [], shown[:12]
     assert "empty template" in play(template)[0][0]
     assert play(make_dynamo.fill(template, build_file, bracket["name"]), is_family=False)[0][0].startswith("Open a new family")
     assert play(make_dynamo.fill(template, old, bracket["name"]))[0][0].startswith("NOT BUILT")

@@ -537,7 +537,7 @@ class Build(object):
     # -------------------------------------------------------------- 4 and 5. planes and dimensions
     def make_planes(self):
         self.at = R.planes(self.family, self.standards, self.values)
-        reach = max([1500.0] + [1.5 * abs(p) for _, p in self.at.values()])
+        reach = max([1500.0 if self.family["kind"] == "3d" else 300.0] + [1.5 * abs(p) for _, p in self.at.values()])
         given = R.given(self.family)
         if given:
             self.take_planes(given)
@@ -810,6 +810,8 @@ class Build(object):
 
     def make_lines(self):
         """2D: every line runs between two crossings of planes."""
+        if not self.family.get("lines"):
+            return
         self.doc.Regenerate()                        # the new subcategories need a line style first
         for l in self.family.get("lines", []):
             self.start(7, l["name"])
@@ -1013,6 +1015,9 @@ class Build(object):
         spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if part == u"start" else 1)
         if spot is None:
             raise BuildError(u"Revit gives no reference for it.")
+        self.lock_ways(axis, plane, spot, key)
+
+    def lock_ways(self, axis, plane, spot, key):
         first = None
         for how, turned, whole in ((u"the plane first", False, False), (u"the line first", True, False),
                                    (u"the whole plane first", False, True), (u"the line first and the whole plane", True, True)):
@@ -1072,6 +1077,7 @@ class Build(object):
         if not d.IsLocked:                           # the reference says an alignment is made locked
             d.IsLocked = True
         if not d.IsLocked:
+            self.doc.Delete(d.Id)
             raise BuildError(u"Revit made the alignment for '%s' but didn't keep the lock." % key)
         self.kept.append((u"Lock " + key, d, u"lock"))
         self.note(u"Lock", key, at=self.at[plane][1])
@@ -1132,7 +1138,7 @@ class Build(object):
         refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, NESTED_REF[h["ref"]])))
         if len(refs) != 1:
             raise BuildError(u"'%s' gives %d references for %s. It should give one." % (n["family"], len(refs), h["ref"]))
-        self.lock(h["axis"], h["plane"], refs[0], key)
+        self.lock_ways(h["axis"], h["plane"], refs[0], key)
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -1334,7 +1340,7 @@ class Build(object):
                     word, edges[word], want[name][1], name))
         spots, hidden = {}, []
         for s, shape, solid in self.in_order(self.solids, "solids"):
-            shown = solid.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
+            shown = self.is_shown(solid)
             self.check_visible(s, shown, params, numbers, faults)
             look = self.look_at(s["name"])
             if not look["volume"] and not shown:
@@ -1352,12 +1358,12 @@ class Build(object):
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
         for l, line in self.in_order(self.lines, "lines"):
-            self.check_visible(l, line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger(), params, numbers, faults)
+            self.check_visible(l, self.is_shown(line), params, numbers, faults)
             goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
             for key, at in self.line_now(l, line).items():
                 spots[key] = max(at, key=lambda v: abs(v - goal[key]))
         for n, part in self.in_order(self.nested, "nested"):
-            shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
+            shown = self.is_shown(part)
             self.check_visible(n, shown, params, numbers, faults)
             p = part.Location.Point
             for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
@@ -1379,6 +1385,10 @@ class Build(object):
                 faults.append(u"%s should be %s. It is %s." % (name, flat(v), flat(numbers.get(name, u"not measured"))))
         if hidden:
             row["not_measured"] = hidden
+
+    def is_shown(self, element):
+        p = element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        return 1 if p is None else p.AsInteger()     # with no such setting nothing can hide it, and a tick was refused before
 
     def check_visible(self, entry, shown, params, numbers, faults):
         numbers[u"visible:" + entry["name"]] = shown
