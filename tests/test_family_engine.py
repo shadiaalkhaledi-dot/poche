@@ -490,7 +490,7 @@ assert (thick["corner:Tube Wall:hole 1:1:x"], thick["corner:Tube Wall:1:x"], thi
 made = [e for e in seen[0].state.all("FillPatternElement") if e.name == "Sample Hatch"][0]
 assert [round(g[1] * 304.8, 6) for g in made.grids] == [3, 3] and [round(v * 304.8, 4) for v in made.grids[1][2]] == [-0.5657, 0.5657]
 kind = [e for e in seen[0].state.all("FilledRegionType") if e.name == "Sample Hatch"][0]
-assert (kind.ForegroundPatternId, kind.LineWeight, kind.IsMasking) == (made.id, 1, True)
+assert (kind.ForegroundPatternId, kind.LineWeight, kind.masking) == (made.id, 1, True)
 
 
 def draw_fills(prepare=None, change=None):
@@ -520,23 +520,34 @@ assert made[:2] + made[-2:] == ["FilledRegion", "DetailCurve", "FamilyInstance",
 assert [m["numbers"] for m in r["log"] if m["what"] == "Edges that can be locked"] == [{"before": 4, "after": 4}, {"before": 5, "after": 5}]
 assert [m["name"] for m in r["log"] if m["what"].startswith("Made last, to lie in front")] == ["Clip"]
 
-# Revit takes one of the two holds of an arc's centre, or none: noted. With one the arc still follows
+# one hold of an arc's centre is made. Where Revit refuses it the other is tried, and with none the arc doesn't follow
+assert [m["name"] for m in r["log"] if "is enough" in m["what"]] == ["Leaf Swing/centre Y"]
 for refused in (("centre Y",), ("centre X", "centre Y")):
     r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "Over-constrained." if m.endswith("NewAlignment") and [
         1 for a, b in ((args[1]._ref, args[2]._ref), (args[2]._ref, args[1]._ref)) if a[0] == "centre" and sim.state.elements[a[1]].mid
         and "centre " + "XY"[M.where(sim.state, b)[0]] in refused] else None))
     assert len([x for x in r["log"] if "Extra hold refused" in x["what"] and x["name"].startswith("Leaf Swing/centre")]) == len(refused)
+    assert [m["name"] for m in r["log"] if "is enough" in m["what"]] == ["Leaf Swing/centre X"][len(refused) - 1:], report.as_text(r)
     assert not r["refused"] and (fine(r) if len(refused) == 1 else r["result"] == "FAIL" and "Leaf Swing has a radius of" in report.as_text(r)), (
         report.as_text(r))
 # no invisible border: a hand step, and the build stays
 r = draw_fills(lambda sim: setattr(sim, "no_invisible", True))
 assert fine(r) and ["<Invisible lines>" in x["why"] for x in r["refused"]] == [True, True], report.as_text(r)
-# the ends of the clip's round corner can't be held: noted, and the tests see the corner stay behind
-r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith("GetDependentElements") else None))
+# the ends of the clip's round corner are held by the edge, else by the sketch. With neither, the tests see it stay behind
+taken = lambda r, how: len([m for m in r["log"] if m["what"] == "Extra hold taken by the end of " + how])
+r = draw_fills()
+assert (taken(r, "an edge"), taken(r, "a line in the sketch")) == (4, 0), report.as_text(r)
+r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "Edge.GetEndPointReference" else None))
+assert fine(r) and (taken(r, "an edge"), taken(r, "a line in the sketch")) == (0, 4), report.as_text(r)
+r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith(("GetDependentElements", "Edge.GetEndPointReference")) else None))
 assert r["result"] == "FAIL" and "Lock Skin/side 4 NOT HELD" in report.as_text(r) and "can't reach over" in report.as_text(r), report.as_text(r)
-assert [x for x in r["log"] if "Extra hold refused: No." in x["what"] and x["name"] == "Clip/corner 1, X"], report.as_text(r)
-# a fill gives nothing to lock: every side is named and the build is undone
-r = draw_fills(lambda sim: setattr(sim, "fill_edges", []))
+assert [x for x in r["log"] if x["what"] == "Extra hold refused, by the end of a line in the sketch: No." and x["name"] == "Clip/corner 1, X"], report.as_text(r)
+# a fill gives nothing any more once its border is invisible: only noted. A type that isn't masking is made so first
+r = draw_fills(lambda sim: (setattr(sim, "no_edges", "border"), [setattr(t, "masking", False) for t in sim.state.all("FilledRegionType")]))
+assert fine(r) and not r["refused"], report.as_text(r)
+assert [m["numbers"] for m in r["log"] if m["what"] == "Edges that can be locked"] == [{"before": 4, "after": 0}, {"before": 5, "after": 0}]
+# a fill gives nothing to lock at all: every side is named and the build is undone
+r = draw_fills(lambda sim: setattr(sim, "no_edges", "ever"))
 assert r["result"] == "BROKE" and r["break"]["undone"] and [x["item"] for x in r["refused"]][:2] == [
     "Skin/side 1 to Center (Front/Back)", "Skin/side 2 to Skin_Cut"] and len(r["refused"]) == 7, report.as_text(r)
 # Revit reads the angle of a hatch another way than it was given

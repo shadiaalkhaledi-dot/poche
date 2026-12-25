@@ -26,6 +26,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Arc: Create Center Radius  Curve: IsBound Length Evaluate  Extrusion.Sketch  Sketch.GetAllElements
   CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
   2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
+    Edge: Reference GetEndPointReference
     FilledRegion: Create GetBoundaries SetLineStyleId GetValidLineStyleIdsForFilledRegion  FillPatternElement.Create
     FillPattern.SetFillGrids  FilledRegionType: ForegroundPatternId LineWeight  Element.GetDependentElements
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
@@ -160,6 +161,7 @@ class Build(object):
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
+        self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
         self.axes = R.axes(self.family)
@@ -195,7 +197,7 @@ class Build(object):
 
     def names(self):
         """{element id as text: what the recipe calls it}, for messages in which Revit names elements by number."""
-        out = {}
+        out = dict(self.sketched)
         for what, e in [(u"plane " + n, e) for n, e in self.plane.items()] + [(n, x[2]) for n, x in self.solids.items()] + [
                 (n, x[1]) for n, x in self.lines.items()] + [(n, x[2]) for n, x in self.fills.items()] + [
                 (n, x[1]) for n, x in self.nested.items()] + [(what, e) for what, e, _ in self.kept]:
@@ -816,17 +818,20 @@ class Build(object):
             if named[name].get("pattern", u"<Solid fill>") != u"<Solid fill>" and not named[name].get("grids"):
                 raise BuildError(u"The standards name the pattern '%s' for %s, but don't say how to draw it." % (named[name]["pattern"], name))
             t = have.get(name) or have[sorted(have)[0]].Duplicate(name)
-            t.ForegroundPatternId = self.hatch(name, named[name])
-            t.ForegroundPatternColor = DB.Color(*named[name].get("colour") or [0, 0, 0])
-            tone = named[name].get("background")     # a light tone behind the hatch. Without one it is white
-            t.BackgroundPatternId = self.hatch(name, {}) if tone else DB.ElementId.InvalidElementId
-            if tone:
-                t.BackgroundPatternColor = DB.Color(*tone)
-            t.LineWeight = named[name].get("pen") or 1
-            if not t.IsMasking and t.IsValidMasking(True):
-                t.IsMasking = True                   # in a project a family's fill always hides what lies behind it
             self.fill_types[name] = t
-            self.note(u"Fill type", name, pen=named[name].get("pen") or 1)
+            self.attempt(name, lambda: self.colour_in(t, name, named[name]))
+
+    def colour_in(self, t, name, style):
+        if not t.IsMasking and t.IsValidMasking(True):       # first: without it a family's type takes no solid pattern
+            t.IsMasking = True                       # in a project a family's fill always hides what lies behind it
+        t.ForegroundPatternId = self.hatch(name, style)
+        t.ForegroundPatternColor = DB.Color(*style.get("colour") or [0, 0, 0])
+        tone = style.get("background")               # a light tone behind the hatch. Without one it is white
+        t.BackgroundPatternId = self.hatch(name, {}) if tone else DB.ElementId.InvalidElementId
+        if tone:
+            t.BackgroundPatternColor = DB.Color(*tone)
+        t.LineWeight = style.get("pen") or 1
+        self.note(u"Fill type", name, pen=style.get("pen") or 1)
 
     def hatch(self, name, style):
         """the id of the fill type's own pattern, under the name the standards give. A type without lines is solid."""
@@ -1183,7 +1188,7 @@ class Build(object):
                     if side["held_by"] == u"fill_edge":
                         ends = points[i], points[(i + 1) % len(points)]
                         self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_edge(edges, ends, side))
-            self.hold_ends(f, shape, region)
+            self.hold_ends(f, shape, region, edges)
             self.one_of(f["name"] + u", invisible border", u"Select '%s', click Edit Boundary and give its lines the line style "
                         u"<Invisible lines>" % f["name"], [(u"Border made invisible", lambda: self.no_border(region))])
             try:                                     # only to learn from: the locks are in
@@ -1197,13 +1202,10 @@ class Build(object):
             self.start(8, l["name"])
             self.doc.Regenerate()
             for key, plane, how, axis in R.line_holds(l):
-                if l.get("arc") and how == u"centre":            # with both ends held, one of the two is enough
-                    try:
-                        self.lock_line(l, line, key, plane, axis)
-                    except Exception as ex:
-                        self.not_held(ex, key)
-                    continue
-                self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
+                if l.get("circle") or how != u"centre":
+                    self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
+            if l.get("arc") and l["arc"].get("about"):
+                self.hold_centre(l, line)
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -1216,15 +1218,15 @@ class Build(object):
         self.lock(axis, plane, hit[0][3], key)
 
     def edges_of(self, region):
-        """[(end, end, reference)] of a fill's sides, the way that held one in Revit on 2026-12-25."""
+        """[(end, end, reference, edge)] of a fill's sides, the way that held one in Revit on 2026-12-25."""
         o = DB.Options()
         o.ComputeReferences = True
         o.View = self.plan
         out = []
-        for g in region.get_Geometry(o):
+        for g in region.get_Geometry(o) or []:       # nobody has seen what a fill with an invisible border gives
             for e in g.Edges if isinstance(g, DB.Solid) else []:
                 c = e.AsCurve()
-                out.append([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))] + [e.Reference])
+                out.append([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))] + [e.Reference, e])
         return out
 
     def lock_edge(self, edges, ends, side):
@@ -1234,36 +1236,52 @@ class Build(object):
             raise BuildError(u"Revit gives no edge for it." if not hit else u"Revit gives no reference for it.")
         self.lock_ways(u"XY"[side["k"]], side["plane"], hit[0][2], side["id"])
 
-    def hold_ends(self, f, shape, region):
-        """the ends of a fill's arcs and slanted sides, held through the lines of its sketch. Nobody has seen Revit take
-        that, so a refusal is only noted: the tests show whether the corner follows without it."""
-        todo = [(loop, i, k) for loop in shape["loops"] for i, k in R.loose_ends(loop)]
-        lines = None
-        for loop, i, k in todo:
-            key = u"%s, %s" % (R.corner_id(f["name"], loop["hole"], i), u"XY"[k])
-            try:
-                if lines is None:
-                    lines = self.sketch_lines(region)
-                want = R.corner_points(loop, self.at)[i]
-                hit = [c.GetEndPointReference(n) for c in lines for n in (0, 1)
-                       if max(abs(v * MM - w) for v, w in zip((c.GetEndPoint(n).X, c.GetEndPoint(n).Y), want)) <= NEAR]
-                if not hit or hit[0] is None:
-                    raise BuildError(u"Revit gives no reference for it.")
-                self.lock_ways(u"XY"[k], loop["corners"][i]["at"][k], hit[0], key)
-            except Exception as ex:
-                self.not_held(ex, key)
+    def hold_ends(self, f, shape, region, edges):
+        """the ends of a fill's arcs and slanted sides, held by the end of an edge or of a line in its sketch. Nobody has
+        seen Revit take either, so a refusal is only noted: the tests show whether the corner follows without it."""
+        for loop, i, k in [(loop, i, k) for loop in shape["loops"] for i, k in R.loose_ends(loop)]:
+            key, want = u"%s, %s" % (R.corner_id(f["name"], loop["hole"], i), u"XY"[k]), R.corner_points(loop, self.at)[i]
+            meets = lambda ends: [n for n in (0, 1) if max(abs(v - w) for v, w in zip(ends[n], want)) <= NEAR]
 
-    def not_held(self, ex, key):
+            def by_edge():
+                return [e[3].GetEndPointReference(n) for e in edges for n in meets(e)]
+
+            def by_sketch():
+                return [c.GetEndPointReference(n) for c in self.sketch_lines(f["name"], region)
+                        for n in meets([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))])]
+            for how, find in ((u"the end of an edge", by_edge), (u"the end of a line in the sketch", by_sketch)):
+                try:
+                    spots = [r for r in find() if r is not None]
+                    if not spots:
+                        raise BuildError(u"Revit gives no reference for it.")
+                    self.lock_ways(u"XY"[k], loop["corners"][i]["at"][k], spots[0], key)
+                    self.note(u"Extra hold taken by " + how, key)
+                    break
+                except Exception as ex:
+                    self.not_held(ex, key, how)
+
+    def not_held(self, ex, key, how=u"its centre"):
         if own_mistake(ex):
             raise ex
-        self.note(u"Extra hold refused: " + first_line(ex), key)
+        self.note(u"Extra hold refused, by %s: %s" % (how, first_line(ex)), key)
 
-    def sketch_lines(self, region):
-        out = []
-        for i in region.GetDependentElements(DB.ElementClassFilter(DB.Sketch)):
-            out += [e.GeometryCurve for e in [self.doc.GetElement(k) for k in self.doc.GetElement(i).GetAllElements()]
-                    if isinstance(e, DB.CurveElement)]
-        return out
+    def sketch_lines(self, name, region):
+        lines = [e for i in region.GetDependentElements(DB.ElementClassFilter(DB.Sketch))
+                 for e in [self.doc.GetElement(k) for k in self.doc.GetElement(i).GetAllElements()] if isinstance(e, DB.CurveElement)]
+        self.sketched.update((e.Id.ToString(), name + u", a line of its sketch") for e in lines)
+        return [e.GeometryCurve for e in lines]
+
+    def hold_centre(self, l, line):
+        """the centre of an arc that runs round a point. With both ends held, one of its two planes pins it, and a second
+        could be one too many. Where Revit refuses the first, the other is tried."""
+        (ax, ay), (bx, by) = R.line_shape(l, self.at, self.recipe["sizes"])["ends"]
+        holds = sorted((h for h in R.line_holds(l) if h[2] == u"centre"), key=lambda h: (h[3] == u"Y") == (abs(by - ay) > abs(bx - ax)))
+        for key, plane, _, axis in holds:
+            try:
+                self.lock_line(l, line, key, plane, axis)
+                return self.note(u"One of the two holds of its centre is enough", key)
+            except Exception as ex:
+                self.not_held(ex, key)
 
     def lock_line(self, l, line, key, plane, axis):
         """the whole line, one of its ends, or the centre of a circle. The script that locked lines in Revit on

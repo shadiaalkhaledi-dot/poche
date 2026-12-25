@@ -1202,8 +1202,8 @@ def _(sim, e, options):
         if len(rec.loops) > 1 or any(m for loop in rec.loops for m in loop["mid"]):      # a plain rectangle does
             sim.note("whether a fill with a hole or an arc keeps its edges on their planes",
                      "The first 2D family with such a fill shows it")
-        if sim.fill_edges is not None and options._refs:
-            return sim.make("GeometryElement", _items=sim.fill_edges)
+        if sim.no_edges and options._refs and (sim.no_edges == "ever" or getattr(rec, "style", None)):
+            return None
         return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=[], _volume=0.0, _edges=[
             (loop["v"][i], loop["v"][(i + 1) % len(loop["v"])], loop["mid"][i], ("fill", rec.id, k, i) if options._refs else None)
             for k, loop in enumerate(rec.loops) for i in range(len(loop["v"]))])])
@@ -1228,6 +1228,16 @@ rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray
 rule("get", "Solid.Edges", label="reference")(lambda sim, s: sim.make("EdgeArray", _items=[
     sim.make("Edge", _a=e[0], _b=e[1], _mid=e[2], _ref=e[3] if len(e) > 3 else None) for e in s._edges]))
 rule("get", "Edge.Reference", label="assumed")(lambda sim, e: e._ref and sim.make("Reference", _ref=e._ref))
+@rule("call", "Edge.GetEndPointReference", label="assumed")
+def _(sim, e, i):
+    if e._ref is None or e._ref[0] != "fill":
+        raise NotKnown("the end of a solid's edge")
+    sim.note("whether the end of a fill's edge can be locked", "The first fill with an arc or a slanted side shows it")
+    _, owner, k, side = e._ref
+    return sim.make("Reference", _ref=("end", next(r.id for r in sim.state.all("DetailLine", "DetailArc") if (
+        r.owner, r.loop, r.side) == (owner, k, side)), i))
+
+
 rule("call", "Edge.AsCurve", label="reference")(
     lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
@@ -1402,7 +1412,7 @@ rule("new", "UV", label="reference")(lambda sim, o, u, v: setattr(o, "_v", (u, v
 rule("set", "FillGrid.Origin", label="reference")(lambda sim, g, uv: setattr(g, "_origin", uv._v))
 
 
-rule("get", "FillGrid.Angle", label="assumed")(lambda sim, g: g._angle)
+rule("get", "FillGrid.Angle", label="revit")(lambda sim, g: g._angle)
 rule("get", "FillGrid.Offset", label="reference")(lambda sim, g: g._offset)
 
 
@@ -1412,6 +1422,10 @@ def _(sim, p):
     for angle, offset, origin in sim.state.elements[p._eid].grids:
         out.append(sim.make("FillGrid", _angle=angle * sim.grid_turn, _offset=offset, _origin=origin))
     return out
+
+
+rule("get", "FilledRegionType.IsMasking", label="reference")(lambda sim, t: sim.rec(t).masking)
+rule("set", "FilledRegionType.IsMasking", label="reference", edits=True)(lambda sim, t, on: setattr(sim.rec(t), "masking", on))
 
 
 rule("call", "FilledRegionType.IsValidMasking", label="reference")(lambda sim, t, on: bool(on))
@@ -1447,10 +1461,15 @@ def _(sim, t, name):
     return sim.create(new, name)
 
 
-for _n in ("ForegroundPatternId", "BackgroundPatternId", "ForegroundPatternColor", "BackgroundPatternColor", "IsMasking", "LineWeight"):
+for _n in ("ForegroundPatternId", "BackgroundPatternId", "ForegroundPatternColor", "BackgroundPatternColor", "LineWeight"):
     rule("get", "FilledRegionType." + _n, label="reference")(lambda sim, t, n=_n: getattr(sim.rec(t), n, None))
-    rule("set", "FilledRegionType." + _n, label="reference", edits=True)(lambda sim, t, v, n=_n: setattr(
-        sim.rec(t), n, v._id if hasattr(v, "_id") else tuple(v._v) if hasattr(v, "_v") else v))
+
+    @rule("set", "FilledRegionType." + _n, label="reference", edits=True)
+    def _(sim, t, v, n=_n):
+        solid = hasattr(v, "_id") and getattr(sim.state.elements.get(v._id), "solid", False)
+        if solid and not sim.rec(t).masking:
+            sim.fail("ArgumentException", "In a family the pattern can't be a solid fill if IsMasking is false.")
+        setattr(sim.rec(t), n, v._id if hasattr(v, "_id") else tuple(v._v) if hasattr(v, "_v") else v)
 
 
 # ================================================================== family types and parameters
@@ -1919,7 +1938,7 @@ def new_state(template):
     for f in template["fill_patterns"]:
         s.add(Rec("FillPatternElement", name=f["name"], solid=f["solid"], target=f["target"]))
     for name in template["filled_region_types"]:
-        s.add(Rec("FilledRegionType", name=name))
+        s.add(Rec("FilledRegionType", name=name, masking=template.get("fills_mask", True)))
     s.add(Rec("Family", name="Family1", owner=True, category=s.family_category, settings={}))
     s.add(Rec("Level", name="Ref. Level", elevation=0.0, axis=2))
     wall = template.get("wall")
