@@ -289,6 +289,9 @@ class Sim(object):
         self.now, self.script, self.step = [], None, None
         self.dynamo_open = None
         # what a test makes Revit do: refuse a call, or have something to say when a change is kept
+        self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
+        self.stuck = False                  # True = the opening in a template's wall stays where it is
+        self.may_delete = False             # True = Revit lets a script delete what a template brought
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None
         self.drops = None                   # drops(parameter) = "gone" or "keeps its text" when Revit drops a new formula
         self.unseen = None                  # unseen(element, hidden shapes asked for) = True when a solid gives no shape

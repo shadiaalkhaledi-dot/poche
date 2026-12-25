@@ -180,6 +180,54 @@ def drawing():
         "Square Size": size(50, 40, 60), "Tube Size": size(50, 40, 60), "Depth": size(20, 10, 30), "Length": size(400, 300, 500)})
 
 
+def door():
+    """a leaf in a wall. The template brings the wall, its opening and the planes at the opening's sides."""
+    leaf = {"name": "DOR_Sample Leaf", "kind": "3d", "category": "Doors", "template": "Metric Generic Model.rft",
+            "parameters": [param("Leaf Width", instance=True, from_host=True), param("Leaf Height", instance=True, from_host=True),
+                           param("Leaf Thickness"), param("Leaf Finish", "material", True, "Materials and Finishes")],
+            "planes": [{"pair": ["Leaf_Left", "Leaf_Right"], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Leaf Width"},
+                       {"name": "Leaf_Back", "axis": "Y", "from": "Center (Front/Back)", "direction": 1, "distance": "Leaf Thickness"},
+                       {"name": "Leaf_Top", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Leaf Height",
+                        "is_reference": "top"}],
+            "solids": [{"name": "Leaf", "kind": "box", "x": ["Leaf_Left", "Leaf_Right"], "y": ["Center (Front/Back)", "Leaf_Back"],
+                        "z": ["Ref. Level", "Leaf_Top"], "subcategory": "Panel", "material": "Leaf Finish"}],
+            "types": [{"name": "Standard", "set": {}}]}
+    lock = lambda axis, ref, plane: {"axis": axis, "how": "lock", "ref": ref, "plane": plane}
+    wall = {"name": "DOR_Sample Door", "kind": "3d", "category": "Doors", "template": "Sample Door.rft",
+            "parameters": [param("Leaf Width", instance=True), param("Leaf Height", instance=True), param("Side Gap"),
+                           param("Recess"),
+                           param("Opening Width Formula", instance=True, group="Other", formula="Leaf Width + 2 * Side Gap"),
+                           param("Opening Height Formula", instance=True, group="Other", formula="Leaf Height + Side Gap")],
+            "planes": [{"pair": ["Opening_Left", "Opening_Right"], "axis": "X", "centred_on": "Center (Left/Right)",
+                        "size": "Opening Width Formula", "template_plane": ["left", "right"]},
+                       {"name": "Opening_Top", "axis": "Z", "from": "Ref. Level", "direction": 1,
+                        "distance": "Opening Height Formula", "template_plane": "top"},
+                       {"name": "Leaf_Face", "axis": "Y", "from": "Inside", "direction": 1, "distance": "Recess"},
+                       {"name": "Leaf_Top", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Leaf Height"}],
+            "solids": [], "nested": [{
+                "name": "Leaf", "family": "DOR_Sample Leaf", "type": "Standard", "holds": [
+                    lock("X", "centre_lr", "Center (Left/Right)"), lock("Y", "centre_fb", "Leaf_Face"), lock("Z", "top", "Leaf_Top")],
+                "links": [{"host": n, "nested": n} for n in ("Leaf Width", "Leaf Height")]}],
+            "types": [{"name": "Narrow", "set": {}}, {"name": "Deep", "set": {"Recess": 60}}]}
+    return dict(recipe(), id="sample-door", main=wall["name"], families=[leaf, wall], sizes={
+        "Leaf Width": size(900, 700, 1200), "Leaf Height": size(2100, 1900, 2400), "Leaf Thickness": size(45, 40, 60),
+        "Side Gap": size(5, 3, 10), "Recess": size(20, 10, 80)})
+
+
+def door_template(plain):
+    """a made-up template with a wall. plain = the simulator's template for a 3D family."""
+    return dict(plain, category="Doors", builtin="OST_Doors", subcategories=[
+        {"name": n, "pattern": "Solid", "pens": [1, 1], "color": [0, 0, 0]} for n in ("Panel", "Sample Swing")], wall={
+            "thickness": 200, "planes": {
+                "left": ["Left", "X", -400, 0, False], "right": ["Right", "X", 400, 2, False], "top": ["Same Name", "Z", 1900, 8, False],
+                "centre_lr": ["Center (Left/Right)", "X", 0, 1, True], "centre_fb": ["Same Name", "Y", 0, 12, True],
+                "inside": ["Inside", "Y", -100, 12, False], "outside": ["Outside", "Y", 100, 12, False]},
+            "on_the_wall": ["inside", "outside"], "equal": [["left", "centre_lr", "right"]],
+            "labelled": [["left", "right", "Width"], ["wall", "top", "Height"]], "opening": ["left", "right", "top"],
+            "parameters": [["Trim Width", 60, None], ["Width", 800, "DOOR_WIDTH"], ["Height", 1900, "DOOR_HEIGHT"]],
+            "lines": [["Sample Swing", [-400, -100, 0], [400, -100, 950]]]})
+
+
 IDS = {"Plate_Height": "01234567-89ab-4cde-8f01-23456789abcd", "Metal_Finish": "11234567-89ab-4cde-8f01-23456789abcd"}
 
 
@@ -200,12 +248,19 @@ def standards():
     groups = {"Dimensions": "GroupTypeId.Geometry", "Other": "ForgeTypeId()", "Visibility": "GroupTypeId.Visibility",
               "Materials and Finishes": "GroupTypeId.Materials"}
     return {"version": 1,
-            "templates": {"Metric Generic Model.rft": {
+            "templates": {"Sample Door.rft": {
+                "category": "Doors", "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},
+                "origin_planes_in_template": {"Y": {"name": "Same Name"}}, "views": {"plan": "Ref. Level", "front": "Exterior"},
+                "planes_given": ["left", "right", "top"],
+                "planes_fixed": {"Inside": {"axis": "Y", "at": -100}, "Outside": {"axis": "Y", "at": 100}},
+                "drops": {"parameters": ["Trim Width"], "lines": ["Sample Swing"]}, "zero": ["Width", "Height"]},
+                "Metric Generic Model.rft": {
+                "category": "Generic Models", "category_by_hand": ["Doors"],
                 "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},
                 "views": {"plan": "Ref. Level", "front": "Front"}}, "Metric Detail Item.rft": {
                 "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)"}, "views": {"plan": "Ref. Level"}}},
             "parameters": {"kinds": dict((k, {"revit": v}) for k, v in kinds.items()),
                            "groups": dict((k, {"revit": v}) for k, v in groups.items())},
-            "object_styles": {"categories": {"Detail Items": {"subcategories": {
+            "object_styles": {"categories": {"Doors": {"subcategories": {"Panel": style(2, 3)}}, "Detail Items": {"subcategories": {
                 "Sample Cut": style(6, None), "Sample Swing": dict(style(1, None), pattern="Dash")}}, "Generic Models": {"subcategories": {
                 "Sample Metal": style(5, 5), "Sample Panel": style(1, 5)}}}}}

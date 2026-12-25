@@ -30,7 +30,7 @@ LAUNCH = os.path.join(HERE, "launch_engine.py")
 def template_of(templates, standards, family):
     """the empty family as the person hands it over. Where the standards allow it, they have switched its category first."""
     entry = standards["templates"][family["template"]]
-    out = templates[entry.get("category", family["category"])]
+    out = templates.get(family["template"]) or templates[entry.get("category", family["category"])]
     if family["category"] in entry.get("category_by_hand", []):
         out = dict(out, category=family["category"], builtin="OST_" + family["category"])
     return out

@@ -27,6 +27,9 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
   2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
+  A template with a wall: Opening: IsRectBoundary BoundaryRect BoundaryCurves  Dimension.References  Reference.ElementId
+    Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
+    SymbolicCurve.Subcategory  GraphicsStyle.GraphicsStyleCategory
 """
 import math
 import sys
@@ -39,7 +42,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"5"
+VERSION = u"6"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -80,6 +83,34 @@ def is_reference(plane):
     """a reference plane's Is Reference number, or -1 when it can't be read."""
     p = plane.get_Parameter(DB.BuiltInParameter.ELEM_REFERENCE_NAME)
     return -1 if p is None else p.AsInteger()
+
+
+def is_origin(plane):
+    p = plane.get_Parameter(DB.BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN)
+    return p is not None and p.AsInteger() == 1
+
+
+def label_of(d):
+    """the parameter that labels a dimension. An alignment may not take the question."""
+    try:
+        return d.FamilyLabel
+    except Exception:
+        return None
+
+
+def is_equal(d):
+    try:
+        return bool(d.AreSegmentsEqual)
+    except Exception:
+        return False
+
+
+def holds(d):
+    """the ids of everything a dimension runs between, as text."""
+    try:
+        return set(r.ElementId.ToString() for r in d.References)
+    except Exception:
+        return set()
 
 
 def area_of(points):
@@ -230,16 +261,21 @@ class Build(object):
         planes = dict((name_of(p), p) for p in found)
         level = self.all(DB.Level)
         self.list_template(found, level)
-        views = self.standards["templates"][f["template"]]["views"]
+        about = self.standards["templates"][f["template"]]
+        views, inside = about["views"], about.get("origin_planes_in_template") or {}
         for axis, name in sorted(R.origin_planes(f, self.standards).items()):
             if axis == u"Z":
                 hit = [l for l in level if name_of(l) == name] or level
             else:                                    # by name, or else by what it is a reference for
                 word = IS_REFERENCE[u"centre_lr" if axis == u"X" else u"centre_fb"]
                 hit = [planes[name]] if name in planes else [p for p in found if is_reference(p) == word]
+                if not hit and axis in inside:       # this template has it under another name, and more than one of that name
+                    hit = [p for p in found if name_of(p) == inside[axis]["name"] and is_origin(p)
+                           and abs((p.Normal.X, p.Normal.Y)[R.AXES.index(axis)]) > 0.999]
             if len(hit) != 1:
                 raise BuildError(u"The template's own plane '%s' was not found. The report lists what is there." % name)
             self.plane[name] = hit[0]
+        self.check_wall(planes)
         self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
         self.front = None if f["kind"] == "2d" else self.one_view(
             views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
@@ -253,9 +289,63 @@ class Build(object):
         for name in sorted(R.origin_planes(f, self.standards).values()):
             self.plane[name].Pinned = True
             self.note(u"Origin plane pinned", name)
+            if name_of(self.plane[name]) != name and [a for a in inside if about["origin_planes"][a] == name]:
+                self.rename(self.plane[name], name)
         asked = f.get("settings") or {}
         for key, setting, usual in [s for s in SWITCHES if f["kind"] == "3d" or s[0] in asked]:
             self.set_switch(setting, int(asked.get(key, usual)))
+
+    def rename(self, plane, name):
+        """one name for the same plane in every template. Without it the build still knows which one it is."""
+        before = name_of(plane)
+        try:
+            plane.Name = name
+            self.note(u"The template's plane '%s', renamed" % before, name)
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            self.note(u"The template's plane keeps its name '%s': %s" % (before, first_line(ex)), name)
+
+    def check_wall(self, planes):
+        """a template with a wall in it: the planes on the wall's faces, and its one opening."""
+        for name, (axis, at) in sorted(R.fixed_planes(self.family, self.standards).items()):
+            if name not in planes:
+                raise BuildError(u"The template's own plane '%s' was not found. The report lists what is there." % name)
+            p = planes[name].BubbleEnd
+            now = (p.X, p.Y, p.Z)[R.AXES.index(axis)] * MM
+            if abs(now - at) > NEAR:
+                raise BuildError(u"The template's plane '%s' is at %.3f mm. It should be at %.3f. Start from a new, empty "
+                                 u"template." % (name, now, at))
+            self.plane[name] = planes[name]
+        if not R.given(self.family):
+            return
+        count = len(self.all(DB.Opening))
+        if count != 1:
+            raise BuildError(u"The open family has %d wall openings. This recipe needs a template with one." % count)
+        drop = self.drops("lines")
+        styles = [(self.style_of(e), e) for e in self.all(DB.CurveElement) if isinstance(e, DB.SymbolicCurve)]
+        self.old_lines = [(style, e) for style, e in styles if style in drop]
+        self.note(TEMPLATE + u"wall opening", u"", **self.opening_now())
+        names = dict((e.Id.ToString(), u"%s (%s)" % (name_of(e), is_reference(e))) for e in self.all(DB.ReferencePlane))
+        for d in self.all(DB.Dimension):
+            if label_of(d) is not None or is_equal(d):
+                self.note(TEMPLATE + u"dimension", u"%s, between %s" % (
+                    u"equal" if label_of(d) is None else label_of(d).Definition.Name,
+                    u", ".join(sorted(names.get(i, u"something else") for i in holds(d)))))
+        if drop and styles and not self.old_lines:
+            self.refused.append({"call": u"the template's lines", "line": None, "step": self.step, "error": u"None is on %s. They are on: %s." % (
+                u", ".join(drop), u", ".join(sorted(set(style or u"no subcategory" for style, _ in styles)))),
+                "why": u"Look in the elevation views for the template's own swing lines, and delete them"})
+
+    def drops(self, what):
+        """what this template brings that a finished family leaves out."""
+        return (self.standards["templates"][self.family["template"]].get("drops") or {}).get(what) or []
+
+    def style_of(self, line):
+        try:
+            return name_of(line.Subcategory.GraphicsStyleCategory)
+        except Exception:                            # a line of a sketch has no subcategory
+            return u""
 
     def list_template(self, planes, levels):
         """what the template holds, so a wrong name in the standards file can be put right from the report."""
@@ -284,6 +374,9 @@ class Build(object):
         why = u""
         if now != want:
             try:
+                if p is None and not want:           # such as Work Plane-Based in a family that sits in a wall
+                    self.note(u"Family switch that this kind of family doesn't have", setting)
+                    return
                 if p is None or not p.Set(want):
                     why = u"Revit doesn't let a script change it."
             except Exception as ex:
@@ -453,8 +546,11 @@ class Build(object):
     # -------------------------------------------------------------- 4 and 5. planes and dimensions
     def make_planes(self):
         self.at = R.planes(self.family, self.standards, self.values)
-        reach = max([1500.0] + [1.5 * abs(p) for _, p in self.at.values()])
-        for name, word in R.references(self.family):
+        reach = max([1500.0 if self.family["kind"] == "3d" else 300.0] + [1.5 * abs(p) for _, p in self.at.values()])
+        given = R.given(self.family)
+        if given:
+            self.take_planes(given)
+        for name, word in [r for r in R.references(self.family) if r[0] not in given]:
             self.start(4, name)
             axis, p = self.at[name]
             ends = {u"X": ((p, -reach, 0), (p, reach, 0)), u"Y": ((-reach, p, 0), (reach, p, 0)),
@@ -473,8 +569,149 @@ class Build(object):
         for name, word in R.references(self.family):
             self.note(u"Reference plane, " + word, name, at=self.where(name))
 
+    def take_planes(self, given):
+        """the planes at the sides of the template's own opening. The opening is locked to them, and they already have
+        dimensions. Autodesk's reference says that what comes from a template can't be deleted by a script. So those
+        dimensions stay: each is first brought to the recipe's size, and then gets the recipe's parameter as its label.
+        Where Revit refuses that, the old one is left without a label or a lock and a new one does the work."""
+        found, dims = self.all(DB.ReferencePlane), self.all(DB.Dimension)
+        for name, word in sorted(given.items()):
+            self.start(4, name)
+            hit = [p for p in found if is_reference(p) == IS_REFERENCE[word]]
+            if len(hit) != 1:
+                raise BuildError(u"The template has %d planes whose Is Reference is %s. It should have one." % (len(hit), word))
+            self.plane[name] = hit[0]
+            self.rename(hit[0], name)
+        origin = R.origin_planes(self.family, self.standards)
+        for p in [p for p in self.family["planes"] if p.get("template_plane")]:
+            names, size = p.get("pair") or [p["name"]], p["size"] if "pair" in p else p["distance"]
+            self.start(4, u"%s, the template's own dimension" % size)
+            if p.get("centred_on" if "pair" in p else "from") != origin[p["axis"]]:
+                raise BuildError(u"The template measures %s from '%s', and the recipe doesn't." % (
+                    u" and ".join(names), origin[p["axis"]]))
+            ids = set(self.plane[n].Id.ToString() for n in names)
+            if "pair" in p:
+                middle = self.plane[p["centred_on"]].Id.ToString()
+                equal = [d for d in dims if is_equal(d) and ids | set([middle]) == holds(d)]
+                if len(equal) != 1:
+                    raise BuildError(u"The template's own equal dimension across %s was not found." % u", ".join(names))
+                self.kept.append((u"The template's equal dimension across " + u", ".join(names), equal[0], u"equal"))
+            hit = [d for d in dims if label_of(d) is not None and ids <= holds(d)]
+            if len(hit) != 1:
+                raise BuildError(u"The template should have one dimension with a label for %s. It has %d." % (
+                    u" and ".join(names), len(hit)))
+            d, goal = hit[0], self.values[size]
+            before = label_of(d).Definition.Name
+            self.fm.Set(label_of(d), goal / MM)
+            self.doc.Regenerate()
+            self.planes_at(names, u"with the template's own %s at %.3f" % (before, goal))
+
+            def relabel(clear):
+                if clear:
+                    d.FamilyLabel = None
+                d.FamilyLabel = self.params[size]
+                self.doc.Regenerate()
+                if label_of(d) is None or label_of(d).Definition.Name != size:
+                    raise BuildError(u"The template's dimension for %s didn't take the label '%s'." % (before, size))
+                self.planes_at(names, u"after its dimension was labelled " + size)
+
+            def replace():
+                d.FamilyLabel = None
+                if d.IsLocked:
+                    d.IsLocked = False
+                self.doc.Regenerate()
+                self.one_dimension(p["axis"], names if "pair" in p else [p["from"]] + names, size, u"%s across %s" % (
+                    size, u", ".join(names)))
+                self.doc.Regenerate()
+                self.planes_at(names, u"after a new dimension was labelled " + size)
+            how, done, refused = self.first_of([(u"relabelled", lambda: relabel(False)), (u"cleared, then relabelled", lambda: relabel(True)),
+                                                (u"left loose, with a new one beside it", replace)])
+            if how < 2:
+                self.kept.append((u"Dimension " + size, d, u"label"))
+            self.note(u"The template's dimension '%s', %s%s" % (before, done, refused), size, value=goal)
+        edges = self.opening_now()
+        for name, word in sorted(given.items()):
+            self.attempt(u"wall opening, " + word, lambda: self.followed(name, word, edges[word]))
+
+    def followed(self, name, word, now):
+        if abs(now - self.at[name][1]) > NEAR:
+            raise BuildError(u"The %s of the template's wall opening is at %.3f mm. It should have followed '%s' to %.3f." % (
+                word, now, name, self.at[name][1]))
+
+    def planes_at(self, names, when):
+        for n in names:
+            if abs(self.where(n) - self.at[n][1]) > NEAR:
+                raise BuildError(u"'%s' is at %.3f mm %s. It should be at %.3f." % (n, self.where(n), when, self.at[n][1]))
+
+    def opening_now(self):
+        """where the sides of the template's opening are, in mm."""
+        o = self.all(DB.Opening)[0]
+        points = list(o.BoundaryRect) if o.IsRectBoundary else [c.GetEndPoint(i) for c in o.BoundaryCurves for i in (0, 1)]
+        x, z = [p.X * MM for p in points], [p.Z * MM for p in points]
+        return {"left": min(x), "right": max(x), "top": max(z)}
+
+    def tidy(self):
+        """what the template brings and this family doesn't use. None of it can cost the build: what Revit refuses is a
+        hand step, and the report names it."""
+        if not R.given(self.family):
+            return
+        self.start(12, u"what the template brings")
+        for style, line in self.old_lines:
+            self.one_of(u"a template line on " + style, u"Delete the lines on '%s' in the elevation views" % style, [
+                (u"Deleted", lambda line=line: self.doc.Delete(line.Id)),
+                (u"Hidden", lambda line=line: self.hide(line))])
+        for name in self.drops("parameters"):
+            p = self.fm.get_Parameter(name)
+            if p is not None:
+                self.one_of(name, u"Remove the parameter '%s' in Family Types" % name, [
+                    (u"Template parameter removed", lambda p=p: self.fm.RemoveParameter(p))])
+        for name in self.standards["templates"][self.family["template"]].get("zero") or []:
+            p = self.fm.get_Parameter(name)
+            if p is not None:                        # a formula, so nobody types a size that moves nothing
+                self.one_of(name, u"Type 0 mm in the formula of '%s' in Family Types" % name, [
+                    (u"Built-in size, formula 0 mm", lambda p=p: self.fm.SetFormula(p, u"0 mm")),
+                    (u"Built-in size, set to 0", lambda p=p: self.fm.Set(p, 0.0))])
+
+    def hide(self, line):
+        p = line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        if p is None:
+            raise BuildError(u"It has no Visible setting.")
+        if not p.Set(0):
+            raise BuildError(u"Revit doesn't let a script change its Visible setting.")
+
+    def one_of(self, item, by_hand, ways):
+        """do something that doesn't matter to the shape, one way or another, or make it a hand step."""
+        self.item = item
+        try:
+            _, done, refused = self.first_of(ways)
+            self.note(done + refused, item)
+        except BuildError as ex:
+            self.refused.append({"call": item, "error": first_line(ex), "line": None, "step": self.step, "why": by_hand})
+
+    def first_of(self, ways):
+        """(which one, its name, what was refused before it) of the first way that Revit takes. The others are undone.
+        When Revit takes none, the error holds what it said to each."""
+        said = []
+        for i, (done, work) in enumerate(ways):
+            trial = DB.SubTransaction(self.doc)
+            trial.Start()
+            try:
+                work()
+                self.doc.Regenerate()
+                trial.Commit()
+                return i, done, u". Refused before that: " + u" ".join(said) if said else u""
+            except Exception as ex:
+                if trial.GetStatus() == DB.TransactionStatus.Started:
+                    trial.RollBack()
+                if own_mistake(ex):
+                    raise
+                said.append(u"%s: %s" % (done, first_line(ex)))
+        raise BuildError(u"Every way was refused. " + u" ".join(said))
+
     def make_dimensions(self):
         for p in self.family["planes"]:
+            if p.get("template_plane"):              # the template's own dimensions hold it
+                continue
             if "pair" in p:
                 self.dimension(p["axis"], [p["pair"][0], p["centred_on"], p["pair"][1]], None)
                 self.dimension(p["axis"], p["pair"], p["size"])
@@ -598,6 +835,8 @@ class Build(object):
 
     def make_lines(self):
         """2D: every line runs between two crossings of planes."""
+        if not self.family.get("lines"):
+            return
         self.doc.Regenerate()                        # the new subcategories need a line style first
         for l in self.family.get("lines", []):
             self.start(7, l["name"])
@@ -801,6 +1040,9 @@ class Build(object):
         spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if part == u"start" else 1)
         if spot is None:
             raise BuildError(u"Revit gives no reference for it.")
+        self.lock_ways(axis, plane, spot, key)
+
+    def lock_ways(self, axis, plane, spot, key):
         first = None
         for how, turned, whole in ((u"the plane first", False, False), (u"the line first", True, False),
                                    (u"the whole plane first", False, True), (u"the line first and the whole plane", True, True)):
@@ -860,6 +1102,7 @@ class Build(object):
         if not d.IsLocked:                           # the reference says an alignment is made locked
             d.IsLocked = True
         if not d.IsLocked:
+            self.doc.Delete(d.Id)
             raise BuildError(u"Revit made the alignment for '%s' but didn't keep the lock." % key)
         self.kept.append((u"Lock " + key, d, u"lock"))
         self.note(u"Lock", key, at=self.at[plane][1])
@@ -920,7 +1163,7 @@ class Build(object):
         refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, NESTED_REF[h["ref"]])))
         if len(refs) != 1:
             raise BuildError(u"'%s' gives %d references for %s. It should give one." % (n["family"], len(refs), h["ref"]))
-        self.lock(h["axis"], h["plane"], refs[0], key)
+        self.lock_ways(h["axis"], h["plane"], refs[0], key)
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -1045,6 +1288,7 @@ class Build(object):
         self.note(u"Formula", p["name"], value=self.read(p["name"]))
 
     def make_types(self):
+        self.tidy()
         first = self.fm.CurrentType
         for t in self.family["types"][1:]:
             self.start(12, t["name"])
@@ -1112,9 +1356,16 @@ class Build(object):
             numbers[u"plane:" + name] = rounded(now)
             if abs(now - want[name][1]) > NEAR:
                 faults.append(u"Plane %s is at %.3f. It should be at %.3f." % (name, now, want[name][1]))
+        given = R.given(self.family)
+        edges = self.opening_now() if given else {}
+        for name, word in sorted(given.items()):
+            numbers[u"opening:" + word] = rounded(edges[word])
+            if abs(edges[word] - want[name][1]) > NEAR:
+                faults.append(u"The %s of the wall opening is at %.3f. It should be at %.3f, on %s." % (
+                    word, edges[word], want[name][1], name))
         spots, hidden = {}, []
         for s, shape, solid in self.in_order(self.solids, "solids"):
-            shown = solid.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
+            shown = self.is_shown(solid)
             self.check_visible(s, shown, params, numbers, faults)
             look = self.look_at(s["name"])
             if not look["volume"] and not shown:
@@ -1132,12 +1383,12 @@ class Build(object):
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
         for l, line in self.in_order(self.lines, "lines"):
-            self.check_visible(l, line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger(), params, numbers, faults)
+            self.check_visible(l, self.is_shown(line), params, numbers, faults)
             goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
             for key, at in self.line_now(l, line).items():
                 spots[key] = max(at, key=lambda v: abs(v - goal[key]))
         for n, part in self.in_order(self.nested, "nested"):
-            shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
+            shown = self.is_shown(part)
             self.check_visible(n, shown, params, numbers, faults)
             p = part.Location.Point
             for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
@@ -1159,6 +1410,10 @@ class Build(object):
                 faults.append(u"%s should be %s. It is %s." % (name, flat(v), flat(numbers.get(name, u"not measured"))))
         if hidden:
             row["not_measured"] = hidden
+
+    def is_shown(self, element):
+        p = element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        return 1 if p is None else p.AsInteger()     # with no such setting nothing can hide it, and a tick was refused before
 
     def check_visible(self, entry, shown, params, numbers, faults):
         numbers[u"visible:" + entry["name"]] = shown

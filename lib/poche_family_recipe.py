@@ -96,8 +96,6 @@ def not_built_yet(family):
         out.append(u"lines in a 3D family")
     if [l for l in family.get("lines", []) if l.get("arc") or l.get("circle")]:
         out.append(u"round lines")
-    if [p for p in family.get("planes", []) if p.get("template_plane")]:
-        out.append(u"a door template's own wall and opening")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
@@ -117,6 +115,22 @@ def axes(family):
 def origin_planes(family, standards):
     """{axis: name} of the template's own planes."""
     return standards["templates"][family["template"]]["origin_planes"]
+
+
+def fixed_planes(family, standards):
+    """{name: (axis, mm)} of the planes a wall template holds to its wall. A recipe may start from them."""
+    fixed = standards["templates"][family["template"]].get("planes_fixed") or {}
+    return dict((name, (p["axis"], float(p["at"]))) for name, p in fixed.items())
+
+
+def given(family):
+    """{plane: Is Reference word} of the template's own planes that the recipe takes over, such as the sides of an opening."""
+    out = {}
+    for p in family["planes"]:
+        if p.get("template_plane"):
+            words = p["template_plane"]
+            out.update(zip(p.get("pair") or [p["name"]], words if isinstance(words, list) else [words]))
+    return out
 
 
 # ------------------------------------------------------------------ parameters
@@ -167,6 +181,7 @@ def formulas(family):
 def planes(family, standards, params):
     """{plane: (axis, position)} from the three placing rules. params = {name: value} with formulas worked out."""
     at = dict((name, (axis, 0.0)) for axis, name in origin_planes(family, standards).items())
+    at.update(fixed_planes(family, standards))
     for p in family["planes"]:
         if "pair" in p:
             centre, half = at[p["centred_on"]][1], params[p["size"]] / 2.0
@@ -181,10 +196,10 @@ def planes(family, standards, params):
 
 
 def references(family):
-    """[(plane, Is Reference word)] of every plane the recipe makes."""
+    """[(plane, Is Reference word)] of every plane the recipe makes or takes over."""
     out = []
     for p in family["planes"]:
-        names, words = p.get("pair") or [p["name"]], p.get("is_reference") or u"weak"
+        names, words = p.get("pair") or [p["name"]], p.get("template_plane") or p.get("is_reference") or u"weak"
         out += list(zip(names, words if isinstance(words, list) else [words] * len(names)))
     return out
 
