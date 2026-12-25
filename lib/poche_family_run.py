@@ -16,8 +16,8 @@ import poche_family_report as report
 
 BUILD_FILE = u"dlg-build/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
-FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_shared", "poche_family_engine", "poche_family_settle",
-         "poche_family_run")                         # what a build runs on, in the order they need each other
+FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_shared", "poche_family_engine",
+         "poche_family_settle", "poche_family_swap", "poche_family_run")                         # what a build runs on, in the order they need each other
 NEWEST = 60                                          # how many files of a folder are looked at
 
 
@@ -131,6 +131,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
     import poche_family_engine as engine
     import poche_family_settle as settle
+    import poche_family_swap as swapping
     app, problems, family = doc.Application, [], R.family_of(recipe, name)
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
     when, tried, stop = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None
@@ -153,6 +154,15 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         learned += rows
         if not undone:
             stop = u"The trial with a round hole could not be undone, so nothing was built."
+    if needs(family) and not R.not_built_yet(family) and not stop:
+        try:                                         # only when a second family is loaded that could take the place
+            rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
+        except Exception as ex:                      # it must not cost the real build
+            rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
+                             "answer": u"%s" % ex}], not doc.IsModifiable
+        learned += rows
+        if not undone:
+            stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
     r["learned"], r["tried"] = learned, tried

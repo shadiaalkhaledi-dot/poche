@@ -441,6 +441,57 @@ for bad in (None, u"", u"01234567", sample_recipe.IDS["Plate_Height"].upper()):
     assert R.not_built_yet(f) == [u"shared parameters without the office's id"], bad
 print("SHARED PARAMETERS PASSED")
 
+# ---- 6c. the swap trial: a second bracket is loaded, so it is asked before the panel is built, and every loss shows
+import hosts
+second = json.loads(json.dumps(recipe).replace(bracket["name"], "GEN_Second Bracket"))
+second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra", instance=True, size="Plate Width"))
+second = build_family.build(second, standards, "GEN_Second Bracket")[1]
+
+
+def swap_run(loaded, prepare=None):
+    """(the panel's report, {question: answer} of the swap trial, {question: answer} where it isn't what we hope)."""
+    calls, templates = simulate.data()
+    sim = hosts.new_sim(calls, templates["Generic Models"], "pyrevit", loaded)
+    if prepare:
+        prepare(sim)
+    folder = tempfile.mkdtemp()
+    try:
+        path = os.path.join(folder, "launch.py")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"import poche_family_run as run\nOUT = run.run(DOC, RECIPE, STANDARDS, NAME, FOLDER, u'test', u'simulator', code=u'x')\n")
+        done = hosts.run_script(path, sim, [build_family.LIB], {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards,
+                                                               "NAME": panel["name"], "FOLDER": folder})
+        assert done.out, done.status
+        r = done.out["report"]
+    finally:
+        shutil.rmtree(folder)
+    rows = [q for q in r["learned"] if "be swapped" in q["settles"]]
+    return r, dict((q["asked"], q["answer"]) for q in rows), dict((q["asked"], q["answer"]) for q in rows if q["answer"] != q["expected"])
+
+
+both = ((bracket["name"], finished), ("GEN_Second Bracket", second))
+r, rows, off = swap_run(both)
+assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
+assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
+r, rows, off = swap_run(both[:1])
+assert fine(r) and not rows
+r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "links"))
+assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, links lost"] and \
+    off["after swapping to GEN_Second Bracket, linked sizes that didn't follow (1 changed)"] == "Plate Height"
+r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "locks"))
+assert fine(r) and off["after swapping to GEN_Second Bracket, locks still there"] == 0
+
+
+def no_label(sim):
+    sim.deny = lambda m, args: "No." if m.endswith(".AssociateElementParameterToFamilyParameter") and \
+        args[0]._text in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM") else None
+r, rows, off = swap_run(both, no_label)
+assert fine(r) and len(off) == 1 and rows["after swapping directly to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
+r, rows, off = swap_run(both, lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FamilyManager.AddParameter" and
+                                                  args[0] == "Poche Swap Choice" else None))
+assert fine(r) and "No." in off["the whole trial"], off
+print("SWAP TRIAL PASSED")
+
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed
 import in_ironpython
 if in_ironpython.console():
@@ -449,6 +500,7 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
+        assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (19 if name == panel["name"] else 0), name
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     thin = in_ironpython.reports(too_thin, standards)[0]

@@ -48,12 +48,13 @@ for family in job["recipe"]["families"]:
     state = behaviours.new_state(templates[family["category"]])
     for name, nested in finished:
         behaviours.load_family(state, name, nested)
+        behaviours.load_family(state, name + " Two", nested)      # a second one to swap with, so that trial runs too
     sim = Sim(call_list, state, "pyrevit")
     sim.document = sim.make("Document", _text="Family1")
     pyrevit = types.ModuleType("pyrevit")
     pyrevit.DB = sim.module("Autodesk.Revit").DB
     sys.modules["pyrevit"] = pyrevit
-    for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle"):
+    for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle", "poche_family_swap"):
         sys.modules.pop(name, None)                  # they keep the DB they were imported with
     done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator")
     r = done["report"]

@@ -1267,11 +1267,12 @@ def undo(change):
 
 
 def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None, listen=None, trial=False, say=None,
-          stop=None):
+          stop=None, also=None):
     """build one family and return its report (poche_family_report). Never raises for a failed build.
     listen(transaction, list, names) writes Revit's own messages into the list (poche_family_listen). Without it Revit
     shows them in its own window. trial = build and test it, then undo it whatever happened. say(text) is told each
-    step as it starts. stop = why it must not be built: only the report is made."""
+    step as it starts. stop = why it must not be built: only the report is made. also(build) runs after a trial's tests,
+    before it is undone."""
     b, broke = None, None
     about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
     change = DB.Transaction(doc, "Poche: build " + name)
@@ -1290,6 +1291,9 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
         if b.stopped:
             raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
         if trial:
+            if also:
+                b.start(13, u"more to try")
+                also(b)
             b.start(13, u"undoing the trial")
             if not undo(change):
                 raise BuildError(u"The trial could not be undone.")

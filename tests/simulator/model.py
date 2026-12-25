@@ -513,8 +513,31 @@ def put(rec, p):
     rec.point = list(p)
 
 
+def exchange(state, rec, symbol, note):
+    """put another family in the place of a nested part. What stays is a guess: links by name, locks by kind of reference.
+    A test can make it lose either: state.swap_loses."""
+    note("whether a nested part's locks and links stay when another family takes its place", "The swap trial's report shows it")
+    old, new = rec.nested, state.elements[symbol.family].nested.copy()
+    new.current = symbol.type_id
+    lose = getattr(state, "swap_loses", None)
+    links = [(old.params[k[1][1]], state.assoc.pop(k)) for k in list(state.assoc) if k[0] == rec.id and k[1][0] == "nested"]
+    for inner, p in links:                           # all taken off first: the two families number their parameters alike
+        q = new.param_named(inner.name)
+        if lose != "links" and q is not None and q.instance and not q.formula and q.kind == inner.kind:
+            state.assoc[(rec.id, ("nested", q.id))] = p
+    rec.nested, rec.type, rec.name = new, symbol.id, symbol.name
+    if lose == "locks":
+        for d in state.all("Dimension"):
+            if d.sub == "align" and any(r[1] == rec.id for r in d.refs):
+                state.remove(d.id)
+
+
 def drive(state, note):
     """family parameters -> the settings of elements and nested parts linked to them."""
+    for (eid, key), pid in list(state.assoc.items()):
+        rec, symbol = state.elements.get(eid), state.elements.get(state.value(pid)) if key[1] == "ELEM_TYPE_PARAM" else None
+        if rec is not None and symbol is not None and rec.type != symbol.id:
+            exchange(state, rec, symbol, note)
     for (eid, key), pid in state.assoc.items():
         rec = state.elements.get(eid)
         if rec is None:
@@ -527,7 +550,7 @@ def drive(state, note):
                 inner.values[t.id][p.id] = v
             inner.unset.discard(p.id)
             inner.stale = True
-        else:
+        elif key[1] != "ELEM_TYPE_PARAM":
             rec.settings[key[1]] = v
 
 

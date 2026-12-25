@@ -22,7 +22,7 @@ KINDS = {"SpecTypeId.Length": "length", "SpecTypeId.Angle": "angle", "SpecTypeId
          "SpecTypeId.Int.Integer": "integer", "SpecTypeId.Boolean.YesNo": "yesno", "SpecTypeId.String.Text": "text",
          "SpecTypeId.Reference.Material": "material", "SpecTypeId.Area": "area", "SpecTypeId.Volume": "volume"}
 STORAGE = {"length": "Double", "angle": "Double", "number": "Double", "area": "Double", "volume": "Double",
-           "integer": "Integer", "yesno": "Integer", "text": "String", "material": "ElementId"}
+           "integer": "Integer", "yesno": "Integer", "text": "String", "material": "ElementId", "family type": "ElementId"}
 GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Construction", "": "Other",       # FRM_02
           "GroupTypeId.Visibility": "Visibility", "GroupTypeId.Constraints": "Constraints",
           "GroupTypeId.Materials": "Materials and Finishes"}
@@ -32,7 +32,8 @@ CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
-            "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer"},
+            "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
+                               "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId"},
             "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
@@ -594,6 +595,8 @@ def setting(sim, p):
     kind = SETTINGS[rec.cls][name]
     if name == "ELEM_REFERENCE_NAME":
         return rec, kind, rec.is_ref
+    if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
+        return rec, kind, rec.type
     return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
@@ -1077,7 +1080,7 @@ def _(sim, e, options):
     rec = sim.rec(e)
     built(sim, rec)
     if rec.cls == "FamilyInstance":
-        return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _text="nested")])
+        return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _eid=rec.id)])
     if rec.cls in CURVES:
         return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
     if rec.cls == "FilledRegion":
@@ -1093,6 +1096,13 @@ def _(sim, e, options):
     faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
     return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=M.volume(rec),
                                                              _edges=M.edges(rec))])
+
+
+@rule("call", "GeometryInstance.GetInstanceGeometry", label="reference")
+def _(sim, g):
+    """only how much there is of it. Where its faces are isn't worked out."""
+    return sim.make("GeometryElement", _items=[
+        sim.make("Solid", _volume=M.volume(s)) for s in sim.state.elements[g._eid].nested.all(*SOLIDS)])
 
 
 rule("get", "Solid.Volume", label="reference")(lambda sim, s: s._volume)
@@ -1320,7 +1330,7 @@ def _(sim, fm, name):
     t = Rec("FamilyType", id=s.next_id, name=name)
     s.next_id += 1
     s.types.append(t)
-    start = dict((i, {"text": "", "material": -1, "integer": 0, "yesno": 1}.get(s.params[i].kind, 0.0)) for i in s.param_order)
+    start = dict((i, {"text": "", "material": -1, "family type": -1, "integer": 0, "yesno": 1}.get(s.params[i].kind, 0.0)) for i in s.param_order)
     s.values[t.id] = dict(s.values[s.current]) if s.current is not None else start
     s.current = t.id
     sim.made.append({"step": "family type", "what": "Type", "id": t.id, "name": name})
@@ -1359,7 +1369,7 @@ def add_param(state, name, kind, group, instance, builtin=None, spec="", guid=No
     state.param_order.append(p.id)
     state.unset.add(p.id)
     for row in state.values.values():
-        row[p.id] = {"text": "", "material": -1, "integer": 0, "yesno": 1}.get(kind, 0.0)
+        row[p.id] = {"text": "", "material": -1, "family type": -1, "integer": 0, "yesno": 1}.get(kind, 0.0)
     return p
 
 
@@ -1367,13 +1377,17 @@ def add_param(state, name, kind, group, instance, builtin=None, spec="", guid=No
 def _(sim, fm, name, group, spec, *instance):
     if getattr(name, "_sim_type", "") == "ExternalDefinition":
         return shared_param(sim, name, group, spec)
-    if not instance or spec._sim_type != "ForgeTypeId":
-        raise NotKnown("a shared parameter or a nested family type parameter")
+    if spec._sim_type == "Category":                 # a family type parameter: its value is a loaded type of that category
+        if not sim.state.all("FamilySymbol"):
+            sim.fail("InvalidOperationException", "No family of this category is loaded.")
+    elif not instance or spec._sim_type != "ForgeTypeId":
+        raise NotKnown("adding a parameter this way")
     if any(c in name for c in F.NAME_REFUSED):
         sim.fail("ArgumentException", "The name cannot contain these prohibited chars-\"\\ : { } [ ] | ; < > ? ` ~\".")
     if sim.state.param_named(name) is not None:
         sim.fail("ArgumentException", "A parameter with this name exists already.")
-    p = add_param(sim.state, name, KINDS.get(spec._text, spec._text), group._text, instance[0], spec=spec._text)
+    text = "family type" if spec._sim_type == "Category" else spec._text
+    p = add_param(sim.state, name, KINDS.get(text, text), group._text, instance[0], spec=text)
     sim.made.append({"step": "parameters", "what": "Parameter", "id": p.id, "name": name})
     return sim.make("FamilyParameter", _id=p.id)
 
@@ -1537,7 +1551,7 @@ def _(sim, o, g):
 
 # ------------------------------------------------------------------ links
 LINKABLE = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
-            "EXTRUSION_END_PARAM": "length"}
+            "EXTRUSION_END_PARAM": "length", "ELEM_TYPE_PARAM": "family type"}
 
 
 @rule("call", "FamilyManager.CanElementParameterBeAssociated", label="revit")
@@ -1582,6 +1596,14 @@ def _(sim, fm, p):
 # ================================================================== nested parts and arrays
 rule("get", "FamilySymbol.Family", label="reference")(lambda sim, s: sim.proxy(sim.state.elements[sim.rec(s).family]))
 rule("get", "FamilyInstance.Symbol", label="reference")(lambda sim, i: sim.proxy(sim.state.elements[sim.rec(i).type]))
+
+
+@rule("set", "FamilyInstance.Symbol", label="reference", edits=True)
+def _(sim, i, symbol):
+    M.exchange(sim.state, sim.rec(i), sim.rec(symbol), sim.note)
+    sim.state.stale = True
+
+
 rule("get", "FamilySymbol.IsActive", label="reference")(lambda sim, s: sim.rec(s).active)
 rule("call", "FamilySymbol.Activate", label="reference", edits=True)(lambda sim, s: setattr(sim.rec(s), "active", True))
 rule("call", "Family.GetFamilySymbolIds", label="reference")(
