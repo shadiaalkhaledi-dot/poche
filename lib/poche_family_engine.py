@@ -26,7 +26,6 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
 """
 import math
 import sys
-import time
 
 from pyrevit import DB
 
@@ -872,7 +871,6 @@ class Build(object):
             if case["skipped"]:
                 row["skipped"] = case["skipped"]
                 continue
-            began = time.time()
             trial = DB.SubTransaction(self.doc)
             trial.Start()
             try:
@@ -887,7 +885,6 @@ class Build(object):
                 row["faults"].append(u"Revit couldn't build this size: " + first_line(ex))
             finally:
                 trial.RollBack()
-                row["seconds"] = round(time.time() - began, 2)
         self.start(13, u"putting the normal size back")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the tests")

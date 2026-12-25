@@ -125,7 +125,7 @@ MISTAKES = [
     ("visibility not linked", "self.link_visible(solid, s)", "pass", "FAIL", "Arm is shown. It should be hidden."),
     ("a pair labelled over half its width", 'self.dimension(p["axis"], p["pair"], p["size"])',
      'self.dimension(p["axis"], [p["centred_on"], p["pair"][1]], p["size"])', "BROKE", "after the dimensions were labelled"),
-    ("test sizes left in the family", "trial.RollBack()\n                row[", "trial.Commit()\n                row[",
+    ("test sizes left in the family", "trial.RollBack()\n        self.start(13", "trial.Commit()\n        self.start(13",
      "BROKE", "after the tests"),
     ("a misspelt name in the engine", "self.make_visibility()\n", "self.make_visibilty()\n", "BROKE", "make_visibilty"),
 ]
@@ -245,8 +245,6 @@ def says(window):
 assert with_revit(says("cancel"))["result"] == "BROKE"
 r = with_revit(says("remove constraints"))
 assert r["result"] == "FAIL" and "Lock Plate/Top is no longer locked." in r["cases"][-1]["faults"], report.as_text(r)
-timed = [c for c in r["cases"] if "seconds" in c]
-assert len(timed) == 12 and "Each size took" in report.as_text(r)
 print("UNKNOWN REVIT PASSED (one run names every refusal, and lost locks are noticed)")
 
 # ---- 5b. a hollow part and an arc on fixed corners: both build, and every corner is measured
