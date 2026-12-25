@@ -164,7 +164,6 @@ newer["sizes"]["Arm Length"]["value"] = 55
 breaks_with("The recipe says 55", newer)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["arrays"] = [{"name": "Row"}]
-assert R.not_built_yet({"kind": "3d", "parameters": [], "solids": [{"profile": [], "holes": [{"centre": {}}]}]}) == ["round outlines"]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
@@ -255,6 +254,36 @@ n = r["cases"][0]["numbers"]
 assert (n["corner:Tube:1:x"], n["corner:Tube:hole 1:3:x"], n["corner:Tube:hole 1:3:y"]) == (-40, 36, -4 + 0.0)
 assert (n["solid:Cap:y"], n["corner:Cap:2:x"]) == (20, 30) and "lock:Cap/side 1" not in n
 print("HOLLOW AND ARC PASSED")
+
+# ---- 5b2. round parts and round holes follow the planes of their centre
+bolted = sample_recipe.bolted()
+r = build_family.build_all(bolted, standards)[0][1]
+assert fine(r), report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+assert (n["Standard / normal"]["lock:Plate/hole 1 centre X"], n["Standard / Bolt Edge max"]["lock:Bolt/centre X"]) == (20, 10)
+assert (n["Standard / normal"]["circle:Plate:hole 1:radius"], n["Standard / normal"]["circle:Bolt:radius"]) == (6, 5)
+assert n["Standard / normal"]["solid:Bolt:min z"] == 15 and not [k for k in n["Standard / normal"] if k.startswith("corner:Bolt")]
+
+
+def bolts(deny):
+    return build_family.build(bolted, standards, bracket["name"], prepare=lambda sim: setattr(sim, "deny", deny))[0]
+# the view that looks at the circle is refused: the usual view does it
+seen = []
+def first_view(member, args):
+    if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" and args[2]._ref not in seen:
+        seen.append(args[2]._ref)
+        return "Not in this view."
+r = bolts(first_view)
+assert fine(r) and len([m for m in r["log"] if m["what"].startswith("Locked in the usual view")]) == 2, report.as_text(r)
+# no centre can be locked at all: every one is named, and the hole and the bolt are seen to stay behind
+r = bolts(lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" else None)
+assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == [
+    "Plate/hole 1 centre X to Bolt_Centre", "Plate/hole 1 centre Z to Bolt_Level",
+    "Bolt/centre X to Bolt_Centre", "Bolt/centre Z to Bolt_Level"], report.as_text(r)
+assert [l["held"] < l["tests"] for l in r["locks"]] == [" centre " in l["id"] or "/centre " in l["id"] for l in r["locks"]]
+r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else None)
+assert [x["item"] for x in r["refused"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
+print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
 # ---- 5c. a size Revit refuses is a FAIL of that size, and the other sizes are still tested
 too_thin = copy.deepcopy(recipe)
