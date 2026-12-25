@@ -530,6 +530,9 @@ for refused in (("centre Y",), ("centre X", "centre Y")):
     assert [m["name"] for m in r["log"] if "is enough" in m["what"]] == ["Leaf Swing/centre X"][len(refused) - 1:], report.as_text(r)
     assert not r["refused"] and (fine(r) if len(refused) == 1 else r["result"] == "FAIL" and "Leaf Swing has a radius of" in report.as_text(r)), (
         report.as_text(r))
+# Revit has no detail levels for a fill that a script can set (seen on 2026-12-25): a hand step
+r = draw_fills(change=lambda r: r["families"][1]["fills"][0].update(detail=["fine"]))
+assert fine(r) and [(x["call"], "tick only fine" in x["why"]) for x in r["refused"]] == [("Visibility Settings of Clip", True)], report.as_text(r)
 # no invisible border: a hand step, and the build stays
 r = draw_fills(lambda sim: setattr(sim, "no_invisible", True))
 assert fine(r) and ["<Invisible lines>" in x["why"] for x in r["refused"]] == [True, True], report.as_text(r)
@@ -566,6 +569,47 @@ named["object_styles"]["categories"]["Detail Items"]["fill_types"]["Sample Hatch
 r = build_family.build(hatched, named, "DET_Sample Square")[0]
 assert r["result"] == "BROKE" and "don't say how to draw it" in r["break"]["error"], report.as_text(r)
 print("FILLS PASSED")
+
+# ---- 5b5b. a fill draws its own outline, one side on another line and one with none
+lined = sample_recipe.outlined_drawing()
+drawn_as = lambda r: dict(line.split(", drawn as ") for line in r["outlines"])
+ring = build_family.build(lined, standards, "DET_Sample Square")
+assert fine(ring[0]) and not ring[0]["refused"] and drawn_as(ring[0]) == {"Tube Wall": "Sample Cut"}, report.as_text(ring[0])
+assert not ring[1].all("DetailCurve") and not ring[0]["dropped"] and len(ring[0]["locks"]) == 8
+
+
+def draw_lined(prepare=None):
+    return build_family.build(lined, standards, lined["main"], (("DET_Sample Square", ring[1]),), prepare=prepare)
+
+
+r, state = draw_lined()
+assert fine(r) and not r["refused"], report.as_text(r)
+assert drawn_as(r) == {"Clip": "<Invisible lines>, Sample Cut", "Skin": "Sample Cut, Sample Swing"}, drawn_as(r)
+skin = [f.id for f in state.all("FilledRegion") if len(f.loops[0]["v"]) == 4][0]
+named = [state.elements[l.style].name for l in sorted(state.all("DetailLine"), key=lambda l: l.side) if l.owner == skin]
+assert named == ["Sample Cut", "Sample Cut", "Sample Swing", "Sample Cut"], named
+assert [m["numbers"] for m in r["log"] if m["what"] == "Edges that can be locked"] == [{"before": 4, "after": 4}, {"before": 5, "after": 5}]
+# one side can't have its own line: a hand step that names the side, and the build stays
+r = draw_lined(lambda sim: setattr(sim, "one_outline", True))[0]
+assert fine(r) and [(x["call"], x["why"]) for x in r["refused"]] == [
+    ("Skin/side 3, outline", "Select 'Skin', click Edit Boundary, pick side 3 and give it the line style Sample Swing")], report.as_text(r)
+assert "Clip, side 4 keeps its line. Revit refused to hide it: " in report.as_text(r), r["outlines"]     # only a remark
+# the whole outline is refused
+r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FilledRegion.SetLineStyleId" else None))[0]
+assert fine(r) and "pick its lines and give it the line style Sample Cut" in r["refused"][0]["why"], report.as_text(r)
+print("OUTLINES PASSED")
+
+# ---- 5b5c. Revit takes out the locks that are doubles, as it did with the first hatched tube on 2026-12-25
+tube_locks = lambda r: sorted(l.split("/")[1] for l in r["dropped"]["locks"])
+r = build_family.build(hatched, standards, "DET_Sample Square")[0]
+assert fine(r) and r["dropped"]["sizes"] == len(r["cases"]) and tube_locks(r) == ["end", "line", "line", "line"], report.as_text(r)
+assert "Every part still followed, so they were doubles" in report.as_text(r) and all(l["tests"] == len(r["cases"]) for l in r["locks"])
+r, state = build_family.build(hatched, standards, "DET_Sample Square", prepare=lambda sim: setattr(sim.state, "lines_apart", True))
+last = r["cases"][-1]
+assert r["result"] == "FAIL" and last["name"] == "after Revit kept the changes" and "Some went wrong" in report.as_text(r), report.as_text(r)
+assert [f for f in last["faults"] if f.endswith(" is gone.")] and [f for f in last["faults"] if "max" in f], last
+# a dimension that is gone is a fault, whatever the sizes say
+print("DOUBLE LOCKS PASSED")
 
 # ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out
 house = sample_recipe.door()

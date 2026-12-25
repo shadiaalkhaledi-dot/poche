@@ -117,3 +117,7 @@ html = [ui.header(u"Families", name, headline),
             u"%d. %s" % (i + 1, esc(s)) for i, s in enumerate(steps + done["problems"])),
         u'<div class="dt-card dt-pre">%s</div>' % esc(report.as_text(r))]
 out.print_html(u'<div class="dt-page">%s</div>' % u"".join(html))
+if done["file"] and D.confirm(u"The report is saved", headline, yes=u"Open its folder", no=u"Close",
+                              detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
+                              eyebrow=u"Families", section=SEC):
+    os.startfile(os.path.dirname(done["file"]))

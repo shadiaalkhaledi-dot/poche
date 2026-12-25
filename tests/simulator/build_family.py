@@ -68,7 +68,7 @@ def merged(result, recipe, name):
     out = report.make_report("simulator", name, r["when"], versions, b, r["refused"], r["log"], r["cases"], unknown, sure,
                              r["recipe"], locks=r["locks"],
                              unproven=sorted(k for k, v in sim.used.items() if v in ("seen", "assumed")))
-    out.update((k, r[k]) for k in ("revit_said", "angles", "formulas", "shared", "found_hidden"))
+    out.update((k, r[k]) for k in ("revit_said", "dropped", "outlines", "angles", "formulas", "shared", "found_hidden"))
     return out
 
 

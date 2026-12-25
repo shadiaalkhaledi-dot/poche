@@ -152,6 +152,14 @@ def as_text(r):
                 u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    if r.get("outlines"):
+        out += [u"", u"OUTLINES OF THE FILLS, AS REVIT NAMES THEM"] + [u"- " + line for line in r["outlines"]]
+    if r.get("dropped"):
+        d = r["dropped"]
+        bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
+        out += [u"", u"LOCKS THAT REVIT TOOK OUT WHEN IT KEPT THE FAMILY (%d)" % len(d["locks"]), u"- " + u", ".join(d["locks"]),
+                u"- All %d sizes were tested again without them. %s" % (d["sizes"], u"Some went wrong, see the test sizes." if bad else
+                    u"Every part still followed, so they were doubles of the other locks.")]
     if r.get("unused"):
         out += [u"", u"LOADED BUT NOT USED, take out before you save: %s" % u", ".join(r["unused"])]
     if r.get("found_hidden"):

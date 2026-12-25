@@ -270,6 +270,13 @@ def region(fill, sizes=None):
     return shape
 
 
+def side_lines(fill):
+    """[(hole, corner, line name or None)] of a fill's sides, each from that corner to the next. None = no line is drawn."""
+    named = lambda c: c.get("line") or fill.get("subcategory")
+    return [(hole, i, None if named(c) == u"none" else named(c))
+            for hole, loop in enumerate([fill["outline"]] + (fill.get("holes") or [])) for i, c in enumerate(loop)]
+
+
 def loose_ends(loop):
     """[(corner, flat axis)] of a loop that no straight side holds: the ends of its arcs and of its slanted sides."""
     n, sides = len(loop["corners"]), loop["sides"]

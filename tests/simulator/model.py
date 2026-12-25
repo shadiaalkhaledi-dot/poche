@@ -38,6 +38,7 @@ class State(object):
         self.params, self.param_order = {}, []
         self.types, self.current, self.values = [], None, {}
         self.unset = set()
+        self.lines_apart = False                     # True = lines that lost a lock as a double don't stay together
         self.stiff_arcs = False                      # True = the middle of a drawn arc stays where it is when its ends move
         self.assoc = {}
         self.stale = False
@@ -399,9 +400,64 @@ def _solve(rows, pos, fixed):
 
 
 # ------------------------------------------------------------------ locks
+def meetings(state):
+    """[[(line, end)]] of the drawn lines' ends that lie on each other. Revit holds such ends together."""
+    spots = []
+    for rec in state.all("DetailCurve"):
+        if not rec.circle:
+            for end, p in enumerate((rec.a, rec.b)):
+                hit = [s for s in spots if length(sub(s[0], p)) < TOL]
+                if hit:
+                    hit[0][1].append((rec.id, end))
+                else:
+                    spots.append((list(p), [(rec.id, end)]))
+    return [s[1] for s in spots]
+
+
+def drop_doubles(state):
+    """when a change is kept, a lock goes if the others already hold the ends it holds. Written from the one report that shows
+    it: two outlines of four lines with three locks each, where the whole-line locks went but for the first line's, and the
+    last line's end. Gives the number of locks taken out."""
+    spot, taken = {}, set()
+    for k, group in enumerate(meetings(state)):
+        spot.update((g, k) for g in group)
+    locks = []
+    for d in state.all("Dimension"):
+        part = next((r for r in d.refs if r[0] in ("curve", "end") and (r[1], 0) in spot), None)
+        if d.sub == "align" and d.locked and part:
+            axis = where(state, next(r for r in d.refs if r is not part))[0]
+            locks.append((d, part[1], [(spot[(part[1], e)], axis) for e in ((0, 1) if part[0] == "curve" else (part[2],))]))
+    chains = []                                      # [(the first line, the spots)] of lines that meet
+    for eid in sorted(set(l[1] for l in locks)):
+        mine = {spot[(eid, 0)], spot[(eid, 1)]}
+        meet = [c for c in chains if c[1] & mine]
+        chains = [c for c in chains if c not in meet] + [(min([eid] + [c[0] for c in meet]), mine.union(*[c[1] for c in meet]))]
+    first, out = set(c[0] for c in chains), 0
+    for d, eid, holds in sorted(locks, key=lambda l: (len(l[2]) == 2 and l[1] not in first, l[0].id)):
+        new = [h for h in holds if h not in taken]
+        taken.update(new[:1])
+        if not new:
+            state.remove(d.id)
+            state.elements[eid].joined = True
+            out += 1
+    return out
+
+
+def stay_together(state, before, fixed):
+    """ends that lay on each other still do, for the lines that lost a lock: {(line, end): the axes a lock put in place}."""
+    for group in before:
+        if state.lines_apart or not [1 for i, _ in group if getattr(state.elements[i], "joined", False)]:
+            continue
+        for axis in range(3):
+            put_by = [g for g in group if axis in fixed.get(g, ())]
+            for i, end in group if put_by else []:
+                (state.elements[i].b if end else state.elements[i].a)[axis] = ends(state, put_by[0][0])[put_by[0][1]][axis]
+
+
 def follow(state, note):
     """move every locked face, line and nested part to its plane."""
     held, arcs, rounds = {}, {}, {}                          # rounds: {arc: {axis: where its centre is held}}
+    met, fixed = meetings(state), {}
     old = dict((r.id, copy.deepcopy(r.loops)) for r in state.all("FilledRegion"))
     for d in state.all("Dimension"):
         if d.sub != "align" or not d.locked:
@@ -444,8 +500,9 @@ def follow(state, note):
             for p in rec.circle if b[2] is None else rec.loops[b[2]]["v"] + rec.loops[b[2]]["mid"]:
                 p[axis] += by
         elif b[0] == "curve":
-            for end in (rec.a, rec.b):
+            for k, end in enumerate((rec.a, rec.b)):
                 end[axis] = pos
+                fixed.setdefault((rec.id, k), set()).add(axis)
         elif b[0] == "end":
             if getattr(rec, "mid", None) is not None:
                 arcs.setdefault(rec.id, (list(rec.a), list(rec.b), list(rec.mid)))
@@ -455,8 +512,10 @@ def follow(state, note):
                 held.setdefault(rec.owner, {}).setdefault((rec.loop, (rec.side + b[2]) % n), set()).add(axis)
                 state.elements[rec.owner].moved = abs(spot[axis] - pos) > TOL or getattr(state.elements[rec.owner], "moved", False)
             spot[axis] = pos
+            fixed.setdefault((b[1], b[2]), set()).add(axis)
         else:
             raise NotKnown("a lock on a %s" % b[0])
+    stay_together(state, met, fixed)
     for eid, before in arcs.items():
         bend_again(state, state.elements[eid], before, note, rounds.get(eid))
     for rec in [state.elements[i] for i in held if state.elements[i].cls == "FilledRegion"]:
@@ -540,8 +599,8 @@ def check_edges(state):
         for loop in rec.loops:
             for i, a in enumerate(loop["v"]):
                 check("a solid has an edge" if solid else "a fill has a side", length(sub(loop["v"][(i + 1) % len(loop["v"])], a)))
-    for rec in state.all("DetailLine"):
-        if hasattr(rec, "a"):                        # the lines of a fill's sketch are its sides
+    for rec in state.all("DetailCurve"):
+        if not rec.circle:
             check("a line has a length", length(sub(rec.b, rec.a)))
 
 

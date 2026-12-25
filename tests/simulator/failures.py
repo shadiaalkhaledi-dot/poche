@@ -47,7 +47,7 @@ def add(rows, report, family, test="", rule=""):
             same[0]["times"] += 1
             continue
         new.append({"id": len(rows) + len(new) + 1, "date": report["when"][:10], "family": family, "found_in": where,
-                    "step": b.get("step", ""), "call": b.get("call", ""), "error": b["error"], "kind": b["kind"],
+                    "step": b.get("step", ""), "call": b.get("call", ""), "error": b["error"], "kind": b.get("kind") or "refused",
                     "cause": b.get("why", ""), "fix": "", "rule": rule, "test": test, "state": "open", "times": 1,
                     "source": report["job"]})
     rows += new

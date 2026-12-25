@@ -432,7 +432,7 @@ rule("call", "SubTransaction.Commit", label="revit")(lambda sim, o: pop(sim, o, 
 def _(sim, o):
     """Revit says what is wrong when a change is kept: to a listener, or else in a window the person answers."""
     if not sim.posted:
-        return pop(sim, o, True)
+        return keep(sim, o)
     listener, messages, answer = getattr(o, "_listener", None), sim.posted, "Continue"
     sim.posted = []
     if listener is not None:
@@ -447,7 +447,15 @@ def _(sim, o):
     if [s for s, _ in messages if s == "Error"]:             # Remove Constraints
         for d in sim.state.all("Dimension"):
             d.locked = False
-    return pop(sim, o, True)
+    return keep(sim, o)
+
+
+def keep(sim, o):
+    """Revit takes out the locks that say what the others already do (seen in Revit on 2026-12-25)."""
+    status = pop(sim, o, True)
+    if M.drop_doubles(sim.state):
+        sim.note("whether lines still follow without the locks that Revit takes out as doubles", "The engine tests every size again")
+    return status
 
 
 rule("call", "Transaction.GetFailureHandlingOptions", label="reference")(
@@ -616,7 +624,7 @@ def setting(sim, p):
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 0 if rec.cls == "FilledRegion" else 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -1086,6 +1094,10 @@ def drawn(sim, rec):
 def _(sim, e, style):
     if style._sim_type != "GraphicsStyle":
         sim.fail("ArgumentException", "The line style is not valid for this line.")
+    if getattr(sim.rec(e), "loop", None) is not None:
+        sim.note("whether one side of a fill can have its own line style", "The first fill with one shows it. Look at the side")
+        if sim.one_outline:
+            sim.fail("InvalidOperationException", "No.")
     sim.rec(e).style = style._id
 
 
@@ -1140,7 +1152,28 @@ def _(sim, o, doc):
         sim.no_invisible and r.name == "<Invisible lines>")]
 
 
-rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)(lambda sim, r, i: setattr(sim.rec(r), "style", i._id))
+@rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)
+def _(sim, r, i):
+    if sim.state.elements[i._id].cls != "GraphicsStyle":
+        sim.fail("ArgumentException", "lineStyleId is not a valid line style Id for a filled region.")
+    rec = sim.rec(r)
+    rec.style = i._id
+    for line in fill_lines(sim, rec.id):
+        line.style = i._id
+
+
+def fill_lines(sim, owner, loop=None, side=None):
+    """the lines in a fill's sketch, or the one of one side."""
+    return [r for r in sim.state.all("DetailLine", "DetailArc") if r.owner == owner and (loop is None or (r.loop, r.side) == (loop, side))]
+
+
+@rule("get", "Edge.GraphicsStyleId", label="assumed")
+def _(sim, e):
+    if e._ref is None or e._ref[0] != "fill":
+        raise NotKnown("the line style of a solid's edge")
+    return sim.eid(getattr(fill_lines(sim, *e._ref[1:])[0], "style", None) or -1)
+
+
 rule("new", "ElementClassFilter", label="reference")(lambda sim, o, cls, *a: setattr(o, "_cls", cls._sim_type))
 
 
@@ -1234,8 +1267,7 @@ def _(sim, e, i):
         raise NotKnown("the end of a solid's edge")
     sim.note("whether the end of a fill's edge can be locked", "The first fill with an arc or a slanted side shows it")
     _, owner, k, side = e._ref
-    return sim.make("Reference", _ref=("end", next(r.id for r in sim.state.all("DetailLine", "DetailArc") if (
-        r.owner, r.loop, r.side) == (owner, k, side)), i))
+    return sim.make("Reference", _ref=("end", fill_lines(sim, owner, k, side)[0].id, i))
 
 
 rule("call", "Edge.AsCurve", label="reference")(
