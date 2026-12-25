@@ -168,6 +168,7 @@ breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
 breaks_with("can't build these yet: lines in a 3D family", odd)
+assert R.not_built_yet(dict(panel, planes=[{"name": "Opening_Top", "template_plane": "top"}])) == ["a door template's own wall and opening"]
 for key, value in (("arc", {"radius": "Depth", "centre": "+X"}), ("circle", {"centre": {}, "radius": "Depth"})):
     assert R.not_built_yet({"kind": "2d", "parameters": [], "lines": [{"name": "Swing", key: value}]}) == ["round lines"]
 odd = sample_recipe.drawing()
@@ -376,7 +377,7 @@ assert [usual["lock:" + k] for k in ("Mitre/end X", "Mitre/end Y", "Swing/line",
 assert [deep["lock:" + k] for k in ("Mitre/end X", "Face Inside/line", "Swing/end")] == [30, 30, 55]
 assert (deep["nested:Tube:x"], deep["nested:Tube:y"], "nested:Tube:z" in deep) == (55, 55, False)
 assert (usual["visible:Swing"], off["visible:Swing"], off["visible:Tube"] if "visible:Tube" in off else 1) == (1, 0, 1)
-assert len(flat[1][1]["locks"]) == 15 and not [m for m in flat[1][1]["log"] if "line named first" in m["what"]]
+assert len(flat[1][1]["locks"]) == 15 and not [m for m in flat[1][1]["log"] if "was refused" in m["what"]]
 
 
 def draw(prepare=None, folder=build_family.LIB):
@@ -393,8 +394,12 @@ assert fine(draw(sims.append)) and levels(sims) == [["medium", "fine"], ["fine"]
 # Revit wants the line named first: the other order does it, and the report says so
 order = lambda member, args: "No." if member.endswith("NewAlignment") and args[2]._ref[0] in ("curve", "end") else None
 r = draw(lambda sim: setattr(sim, "deny", order))
-assert fine(r) and len([m for m in r["log"] if "line named first" in m["what"]]) == 13, report.as_text(r)
-# no end can be locked either way: each one is named, and seen to stay behind
+assert fine(r) and len([m for m in r["log"] if "the line first." in m["what"]]) == 13, report.as_text(r)
+# Revit only takes the plane as a whole: the third way does it
+r = draw(lambda sim: setattr(sim, "deny", lambda member, args: "No." if member == "ReferencePlane.GetReference" and sim.now and [
+    e for e in sim.state.all("DetailCurve")] and not sim.state.all("FamilyInstance") else None))
+assert fine(r) and len([m for m in r["log"] if "the whole plane first" in m["what"]]) == 13, report.as_text(r)
+# no end can be locked any way: each one is named, and seen to stay behind
 r = draw(lambda sim: setattr(sim, "deny", lambda member, args: "Invalid." if member.endswith("NewAlignment") and "end" in (
     args[1]._ref[0], args[2]._ref[0]) else None))
 assert r["result"] == "BROKE" and r["break"]["undone"] and len(r["refused"]) == 10, report.as_text(r)
@@ -606,6 +611,10 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0], theirs["said"]
+    door = json.loads(json.dumps(recipe).replace('"Generic Models"', '"Doors"'))      # its category was switched by hand
+    by_hand = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
+    by_hand["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])
+    assert not [r["break"] for r in in_ironpython.reports(door, by_hand) if r["break"]]
     thin = in_ironpython.reports(too_thin, standards)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
     late = in_ironpython.reports(refused, standards)[0]["break"]

@@ -796,19 +796,24 @@ class Build(object):
 
     def lock_line(self, line, key, plane, axis):
         """the whole line or one of its ends. The script that locked lines in Revit on 2026-12-25 tried both orders
-        of the two references, and didn't say which one Revit took."""
+        of the two references, with two kinds of reference to the plane, and didn't say which one Revit took."""
         c, part = line.GeometryCurve, key.split(u"/")[-1].split(u" ")[0]
         spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if part == u"start" else 1)
         if spot is None:
             raise BuildError(u"Revit gives no reference for it.")
-        try:
-            return self.lock(axis, plane, spot, key)
-        except Exception as ex:
-            if own_mistake(ex):
-                raise
-            first = first_line(ex)
-        self.lock(axis, plane, spot, key, turned=True)
-        self.note(u"Locked with the line named first. The plane first was refused: " + first, key)
+        first = None
+        for how, turned, whole in ((u"the plane first", False, False), (u"the line first", True, False),
+                                   (u"the whole plane first", False, True), (u"the line first and the whole plane", True, True)):
+            try:
+                self.lock(axis, plane, spot, key, turned=turned, whole=whole)
+                if first:
+                    self.note(u"Locked with %s. The usual way was refused: %s" % (how, first), key)
+                return
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                first = first or first_line(ex)
+        raise BuildError(u"All four ways were refused. The first: " + first)
 
     def centre_of(self, loop, shape, solid):
         """the reference of a circle's centre, found through the circle in the solid's sketch."""
@@ -847,9 +852,9 @@ class Build(object):
         self.note(u"Locked in the usual view. " + (u"The view of the circle was refused: " + first if facing is not None
                                                    else u"The template has no side view"), side["id"])
 
-    def lock(self, axis, plane, other, key, view=None, turned=False):
+    def lock(self, axis, plane, other, key, view=None, turned=False, whole=False):
         def line_up():
-            pair = [self.reference(plane), other]
+            pair = [DB.Reference(self.plane[plane]) if whole else self.reference(plane), other]
             return self.make.NewAlignment(view or self.view(axis), *(pair[::-1] if turned else pair))
         d = self.with_level([plane], line_up)
         if not d.IsLocked:                           # the reference says an alignment is made locked

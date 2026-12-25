@@ -96,6 +96,8 @@ def not_built_yet(family):
         out.append(u"lines in a 3D family")
     if [l for l in family.get("lines", []) if l.get("arc") or l.get("circle")]:
         out.append(u"round lines")
+    if [p for p in family.get("planes", []) if p.get("template_plane")]:
+        out.append(u"a door template's own wall and opening")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:

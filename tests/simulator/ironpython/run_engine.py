@@ -39,13 +39,11 @@ class Sim(standin.Sim):
 
 
 call_list = calls.CallList(job["calls"])
-with io.open(job["templates"], encoding="utf-8") as f:
-    templates = json.load(f)
 with open(job["button"], "rb") as f:
     compile(f.read(), "button", "exec")              # its windows can't open here, but it has to be valid
 reports, finished = [], []
 for family in job["recipe"]["families"]:
-    state = behaviours.new_state(templates[family["category"]])
+    state = behaviours.new_state(job["templates"][family["name"]])
     for name, nested in finished:
         behaviours.load_family(state, name, nested)
         behaviours.load_family(state, name + " Two", nested)      # a second one to swap with, so that trial runs too
