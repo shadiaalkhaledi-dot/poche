@@ -84,6 +84,8 @@ def importer(sim, script, folders, loaded):
             return sim.module(name if fromlist else root)
         if name in loaded:
             return loaded[name]
+        if name == "pyrevit" and sim.host == "dynamo" and name in sys.modules:
+            return sys.modules[name]                 # the stand-in our own graph brings along
         if root in ("RevitServices", "System", "pyrevit"):
             if name not in shims:
                 raise NotKnown("the module " + name)

@@ -143,5 +143,50 @@ try:
     page = press([0, bracket["name"], True], files=[("downloads", "t.json", thin)])[1]
     assert "2 of 12 test sizes went wrong" in page and "Close the family without saving." in page
     print("BUTTON PASSED")
+
+    # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's
+    import compare
+    import make_dynamo
+    template = make_dynamo.text_of(make_dynamo.code())
+    assert "import *" not in template and "import System" not in template and "traceback" not in template.replace("_traceback", "")
+
+    def play(text, families=(), is_family=True):
+        """open the graph and press Run. Returns (what Watch shows, the saved report or None, finished family)."""
+        home = tempfile.mkdtemp(dir=work)
+        nodes = json.loads(text)["Nodes"]
+        assert nodes[0]["Engine"] == "CPython3"
+        path = put(os.path.basename(home), "node.py", nodes[0]["Code"])
+        sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "dynamo", families)
+        if not is_family:
+            sim.document = None
+        keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
+        os.environ["HOME"] = os.environ["USERPROFILE"] = home
+        try:
+            result = hosts.run_script(path, sim, watch="poche_family_engine.py")
+        finally:
+            for name, v in zip(("HOME", "USERPROFILE"), keep):
+                os.environ.pop(name, None) if v is None else os.environ.update({name: v})
+        if result.status in ("crashed", "not known") or result.out is None:
+            raise result.error
+        assert not [m for m in sys.modules if m == "pyrevit" or m == "poche_family_engine"], "modules were left behind"
+        saved = os.path.join(home, "Documents", "DLG Revit Reports")
+        found = [os.path.join(saved, n) for n in os.listdir(saved) if n.endswith(".json")] if os.path.isdir(saved) else []
+        return result.out, R.load(found[0]) if found else None, sim.state
+    families = []
+    for f, (_, mine) in zip(recipe["families"], build_family.build_all(recipe, standards)):
+        shown, r, state = play(make_dynamo.fill(template, build_file, f["name"]), families)
+        assert "test sizes passed" in shown[0] and r["versions"]["host"] == "Dynamo", shown[:12]
+        assert compare.compare_cases(mine["cases"], r["cases"])[0] == [] and compare.compare_logs(mine["log"], r["log"]) == []
+        assert all(q["answer"] == q["expected"] for q in r["learned"])
+        families.append((f["name"], state))
+    assert "empty template" in play(template)[0][0]
+    assert play(make_dynamo.fill(template, build_file, bracket["name"]), is_family=False)[0][0].startswith("Open a new family")
+    assert play(make_dynamo.fill(template, old, bracket["name"]))[0][0].startswith("NOT BUILT")
+    shown, r, _ = play(make_dynamo.fill(template, build_file, panel["name"]))
+    assert "is not loaded" in shown[0] and r["break"]["lines"] and r["break"]["undone"], shown[:5]
+    print("DYNAMO GRAPH PASSED (same steps, same numbers as the engine alone)")
+    handed = "/mnt/project-files/Revit simulator/dynamo/family.template.dyn"
+    if os.path.isfile(handed) and make_dynamo.read(handed) != template:
+        print("NOTE: the template the family page uses is older than lib/. Write it again with make_dynamo.py")
 finally:
     shutil.rmtree(work)
