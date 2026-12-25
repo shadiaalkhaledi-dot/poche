@@ -90,12 +90,12 @@ def family_of(recipe, name):
 def not_built_yet(family):
     """parts of the format that the engine can't build. Named before anything is made."""
     out = []
-    if family.get("fills"):
-        out.append(u"fills")
+    if family.get("fills") and family["kind"] == "3d":
+        out.append(u"fills in a 3D family")
+    if [f for f in family.get("fills", []) for loop in [f["outline"]] + (f.get("holes") or []) if isinstance(loop, dict)]:
+        out.append(u"a circle as a fill's outline or hole")
     if family.get("lines") and family["kind"] == "3d":
         out.append(u"lines in a 3D family")
-    if [l for l in family.get("lines", []) if l.get("arc") or l.get("circle")]:
-        out.append(u"round lines")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
@@ -259,6 +259,23 @@ def outline(solid, sizes=None):
     return {"along": solid["along"], "between": solid["between"], "flat": flat, "loops": loops}
 
 
+def region(fill, sizes=None):
+    """a 2D fill as the same kind of shape. A straight side on one plane is held by it."""
+    shape = outline({"name": fill["name"], "kind": u"extrusion", "along": u"Z", "between": [], "profile": fill["outline"],
+                     "holes": fill.get("holes")}, sizes)
+    for loop in shape["loops"]:
+        for side in loop["sides"]:
+            if side["held_by"] == u"align":
+                side["held_by"] = u"fill_edge"
+    return shape
+
+
+def loose_ends(loop):
+    """[(corner, flat axis)] of a loop that no straight side holds: the ends of its arcs and of its slanted sides."""
+    n, sides = len(loop["corners"]), loop["sides"]
+    return [(i, k) for i in range(n) for k in (0, 1) if k not in (sides[i]["k"], sides[i - 1]["k"])]
+
+
 def corner_points(loop, at):
     """the corners of one loop in mm, on the two flat axes."""
     return [[at[c["at"][k]][1] + c["offset"][k] for k in (0, 1)] for c in loop["corners"]]
@@ -346,6 +363,13 @@ def locks(family):
     for line in family.get("lines", []):
         for hold in line_holds(line):
             add(*hold)
+        if line.get("arc"):
+            add(line["name"] + u"/arc", None, u"arc")
+    for f in family.get("fills", []):
+        shape = region(f)
+        for loop in shape["loops"]:
+            for side in loop["sides"]:
+                add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
     for n in family.get("nested", []):
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
@@ -355,16 +379,42 @@ def locks(family):
 
 def line_holds(line):
     """[(lock id, plane, how, axis)] of a 2D line. Straight along an axis: the whole line, then each end to the plane
-    across it. Sloped: each end to two planes."""
-    name, ends = line["name"], ((u"start", line["from"]), (u"end", line["to"]))
+    across it. Sloped, or an arc: each end to two planes. A circle, or an arc round a point: the centre to two planes too."""
+    name = line["name"]
+    middle = line["circle"]["centre"] if line.get("circle") else (line.get("arc") or {}).get("about")
+    centre = [(u"%s/centre %s" % (name, a), middle[a.lower()], u"centre", a) for a in u"XY"] if middle else []
+    if line.get("circle"):
+        return centre
+    ends = ((u"start", line["from"]), (u"end", line["to"]))
     along = [a for a in u"XY" if line["from"][a.lower()] == line["to"][a.lower()]]
     if len(along) == 2:
         raise RecipeError(u"The line '%s' starts and ends at the same point." % name)
-    if not along:
-        return [(u"%s/%s %s" % (name, end, a), at[a.lower()], u"line_end", a) for end, at in ends for a in u"XY"]
+    if line.get("arc") or not along:
+        return [(u"%s/%s %s" % (name, end, a), at[a.lower()], u"line_end", a) for end, at in ends for a in u"XY"] + centre
     across = u"Y" if along[0] == u"X" else u"X"
     return [(name + u"/line", line["from"][along[0].lower()], u"line", along[0])] + [
         (u"%s/%s" % (name, end), at[across.lower()], u"line_end", across) for end, at in ends]
+
+
+def line_shape(line, at, sizes):
+    """where a 2D line runs, in mm: {"ends": two points, or none for a circle, "middle": the point half way along an arc,
+    "centre": of a circle, "radius"}."""
+    spot = lambda c: [at[c["x"]][1], at[c["y"]][1]]
+    if line.get("circle"):
+        return {"ends": [], "middle": None, "centre": spot(line["circle"]["centre"]), "radius": sizes[line["circle"]["radius"]]["value"]}
+    ends, arc = [spot(line["from"]), spot(line["to"])], line.get("arc")
+    if arc and arc.get("about"):                     # round a point that sits on two planes, the short way
+        c = spot(arc["about"])
+        far = [math.sqrt((p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2) for p in ends]
+        way = [ends[0][i] + ends[1][i] - 2.0 * c[i] for i in (0, 1)]
+        long = math.sqrt(way[0] ** 2 + way[1] ** 2)
+        if abs(far[0] - far[1]) > 0.01 or long < 0.01:
+            raise RecipeError(u"The ends of the arc '%s' are %.3f and %.3f mm from its centre. They should be equally far, and "
+                              u"less than half a circle apart." % (line["name"], far[0], far[1]))
+        return {"ends": ends, "middle": [c[i] + way[i] / long * far[0] for i in (0, 1)], "centre": None, "radius": far[0]}
+    radius = sizes[arc["radius"]]["value"] if arc else None
+    return {"ends": ends, "middle": arc and arc_middle(ends[0], ends[1], (radius, arc["centre"]), [u"X", u"Y"]),
+            "centre": None, "radius": radius}
 
 
 def corner_id(name, hole, i):

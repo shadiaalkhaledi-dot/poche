@@ -28,18 +28,20 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
           "GroupTypeId.Materials": "Materials and Finishes"}
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
+SKETCHED = ("ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
                                "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId"},
-            "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
+            "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
 SETTINGS["Extrusion"].update(EXTRUSION_START_PARAM="Double", EXTRUSION_END_PARAM="Double")
 for _c in CURVES:
-    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer"}
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer",
+                    "ARC_CENTER_MARK": "Integer"}
 TYPE_NAME = ("SYMBOL_NAME_PARAM", "ALL_MODEL_TYPE_NAME")
 
 
@@ -241,7 +243,13 @@ def _(sim, o, a, b, c, *more):
     return curve(sim, "Arc", at(c), at(more[0]), at((c + more[0]) / 2.0))
 
 
-rule("call", "Curve.GetEndPoint", label="reference")(lambda sim, o, i: sim.xyz(o._b if i else o._a))
+@rule("call", "Curve.GetEndPoint", label="reference")
+def _(sim, o, i):
+    if getattr(o, "_circle", None):
+        sim.fail("ArgumentException", "The input curve is not bound.")
+    return sim.xyz(o._b if i else o._a)
+
+
 @rule("call", "Curve.Evaluate", label="reference")
 def _(sim, o, t, normalized):
     if not normalized:
@@ -285,6 +293,8 @@ def _(sim, o):
 
 @rule("call", "Curve.GetEndPointReference", label="revit")
 def _(sim, o, i):
+    if getattr(o, "_circle", None):
+        sim.fail("InvalidOperationException", "This curve is unbound.")
     return None if o._owner is None else sim.make("Reference", _ref=("end", o._owner, i))
 
 
@@ -876,15 +886,21 @@ def _(sim, o, view, a, b):
         end, plane = refs if refs[0][0] == "end" else (refs[1], refs[0])
         other = M.where(sim.state, plane)
         rec = sim.state.elements[end[1]]
-        if M.main_axis(M.unit(M.sub(rec.b, rec.a))) is None:        # Revit took it for lines along X and Y on 2026-12-25
+        if rec.cls in SKETCHED:
+            sim.note("whether the ends of a fill's sketch lines can be locked from outside the sketch",
+                     "The first fill with an arc or a slanted side shows it")
+        a, b = M.ends(sim.state, end[1])
+        if M.main_axis(M.unit(M.sub(b, a))) is None:        # Revit took it for lines along X and Y on 2026-12-25
             sim.note("whether each end of a sloped line can be locked to two planes", "The first 2D family with one shows it")
-        at = [other, (other[0], (rec.b if end[2] else rec.a)[other[0]])] if other else [None, None]
+        if getattr(rec, "mid", None) is not None:
+            sim.note("whether the ends of an arc can be locked to planes", "The first 2D family with an arc shows it")
+        at = [other, (other[0], (b if end[2] else a)[other[0]])] if other else [None, None]
     elif "centre" in (refs[0][0], refs[1][0]):
         sim.note("whether the centre of a circle can be locked to a plane from a script",
                  "The first build of a family without nested parts asks Revit")
         centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
-        other, loop = M.where(sim.state, plane), sim.state.elements[centre[1]].loops[centre[2]]
-        at = [other, (other[0], M.arc_centre(loop["v"][0], loop["v"][1], loop["mid"][0])[other[0]])] if other else [None, None]
+        other = M.where(sim.state, plane)
+        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2])[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
@@ -976,6 +992,12 @@ def _(sim, s):
 @rule("get", "CurveElement.CenterPointReference", label="revit")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls in CURVES and (rec.mid or rec.circle):
+        sim.note("whether a circle drawn as a detail line gives its centre to a script, and whether Center Mark Visible has to be on",
+                 "The first 2D family with a circle shows it")
+        if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")):
+            return None
+        return sim.make("Reference", _ref=("centre", rec.id, None))
     if rec.cls != "ModelArc":
         raise NotKnown("the centre of a %s" % rec.cls)
     sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
@@ -1019,7 +1041,10 @@ def _(sim, o, view, c):
     n = sim.rec(view).n
     if any(abs(M.dot(p, n)) > 1e-6 for p in (c._a, c._b)):
         sim.fail("ArgumentException", "The curve is not in the plane of the view.")
-    return sim.create(new_line("DetailCurve", c, n))
+    rec = new_line("DetailCurve", c, n)
+    if sim.turned_arcs and rec.mid:
+        rec.a, rec.b = rec.b, rec.a
+    return sim.create(rec)
 
 
 @rule("call", "FamilyItemFactory.NewSymbolicCurve", "ItemFactoryBase.NewModelCurve", label="reference", edits=True)
@@ -1028,18 +1053,32 @@ def _(sim, o, c, plane):
 
 
 def new_line(cls, c, n):
-    return Rec(cls, a=list(c._a), b=list(c._b), mid=c._mid, view_n=list(n), settings={}, style=None, visibility=None)
+    circle = getattr(c, "_circle", None)
+    return Rec(cls, a=list(c._a), b=list(c._b), mid=c._mid, circle=circle and [list(p) for p in circle], view_n=list(n),
+               settings={}, style=None, visibility=None)
 
 
 @rule("get", "CurveElement.GeometryCurve", label="reference")
 def _(sim, e):
     rec = sim.rec(e)
-    if rec.cls == "ModelArc":
+    if rec.cls in SKETCHED:
         loop = sim.state.elements[rec.owner].loops[rec.loop]
         if loop.get("circle"):
             (a, c), (b, d) = loop["v"], loop["mid"]
-            return sim.make("Arc", _a=list(a), _b=list(a), _mid=None, _owner=rec.id, _size=0.0, _circle=[a, b, c, d])
-        return curve(sim, "Arc", loop["v"][rec.side], loop["v"][(rec.side + 1) % len(loop["v"])], loop["mid"][rec.side], owner=rec.id)
+            return full_circle(sim, rec.id, [a, b, c, d])
+        mid = loop["mid"][rec.side]
+        return curve(sim, "Line" if mid is None else "Arc", loop["v"][rec.side], loop["v"][(rec.side + 1) % len(loop["v"])], mid,
+                     owner=rec.id)
+    return drawn(sim, rec)
+
+
+def full_circle(sim, owner, points):
+    return sim.make("Arc", _a=list(points[0]), _b=list(points[0]), _mid=None, _owner=owner, _size=0.0, _circle=points)
+
+
+def drawn(sim, rec):
+    if rec.circle:
+        return full_circle(sim, rec.id, rec.circle)
     return curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, owner=rec.id)
 
 
@@ -1074,8 +1113,31 @@ def new_region(sim, tid, view, loops):
     n = sim.rec(view).n
     rec = Rec("FilledRegion", loops=loops_of(sim, [l for l in loops], n, [0, 0, 0]), n=list(n), type=tid._id, settings={})
     out = sim.create(rec)
-    rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id)).id
+    rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
+    for k, loop in enumerate(rec.loops):
+        for i, mid in enumerate(loop["mid"]):
+            line = sim.state.add(Rec("DetailLine" if mid is None else "DetailArc", owner=rec.id, loop=k, side=i, settings={}))
+            sim.state.elements[rec.sketch].arcs.append(line.id)
     return out
+
+
+@rule("call", "FilledRegion.GetBoundaries", label="reference")
+def _(sim, r):
+    rec = sim.rec(r)
+    built(sim, rec)
+    out = []
+    for loop in rec.loops:
+        n = len(loop["v"])
+        out.append(sim.make("CurveLoop", _items=[curve(sim, "Line" if mid is None else "Arc", loop["v"][i], loop["v"][(i + 1) % n], mid, 0)
+                                                 for i, mid in enumerate(loop["mid"])]))
+    return out
+
+
+@rule("call", "FilledRegion.GetValidLineStyleIdsForFilledRegion", label="reference")
+def _(sim, o, doc):
+    """an empty template offers its own lines and Revit's invisible ones."""
+    return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and not (
+        sim.no_invisible and r.name == "<Invisible lines>")]
 
 
 rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)(lambda sim, r, i: setattr(sim.rec(r), "style", i._id))
@@ -1135,11 +1197,13 @@ def _(sim, e, options):
     if rec.cls == "FamilyInstance":
         return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _eid=rec.id)])
     if rec.cls in CURVES:
-        return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
+        return sim.make("GeometryElement", _items=[drawn(sim, rec)])
     if rec.cls == "FilledRegion":
         if len(rec.loops) > 1 or any(m for loop in rec.loops for m in loop["mid"]):      # a plain rectangle does
             sim.note("whether a fill with a hole or an arc keeps its edges on their planes",
                      "The first 2D family with such a fill shows it")
+        if sim.no_edges and options._refs and (sim.no_edges == "ever" or getattr(rec, "style", None)):
+            return None
         return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=[], _volume=0.0, _edges=[
             (loop["v"][i], loop["v"][(i + 1) % len(loop["v"])], loop["mid"][i], ("fill", rec.id, k, i) if options._refs else None)
             for k, loop in enumerate(rec.loops) for i in range(len(loop["v"]))])])
@@ -1164,6 +1228,16 @@ rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray
 rule("get", "Solid.Edges", label="reference")(lambda sim, s: sim.make("EdgeArray", _items=[
     sim.make("Edge", _a=e[0], _b=e[1], _mid=e[2], _ref=e[3] if len(e) > 3 else None) for e in s._edges]))
 rule("get", "Edge.Reference", label="assumed")(lambda sim, e: e._ref and sim.make("Reference", _ref=e._ref))
+@rule("call", "Edge.GetEndPointReference", label="assumed")
+def _(sim, e, i):
+    if e._ref is None or e._ref[0] != "fill":
+        raise NotKnown("the end of a solid's edge")
+    sim.note("whether the end of a fill's edge can be locked", "The first fill with an arc or a slanted side shows it")
+    _, owner, k, side = e._ref
+    return sim.make("Reference", _ref=("end", next(r.id for r in sim.state.all("DetailLine", "DetailArc") if (
+        r.owner, r.loop, r.side) == (owner, k, side)), i))
+
+
 rule("call", "Edge.AsCurve", label="reference")(
     lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
@@ -1329,6 +1403,54 @@ rule("get", "FillPattern.Name", label="reference")(lambda sim, f: sim.state.elem
 rule("get", "FillPattern.Target", label="reference")(lambda sim, f: sim.value("FillPatternTarget", sim.state.elements[f._eid].target))
 
 
+@rule("new", "FillGrid", label="reference")
+def _(sim, o, angle, offset):
+    o._angle, o._offset, o._origin = angle, offset, (0.0, 0.0)
+
+
+rule("new", "UV", label="reference")(lambda sim, o, u, v: setattr(o, "_v", (u, v)))
+rule("set", "FillGrid.Origin", label="reference")(lambda sim, g, uv: setattr(g, "_origin", uv._v))
+
+
+rule("get", "FillGrid.Angle", label="revit")(lambda sim, g: g._angle)
+rule("get", "FillGrid.Offset", label="reference")(lambda sim, g: g._offset)
+
+
+@rule("call", "FillPattern.GetFillGrids", label="reference")
+def _(sim, p):
+    out = []
+    for angle, offset, origin in sim.state.elements[p._eid].grids:
+        out.append(sim.make("FillGrid", _angle=angle * sim.grid_turn, _offset=offset, _origin=origin))
+    return out
+
+
+rule("get", "FilledRegionType.IsMasking", label="reference")(lambda sim, t: sim.rec(t).masking)
+rule("set", "FilledRegionType.IsMasking", label="reference", edits=True)(lambda sim, t, on: setattr(sim.rec(t), "masking", on))
+
+
+rule("call", "FilledRegionType.IsValidMasking", label="reference")(lambda sim, t, on: bool(on))
+
+
+@rule("new", "FillPattern", label="reference")
+def _(sim, o, name, target, how):
+    o._made = {"name": name, "target": str(target), "solid": False, "grids": []}
+
+
+@rule("call", "FillPattern.SetFillGrids", label="reference")
+def _(sim, p, grids):
+    p._made["grids"] = [(g._angle, g._offset, g._origin) for g in grids]
+
+
+@rule("call", "FillPatternElement.Create", label="reference", edits=True)
+def _(sim, o, doc, p):
+    if any(r.name == p._made["name"] for r in sim.state.all("FillPatternElement")):
+        sim.fail("ArgumentException", "The name of the fillPattern already exists.")
+    if not p._made["grids"] or min(g[1] for g in p._made["grids"]) <= 0:
+        sim.fail("ArgumentException", "The fillPattern contains FillGrids with a zero Offset.")
+    sim.note("how a hatch made by a script looks", "Look at the first fill in Revit")
+    return sim.create(Rec("FillPatternElement", **p._made))
+
+
 @rule("call", "ElementType.Duplicate", label="reference", edits=True)
 def _(sim, t, name):
     rec = sim.rec(t)
@@ -1339,10 +1461,15 @@ def _(sim, t, name):
     return sim.create(new, name)
 
 
-for _n in ("ForegroundPatternId", "BackgroundPatternId", "ForegroundPatternColor", "BackgroundPatternColor", "IsMasking"):
+for _n in ("ForegroundPatternId", "BackgroundPatternId", "ForegroundPatternColor", "BackgroundPatternColor", "LineWeight"):
     rule("get", "FilledRegionType." + _n, label="reference")(lambda sim, t, n=_n: getattr(sim.rec(t), n, None))
-    rule("set", "FilledRegionType." + _n, label="reference", edits=True)(lambda sim, t, v, n=_n: setattr(
-        sim.rec(t), n, v._id if hasattr(v, "_id") else tuple(v._v) if hasattr(v, "_v") else v))
+
+    @rule("set", "FilledRegionType." + _n, label="reference", edits=True)
+    def _(sim, t, v, n=_n):
+        solid = hasattr(v, "_id") and getattr(sim.state.elements.get(v._id), "solid", False)
+        if solid and not sim.rec(t).masking:
+            sim.fail("ArgumentException", "In a family the pattern can't be a solid fill if IsMasking is false.")
+        setattr(sim.rec(t), n, v._id if hasattr(v, "_id") else tuple(v._v) if hasattr(v, "_v") else v)
 
 
 # ================================================================== family types and parameters
@@ -1806,11 +1933,12 @@ def new_state(template):
     for sub in template["subcategories"]:
         add_category(s, sub["name"], s.family_category, None, sub["pens"], sub["color"], patterns.get(sub["pattern"], -3000010))
     lines = add_category(s, "Lines", None, "OST_Lines")
-    s.add(Rec("GraphicsStyle", name="<Invisible lines>", category=lines, kind="Projection"))
+    s.add(Rec("GraphicsStyle", name="<Invisible lines>", kind="Projection",
+              category=add_category(s, "<Invisible lines>", None, "OST_InvisibleLines")))
     for f in template["fill_patterns"]:
         s.add(Rec("FillPatternElement", name=f["name"], solid=f["solid"], target=f["target"]))
     for name in template["filled_region_types"]:
-        s.add(Rec("FilledRegionType", name=name))
+        s.add(Rec("FilledRegionType", name=name, masking=template.get("fills_mask", True)))
     s.add(Rec("Family", name="Family1", owner=True, category=s.family_category, settings={}))
     s.add(Rec("Level", name="Ref. Level", elevation=0.0, axis=2))
     wall = template.get("wall")
