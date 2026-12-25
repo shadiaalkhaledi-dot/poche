@@ -492,7 +492,7 @@ def one_label(sim):
     sim.deny = deny
 r, sim = hang(lambda sim: (one_label(sim), setattr(sim, "deny", (lambda f: lambda m, a: f(m, a) if not sim.state.all("FamilyInstance") and len(
     sim.state.all("ReferencePlane")) == 7 else None)(sim.deny))))
-assert fine(r) and len(whats(r, "cleared, then relabelled. Refused before that: No.")) == 2, report.as_text(r)
+assert fine(r) and len(whats(r, "cleared, then relabelled. Refused before that: relabelled: No.")) == 2, report.as_text(r)
 
 
 # a template's dimension takes no label of ours at all: a new one does the work, and the old one holds nothing
@@ -507,8 +507,40 @@ r, sim = hang(only("FamilyManager.RemoveParameter"))
 assert fine(r) and r["result"] == "INCOMPLETE" and [x["why"] for x in r["refused"]] == ["Remove the parameter 'Trim Width' in Family Types"]
 r, sim = hang(only("FamilyManager.SetFormula", lambda args: args[1] == "0 mm"))
 assert fine(r) and not r["refused"] and len(whats(r, "Built-in size, set to 0. Refused")) == 2, report.as_text(r)
-# an opening that doesn't follow is a fault at every size
+# a line that can't be hidden either: Set says no, or there is no such setting
+for prepare, words in ((lambda sim: setattr(sim, "unhideable", "no"), "Hidden: Revit doesn't let a script change its Visible setting."),
+                       (lambda sim: setattr(sim, "unhideable", "none"), "Hidden: It has no Visible setting.")):
+    r, sim = hang(prepare)
+    assert fine(r) and r["result"] == "INCOMPLETE" and len(r["refused"]) == 1, report.as_text(r)
+    assert "Deleted: ElementId cannot be deleted." in r["refused"][0]["error"] and words in r["refused"][0]["error"], r["refused"]
+    assert r["refused"][0]["why"] == "Delete the lines on 'Sample Swing' in the elevation views"
+
+
+# lines on another subcategory than the standards say: a hand step that names it
+def other_style(sim):
+    next(c for c in sim.state.categories.values() if c.name == "Sample Swing").name = "Other Swing"
+r, sim = hang(other_style)
+assert fine(r) and r["result"] == "INCOMPLETE" and "They are on: Other Swing." in r["refused"][0]["error"], report.as_text(r)
+
+
+# all three ways to give our label are refused, each for its own reason: the report has all three
+def three_ways(sim):
+    def deny(m, args):
+        if m == "Dimension.FamilyLabel" and args:
+            return "Reason B." if args[0] is None else "Reason A."
+    sim.deny = deny
+r, sim = hang(three_ways)
+assert r["result"] == "BROKE" and r["break"]["undone"] and r["break"]["error"].startswith(
+    "Every way was refused. relabelled: Reason A. cleared, then relabelled: Reason B. left loose"), r["break"]
+assert "Reason B." in report.as_text(r)
+# an opening that doesn't follow stops the build where it is first seen, and is a fault at every size if it starts later
 r, sim = hang(lambda sim: setattr(sim, "stuck", True))
+assert r["result"] == "BROKE" and "left of the template's wall opening is at -400.000 mm" in r["break"]["error"], report.as_text(r)
+
+
+def stuck_later(sim):
+    sim.deny = lambda m, args: setattr(sim, "stuck", True) if m == "FamilyManager.NewType" else None
+r, sim = hang(stuck_later)
 assert r["result"] == "FAIL" and "The left of the wall opening is at -400.000. It should be at -455.000, on Opening_Left." in report.as_text(r)
 
 

@@ -567,6 +567,8 @@ def _(sim, e, key):
     known = SETTINGS.get(rec.cls)
     if known is None or name not in known:
         raise NotKnown("whether a %s has the setting %s" % (rec.cls, name))
+    if name == "IS_VISIBLE_PARAM" and sim.unhideable == "none" and getattr(rec, "template", False):
+        return None
     if name == "FAMILY_WORK_PLANE_BASED" and sim.state.all("Wall"):
         return None                                  # read from an empty wall-hosted template on 2026-12-25: it has no such switch
     return sim.make("Parameter", _eid=rec.id, _key=("setting", name), _text=name)
@@ -640,6 +642,8 @@ def _(sim, p, v):
             sim.note("whether setting %s with the wrong kind of value fails" % p._text)
             return False
         raise NotKnown("a whole number set on the size %s" % p._text, "Write it as a decimal, such as 3.0")
+    if sim.unhideable == "no" and getattr(rec, "template", False) and p._key[1] == "IS_VISIBLE_PARAM":
+        return False
     if p._key[0] == "nested":
         if rec.cls == "FamilySymbol":
             raise NotKnown("changing a type size of a nested family", "Change it in the nested family itself")

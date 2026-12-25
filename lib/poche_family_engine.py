@@ -323,10 +323,16 @@ class Build(object):
         if count != 1:
             raise BuildError(u"The open family has %d wall openings. This recipe needs a template with one." % count)
         drop = self.drops("lines")
-        self.old_lines = [(style, e) for style, e in [(self.style_of(e), e) for e in self.all(DB.CurveElement)] if style in drop]
+        styles = [(self.style_of(e), e) for e in self.all(DB.CurveElement) if isinstance(e, DB.SymbolicCurve)]
+        self.old_lines = [(style, e) for style, e in styles if style in drop]
         self.note(TEMPLATE + u"wall opening", u"", **self.opening_now())
-        if drop and not self.old_lines:
-            self.note(TEMPLATE + u"no lines on", u", ".join(drop))
+        for d in self.all(DB.Dimension):
+            if label_of(d) is not None or is_equal(d):
+                self.note(TEMPLATE + u"dimension", u"equal" if label_of(d) is None else label_of(d).Definition.Name)
+        if drop and styles and not self.old_lines:
+            self.refused.append({"call": u"the template's lines", "line": None, "step": self.step, "error": u"None is on %s. They are on: %s." % (
+                u", ".join(drop), u", ".join(sorted(set(style or u"no subcategory" for style, _ in styles)))),
+                "why": u"Look in the elevation views for the template's own swing lines, and delete them"})
 
     def drops(self, what):
         """what this template brings that a finished family leaves out."""
@@ -620,6 +626,11 @@ class Build(object):
             if how < 2:
                 self.kept.append((u"Dimension " + size, d, u"label"))
             self.note(u"The template's dimension '%s', %s%s" % (before, done, refused), size, value=goal)
+        edges = self.opening_now()
+        for name, word in sorted(given.items()):
+            if abs(edges[word] - self.at[name][1]) > NEAR:
+                raise BuildError(u"The %s of the template's wall opening is at %.3f mm. It should have followed '%s' to %.3f." % (
+                    word, edges[word], name, self.at[name][1]))
 
     def planes_at(self, names, when):
         for n in names:
@@ -642,7 +653,7 @@ class Build(object):
         for style, line in self.old_lines:
             self.one_of(u"a template line on " + style, u"Delete the lines on '%s' in the elevation views" % style, [
                 (u"Deleted", lambda line=line: self.doc.Delete(line.Id)),
-                (u"Hidden", lambda line=line: line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).Set(0))])
+                (u"Hidden", lambda line=line: self.hide(line))])
         for name in self.drops("parameters"):
             p = self.fm.get_Parameter(name)
             if p is not None:
@@ -655,6 +666,13 @@ class Build(object):
                     (u"Built-in size, formula 0 mm", lambda p=p: self.fm.SetFormula(p, u"0 mm")),
                     (u"Built-in size, set to 0", lambda p=p: self.fm.Set(p, 0.0))])
 
+    def hide(self, line):
+        p = line.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        if p is None:
+            raise BuildError(u"It has no Visible setting.")
+        if not p.Set(0):
+            raise BuildError(u"Revit doesn't let a script change its Visible setting.")
+
     def one_of(self, item, by_hand, ways):
         """do something that doesn't matter to the shape, one way or another, or make it a hand step."""
         self.item = item
@@ -665,8 +683,9 @@ class Build(object):
             self.refused.append({"call": item, "error": first_line(ex), "line": None, "step": self.step, "why": by_hand})
 
     def first_of(self, ways):
-        """(which one, its name, what was refused before it) of the first way that Revit takes. The others are undone."""
-        first = None
+        """(which one, its name, what was refused before it) of the first way that Revit takes. The others are undone.
+        When Revit takes none, the error holds what it said to each."""
+        said = []
         for i, (done, work) in enumerate(ways):
             trial = DB.SubTransaction(self.doc)
             trial.Start()
@@ -674,14 +693,14 @@ class Build(object):
                 work()
                 self.doc.Regenerate()
                 trial.Commit()
-                return i, done, u". Refused before that: " + first if first else u""
+                return i, done, u". Refused before that: " + u" ".join(said) if said else u""
             except Exception as ex:
                 if trial.GetStatus() == DB.TransactionStatus.Started:
                     trial.RollBack()
                 if own_mistake(ex):
                     raise
-                first = first or first_line(ex)
-        raise BuildError(first)
+                said.append(u"%s: %s" % (done, first_line(ex)))
+        raise BuildError(u"Every way was refused. " + u" ".join(said))
 
     def make_dimensions(self):
         for p in self.family["planes"]:
