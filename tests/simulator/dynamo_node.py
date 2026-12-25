@@ -21,6 +21,7 @@ FAMILY_NAME_BASE64 = "@@FAMILY_NAME@@"
 REPORT_FOLDER = "DLG Revit Reports"                  # made inside your Documents folder
 
 TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
+TRY_SWAP = True                                      # the trial before a family with parts, when a second one is loaded
 
 import os, sys, time
 
@@ -71,7 +72,7 @@ def main():
         return ["NOT BUILT. Go back to the family page, then download the file again."] + reasons
     TransactionManager.Instance.ForceCloseTransaction()
     done = run.run(doc, recipe, standards, name, report_folder(), "Dynamo", code=run.code_id(FILES),
-                   try_hollow=TRY_HOLLOW, try_round=TRY_ROUND)
+                   try_hollow=TRY_HOLLOW, try_round=TRY_ROUND, try_swap=TRY_SWAP)
     headline, steps = run.summary(done, recipe, name)
     return [headline] + ["%d. %s" % (i + 1, s) for i, s in enumerate(steps + done["problems"])] + [""] + \
         report.as_text(done["report"]).splitlines()

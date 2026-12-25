@@ -16,8 +16,8 @@ import poche_family_report as report
 
 BUILD_FILE = u"dlg-build/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
-FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_engine", "poche_family_settle",
-         "poche_family_run")                         # what a build runs on, in the order they need each other
+FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_shared", "poche_family_engine",
+         "poche_family_settle", "poche_family_swap", "poche_family_run")                         # what a build runs on, in the order they need each other
 NEWEST = 60                                          # how many files of a folder are looked at
 
 
@@ -124,13 +124,15 @@ class Progress(object):
 
 
 def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, listen=None, try_hollow=True,
-        try_round=True):
+        try_round=True, try_swap=True):
     """build one family in the open document, then save its report and type catalog in folder. code = code_id() of
     what runs, worked out from disk when it isn't given. listen: see poche_family_engine.build. try_hollow and
-    try_round = the two trials in poche_family_settle, for a family with no nested parts.
+    try_round = the two trials in poche_family_settle, for a family with no nested parts. try_swap = the one in
+    poche_family_swap, for a family with them.
     {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
     import poche_family_engine as engine
     import poche_family_settle as settle
+    import poche_family_swap as swapping
     app, problems, family = doc.Application, [], R.family_of(recipe, name)
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
     when, tried, stop = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None
@@ -153,9 +155,24 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         learned += rows
         if not undone:
             stop = u"The trial with a round hole could not be undone, so nothing was built."
+    if try_swap and needs(family) and not R.not_built_yet(family) and not stop:
+        try:                                         # only when a second family is loaded that could take the place
+            rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
+        except Exception as ex:                      # it must not cost the real build
+            rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
+                             "answer": u"%s" % ex}], not doc.IsModifiable
+        learned += rows
+        if not undone:
+            stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
     r["learned"], r["tried"] = learned, tried
+    r["utc"] = u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime())           # "when" is the time on this computer
+    try:
+        r["unused"] = swapping.unused(doc, recipe, family)
+    except Exception as ex:                          # only a reminder
+        r["unused"] = []
+        problems.append(u"Could not look for loaded families that aren't used (%s)." % ex)
     say(u"saving the report")
     out = {"report": r, "text": None, "file": None, "catalog": None, "problems": problems}
     try:
@@ -194,8 +211,11 @@ def summary(done, recipe, name):
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
     steps.insert(0, u"Look at it in the 3D view. Then save it as %s.rfa" % name)
+    if r.get("unused"):
+        steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
+                        u"Delete." % u" and ".join(r["unused"]))
     if done["catalog"]:
-        steps.insert(1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
+        steps.insert(len(steps) - 1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
     for f in after(recipe, name):
         steps.append(u"Next: open a new %s, load %s, and build %s." % (f["template"], u" and ".join(needs(f)), f["name"]))
     return u"Revit built it, and all %d test sizes passed." % len(cases), steps

@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")]
 import poche_family_recipe as R
 import poche_family_report as report
+import poche_family_run
 import sample_recipe
 
 recipe, standards = sample_recipe.recipe(), sample_recipe.standards()
@@ -124,14 +125,14 @@ MISTAKES = [
     ("visibility not linked", "self.link_visible(solid, s)", "pass", "FAIL", "Arm is shown. It should be hidden."),
     ("a pair labelled over half its width", 'self.dimension(p["axis"], p["pair"], p["size"])',
      'self.dimension(p["axis"], [p["centred_on"], p["pair"][1]], p["size"])', "BROKE", "after the dimensions were labelled"),
-    ("test sizes left in the family", "trial.RollBack()\n        self.start(13", "trial.Commit()\n        self.start(13",
+    ("test sizes left in the family", "trial.RollBack()\n                row[", "trial.Commit()\n                row[",
      "BROKE", "after the tests"),
     ("a misspelt name in the engine", "self.make_visibility()\n", "self.make_visibilty()\n", "BROKE", "make_visibilty"),
 ]
 for what, old, new, result, words in MISTAKES:
     folder = tempfile.mkdtemp()
     try:
-        for f in ("poche_family_engine.py", "poche_family_recipe.py", "poche_family_report.py", "poche_names.py"):
+        for f in ("poche_family_engine.py", "poche_family_recipe.py", "poche_family_report.py", "poche_family_shared.py", "poche_names.py"):
             shutil.copy(os.path.join(build_family.LIB, f), folder)
         path = os.path.join(folder, "poche_family_engine.py")
         with io.open(path, encoding="utf-8") as f:
@@ -163,7 +164,6 @@ newer["sizes"]["Arm Length"]["value"] = 55
 breaks_with("The recipe says 55", newer)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["arrays"] = [{"name": "Row"}]
-assert R.not_built_yet({"kind": "3d", "parameters": [], "solids": [{"profile": [], "holes": [{"centre": {}}]}]}) == ["round outlines"]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
@@ -245,6 +245,8 @@ def says(window):
 assert with_revit(says("cancel"))["result"] == "BROKE"
 r = with_revit(says("remove constraints"))
 assert r["result"] == "FAIL" and "Lock Plate/Top is no longer locked." in r["cases"][-1]["faults"], report.as_text(r)
+timed = [c for c in r["cases"] if "seconds" in c]
+assert len(timed) == 12 and "Each size took" in report.as_text(r)
 print("UNKNOWN REVIT PASSED (one run names every refusal, and lost locks are noticed)")
 
 # ---- 5aa. the first run in Revit, 2026-12-25: it kept "Plate Height / 2", but didn't call it determined by formula
@@ -310,7 +312,7 @@ def unseen(asked_helps):
         sim.unseen = lambda rec, asked: rec.settings.get("IS_VISIBLE_PARAM", 1) == 0 and not (asked and asked_helps)
     return prepare
 r = with_revit(unseen(True))
-assert fine(r) and not [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
+assert r["found_hidden"] == ["Arm"] and fine(r) and not [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
 r = with_revit(unseen(False))
 assert fine(r) and [c for c in r["cases"] if c.get("not_measured")], report.as_text(r)
 print("HIDDEN PARTS PASSED")
@@ -322,6 +324,36 @@ n = r["cases"][0]["numbers"]
 assert (n["corner:Tube:1:x"], n["corner:Tube:hole 1:3:x"], n["corner:Tube:hole 1:3:y"]) == (-40, 36, -4 + 0.0)
 assert (n["solid:Cap:y"], n["corner:Cap:2:x"]) == (20, 30) and "lock:Cap/side 1" not in n
 print("HOLLOW AND ARC PASSED")
+
+# ---- 5b2. round parts and round holes follow the planes of their centre
+bolted = sample_recipe.bolted()
+r = build_family.build_all(bolted, standards)[0][1]
+assert fine(r), report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+assert (n["Standard / normal"]["lock:Plate/hole 1 centre X"], n["Standard / Bolt Edge max"]["lock:Bolt/centre X"]) == (20, 10)
+assert (n["Standard / normal"]["circle:Plate:hole 1:radius"], n["Standard / normal"]["circle:Bolt:radius"]) == (6, 5)
+assert n["Standard / normal"]["solid:Bolt:min z"] == 15 and not [k for k in n["Standard / normal"] if k.startswith("corner:Bolt")]
+
+
+def bolts(deny):
+    return build_family.build(bolted, standards, bracket["name"], prepare=lambda sim: setattr(sim, "deny", deny))[0]
+# the view that looks at the circle is refused: the usual view does it
+seen = []
+def first_view(member, args):
+    if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" and args[2]._ref not in seen:
+        seen.append(args[2]._ref)
+        return "Not in this view."
+r = bolts(first_view)
+assert fine(r) and len([m for m in r["log"] if m["what"].startswith("Locked in the usual view")]) == 2, report.as_text(r)
+# no centre can be locked at all: every one is named, and the hole and the bolt are seen to stay behind
+r = bolts(lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" else None)
+assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == [
+    "Plate/hole 1 centre X to Bolt_Centre", "Plate/hole 1 centre Z to Bolt_Level",
+    "Bolt/centre X to Bolt_Centre", "Bolt/centre Z to Bolt_Level"], report.as_text(r)
+assert [l["held"] < l["tests"] for l in r["locks"]] == [" centre " in l["id"] or "/centre " in l["id"] for l in r["locks"]]
+r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else None)
+assert [x["item"] for x in r["refused"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
+print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
 # ---- 5c. a size Revit refuses is a FAIL of that size, and the other sizes are still tested
 too_thin = copy.deepcopy(recipe)
@@ -348,6 +380,141 @@ moved["log"].insert(-4, dict(moved["log"][-4], name="something else"))
 assert not compare.compare_logs(clean[1][1]["log"], clean[1][1]["log"]) and compare.compare_logs(clean[1][1]["log"], moved["log"])
 print("COMPARISON PASSED")
 
+# ---- 6b. shared parameters: made with the office's id, read back by it, and Revit's own file setting put back
+shared, before = sample_recipe.with_shared(), u"X:\\made up\\office parameters.txt"
+
+
+def with_shared(prepare=None, folder=build_family.LIB):
+    """(report, the simulated Revit) of the first family."""
+    held = []
+
+    def keep(sim):
+        held.append(sim)
+        if prepare:
+            prepare(sim)
+    return build_family.build(shared, standards, bracket["name"], engine_folder=folder, prepare=keep)[0], held[0]
+
+
+for name, r in build_family.build_all(shared, standards):
+    assert fine(r) and [s["name"] for s in r["shared"]] == ["Plate_Height", "Metal_Finish"], report.as_text(r)
+    assert not [s for s in r["shared"] if s["different"]] and "OFFICE SHARED PARAMETERS (2)" in report.as_text(r)
+r, sim = with_shared()
+assert sim.shared_file == before and not [f for f in sim.shared_groups if os.path.exists(f)]
+mine = [p for p in sim.state.params.values() if p.guid]
+assert sorted((p.name, str(p.guid)) for p in mine) == sorted(sample_recipe.IDS.items()) and mine[0].description == "Plate_Height"
+
+# nothing set in Revit before: nothing is set after
+r, sim = with_shared(lambda sim: setattr(sim, "shared_file", u""))
+assert fine(r) and sim.shared_file == u""
+
+# Revit may throw when it is asked for a file that was never set
+asked = []
+
+
+def never_set(sim):
+    sim.shared_file = u""
+    sim.deny = lambda m, args: asked.append(1) or "No." if m == "Application.SharedParametersFilename" and not args and not asked else None
+r, sim = with_shared(never_set)
+assert fine(r) and asked and sim.shared_file == u"", report.as_text(r)
+
+# wherever Revit refuses, all is undone and the person's own file is back
+for member in ("DefinitionGroups.Create", "Definitions.Create", "FamilyManager.AddParameter", "Application.OpenSharedParameterFile"):
+    r, sim = with_shared(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == member else None))
+    assert r["result"] == "BROKE" and r["break"]["step"] == "parameters" and r["break"]["undone"], report.as_text(r)
+    assert sim.shared_file == before and "No." in r["break"]["error"], (member, r["break"])
+
+
+def stuck(sim):
+    sim.deny = lambda m, args: "No." if m == "Application.SharedParametersFilename" and args == (before,) else None
+r, sim = with_shared(stuck)
+assert r["result"] == "INCOMPLETE" and "could not be put back" in report.as_text(r) and before in r["refused"][0]["why"], report.as_text(r)
+
+# an engine that loses the id: the name and the kind are right, and it still isn't the office's
+folder = tempfile.mkdtemp()
+try:
+    for f in ("engine", "recipe", "report", "shared"):
+        shutil.copy(os.path.join(build_family.LIB, "poche_family_%s.py" % f), folder)
+    shutil.copy(os.path.join(build_family.LIB, "poche_names.py"), folder)
+    path = os.path.join(folder, "poche_family_shared.py")
+    with io.open(path, encoding="utf-8") as f:
+        text = f.read()
+    assert text.count("options.GUID = mine") == 1
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace("options.GUID = mine", "pass"))
+    r, sim = with_shared(folder=folder)
+    assert r["result"] == "BROKE" and "no parameter with its id" in r["break"]["error"] and len(r["refused"]) == 2, report.as_text(r)
+finally:
+    shutil.rmtree(folder)
+assert R.not_built_yet(shared["families"][0]) == []
+for guid, missing in ((None, 1), (u"", 1), (u"01234567", 1), (sample_recipe.IDS["Plate_Height"].upper(), 0)):
+    f = json.loads(json.dumps(shared["families"][0]))
+    f["parameters"][0]["guid"] = guid
+    assert R.not_built_yet(f) == [u"shared parameters without the office's id"] * missing, guid
+print("SHARED PARAMETERS PASSED")
+
+# ---- 6d. a built-in subcategory that Revit didn't list at first: making it is refused, and it is found after all
+def built_in(sim):
+    def deny(member, args):
+        if member == "Categories.NewSubcategory":
+            hosts.behaviours.add_category(sim.state, args[1], sim.state.family_category)
+            return "The name is already in use."
+    sim.deny = deny
+r = build_family.build(recipe, standards, bracket["name"], prepare=built_in)[0]
+assert fine(r) and [m for m in r["log"] if m["what"] == "Template has subcategories"], report.as_text(r)
+
+# ---- 6c. the swap trial: a second bracket is loaded, so it is asked before the panel is built, and every loss shows
+second = json.loads(json.dumps(recipe).replace(bracket["name"], "GEN_Second Bracket"))
+second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra", instance=True, size="Plate Width"))
+second = build_family.build(second, standards, "GEN_Second Bracket")[1]
+
+
+def swap_run(loaded, prepare=None):
+    """(the panel's report, {question: answer} of the swap trial, {question: answer} where it isn't what we hope)."""
+    calls, templates = simulate.data()
+    sim = hosts.new_sim(calls, templates["Generic Models"], "pyrevit", loaded)
+    if prepare:
+        prepare(sim)
+    folder = tempfile.mkdtemp()
+    try:
+        path = os.path.join(folder, "launch.py")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"import poche_family_run as run\nOUT = run.run(DOC, RECIPE, STANDARDS, NAME, FOLDER, u'test', u'simulator', code=u'x')\n")
+        done = hosts.run_script(path, sim, [build_family.LIB], {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards,
+                                                               "NAME": panel["name"], "FOLDER": folder})
+        assert done.out, done.status
+        r = done.out["report"]
+    finally:
+        shutil.rmtree(folder)
+    rows = [q for q in r["learned"] if "be swapped" in q["settles"]]
+    return r, dict((q["asked"], q["answer"]) for q in rows), dict((q["asked"], q["answer"]) for q in rows if q["answer"] != q["expected"])
+
+
+both = ((bracket["name"], finished), ("GEN_Second Bracket", second))
+r, rows, off = swap_run(both)
+assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
+assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
+assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
+steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
+assert "right-click GEN_Second Bracket and pick Delete" in steps[0] and "save it as" in steps[1], steps
+r, rows, off = swap_run(both[:1])
+assert fine(r) and not rows and not r["unused"]
+r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "links"))
+assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, links lost"] and \
+    off["after swapping to GEN_Second Bracket, linked sizes that didn't follow (1 changed)"] == "Plate Height"
+r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "locks"))
+assert fine(r) and off["after swapping to GEN_Second Bracket, locks still there"] == 0
+
+
+def no_label(sim):
+    sim.deny = lambda m, args: "No." if m.endswith(".AssociateElementParameterToFamilyParameter") and \
+        args[0]._text in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM") else None
+r, rows, off = swap_run(both, no_label)
+assert fine(r) and len(off) == 1 and rows["after swapping directly to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
+r, rows, off = swap_run(both, lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FamilyManager.AddParameter" and
+                                                  args[0] == "Poche Swap Choice" else None))
+assert fine(r) and list(off.values()) == ["no. making a family type parameter: No."] and len(rows) == 19, off
+print("SWAP TRIAL PASSED")
+
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed
 import in_ironpython
 if in_ironpython.console():
@@ -356,6 +523,9 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
+        assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (19 if name == panel["name"] else 0), name
+    for r in in_ironpython.reports(shared, standards):
+        assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     thin = in_ironpython.reports(too_thin, standards)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
     late = in_ironpython.reports(refused, standards)[0]["break"]

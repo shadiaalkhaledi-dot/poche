@@ -67,6 +67,10 @@ same steps and numbers.
 
 - `lib/poche_family_settle.py` asks Revit a few formula questions first, and tries a small hollow tube when the family
   has no nested parts. Both are undone before the real build, and the answers are in the report.
+- `lib/poche_family_swap.py` asks whether a nested part can be swapped for another loaded family of the same category and
+  keep its locks and links. It only runs when such a second family is loaded, and is undone before the build.
+- `lib/poche_family_shared.py` makes the office's shared parameters from the name, kind and id in the recipe, through an
+  empty shared parameter file that is there only for a moment. The ids are never in this repository.
 - When Revit refuses a dimension, lock, link or nested part, the build carries on to the end, lists every refusal and
   undoes everything. So one run in Revit shows all of them.
 - `lib/poche_family_listen.py` writes Revit's own messages into the report (button only). A test can make the simulated

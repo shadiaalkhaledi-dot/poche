@@ -13,7 +13,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Family.FamilyCategory  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
   FamilyManager: NewType RenameCurrentType CurrentType Types AddParameter SetDescription Set SetFormula
     CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter get_Parameter
-  FamilyParameter: Formula IsDeterminedByFormula     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
+  Shared parameters: see poche_family_shared.py
+  FamilyParameter: Formula IsDeterminedByFormula CanAssignFormula IsReadOnly UserModifiable     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
@@ -22,17 +23,21 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
+  Arc: Create Center Radius  Curve: IsBound Length  Extrusion.Sketch  Sketch.GetAllElements
+  CurveElement: GeometryCurve CenterPointReference  BuiltInParameter.ARC_CENTER_MARK
 """
 import math
 import sys
+import time
 
 from pyrevit import DB
 
 import poche_family_recipe as R
 import poche_family_report as report
+import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"3"
+VERSION = u"4"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -123,6 +128,8 @@ class Build(object):
         self.kept = []                               # [(what, element, how it holds)] to check again at the very end
         self.said = []                               # Revit's own messages, when the caller listens for them
         self.formulas = []                           # what Revit gives back for every formula, each time one goes in
+        self.found_hidden = set()                    # solids that gave their shape only when hidden shapes were asked for
+        self.shared = []                             # the office's shared parameters, as read back by their id
         self.answers = {}                            # {test size: {formula parameter: what Revit makes of it in the empty family}}
         self.level_way = 0                           # which of the two references of the level works
         self.say = None                              # say(text) notes where the build is, in case Revit dies
@@ -230,6 +237,9 @@ class Build(object):
             self.plane[name] = hit[0]
         self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
         self.front = self.one_view(views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
+        sides = [v for v in self.all(DB.View) if v.ViewType == DB.ViewType.Elevation and not v.IsTemplate
+                 and abs(v.ViewDirection.X) > 0.999]
+        self.side = sorted(sides, key=name_of)[0] if sides else None
         used = [n for n, _ in R.references(f) if n in planes]
         if used or self.all(DB.Extrusion) or self.all(DB.FamilyInstance):
             raise BuildError(u"This family already has parts or planes in it. Start from a new, empty template.")
@@ -246,6 +256,8 @@ class Build(object):
             self.note(TEMPLATE + u"plane", name_of(p), **{"is reference": is_reference(p)})
         for l in sorted(levels, key=name_of):
             self.note(TEMPLATE + u"level", name_of(l), at=l.Elevation * MM)
+        parts = self.doc.OwnerFamily.FamilyCategory.SubCategories
+        self.note(TEMPLATE + u"subcategories", u", ".join(sorted(name_of(c) for c in parts)))
         for v in sorted(self.all(DB.View), key=name_of):
             if not v.IsTemplate:
                 self.note(TEMPLATE + u"view, " + u"%s" % v.ViewType, name_of(v))
@@ -299,12 +311,29 @@ class Build(object):
 
     def make_parameters(self):
         rules = self.standards["parameters"]
-        for p in self.family["parameters"]:
-            self.start(3, p["name"])
-            new = self.fm.AddParameter(p["name"], forge(rules["groups"][p["group"]]["revit"]),
-                                       forge(rules["kinds"][p["kind"]]["revit"]), bool(p["instance"]))
-            self.params[p["name"]], self.kinds[p["name"]] = new, p["kind"]
-            self.fm.SetDescription(new, p["tooltip"])
+        group = lambda p: forge(rules["groups"][p["group"]]["revit"])
+        kind = lambda p: forge(rules["kinds"][p["kind"]]["revit"])
+        shared, ready = [p for p in self.family["parameters"] if p.get("shared")], {}
+        book = office.SharedFile(self.doc.Application, self.say)
+        try:
+            if shared:
+                self.start(3, u"the office's shared parameters")
+                ready = book.open([(p["name"], p["guid"], kind(p), p["tooltip"]) for p in shared])
+            for p in self.family["parameters"]:
+                self.start(3, p["name"])
+                if p.get("shared"):
+                    new = self.fm.AddParameter(ready[p["name"]][0], group(p), bool(p["instance"]))
+                else:
+                    new = self.fm.AddParameter(p["name"], group(p), kind(p), bool(p["instance"]))
+                    self.fm.SetDescription(new, p["tooltip"])
+                self.params[p["name"]], self.kinds[p["name"]] = new, p["kind"]
+        finally:
+            left = book.close()
+            if left:
+                self.refused.append({"call": u"Application.SharedParametersFilename", "error": left, "line": None, "step": self.step,
+                                     "why": u"In Manage > Shared Parameters, pick your own file again: %s" % (book.before or u"none was set")})
+        for p in shared:
+            self.attempt(u"shared parameter " + p["name"], lambda p=p: self.check_shared(p, ready[p["name"]][1], kind(p)))
         self.values = R.values(self.recipe, self.family, self.family["types"][0]["name"])
         for p in self.family["parameters"]:
             if p["name"] in self.values:
@@ -320,6 +349,13 @@ class Build(object):
         if about:
             self.item = u"Description"
             self.fm.Set(self.fm.get_Parameter(DB.BuiltInParameter.ALL_MODEL_DESCRIPTION), about)
+
+    def check_shared(self, p, mine, kind):
+        """is the parameter in the family the office's own? A schedule reads it by its id."""
+        off = office.differences(self.fm, p["name"], p["guid"], mine, kind)
+        self.shared.append({"name": p["name"], "guid": p["guid"], "kind": p["kind"], "different": off})
+        if off:
+            raise BuildError(u"'%s' is not the shared parameter that the recipe names: %s." % (p["name"], u", ".join(off)))
 
     def set(self, name, value):
         kind, p = self.kinds[name], self.params[name]
@@ -400,6 +436,11 @@ class Build(object):
         except Exception as ex:
             row["unread"] = first_line(ex)
             return True
+        for word in ("CanAssignFormula", "IsReadOnly", "UserModifiable"):
+            try:
+                row[word] = bool(getattr(now, word))
+            except Exception as ex:                  # nice to know, no more than that
+                row[word] = first_line(ex)
         return bool(row["text"] or row["determined"])
 
     # -------------------------------------------------------------- 4 and 5. planes and dimensions
@@ -483,7 +524,7 @@ class Build(object):
         for name in sorted(set(s["subcategory"] for s in self.family.get("solids", []))):
             self.start(6, name)
             style = styles[name]
-            c = have.get(name) or self.doc.Settings.Categories.NewSubcategory(parent, name)
+            c = have.get(name) or self.new_subcategory(parent, name)
             c.SetLineWeight(style["seen"], seen)
             if style["cut"]:
                 c.SetLineWeight(style["cut"], cut)
@@ -493,6 +534,16 @@ class Build(object):
                 raise BuildError(u"The pens of '%s' read back different from what was set." % name)
             self.sub[name] = c
             self.note(u"Subcategory", name, seen=style["seen"], cut=style["cut"] or 0)
+
+    def new_subcategory(self, parent, name):
+        """a category may have one built in that wasn't listed. Then making it is refused, and it is there after all."""
+        try:
+            return self.doc.Settings.Categories.NewSubcategory(parent, name)
+        except Exception as ex:
+            hit = [] if own_mistake(ex) else [c for c in parent.SubCategories if name_of(c) == name]
+            if not hit:
+                raise
+            return hit[0]
 
     def pattern(self, name):
         if name == u"Solid":
@@ -542,7 +593,8 @@ class Build(object):
         """an inner outline has to make a hole. Its volume shows it, whatever the faces look like."""
         if len(shape["loops"]) < 2 or [1 for loop in shape["loops"] for c in loop["corners"] if c["arc"]]:
             return
-        areas = [abs(area_of(R.corner_points(loop, self.at))) for loop in shape["loops"]]
+        areas = [abs(area_of(R.corner_points(loop, self.at))) if loop["circle"] is None else math.pi * loop["circle"] ** 2
+                 for loop in shape["loops"]]
         long = self.at[shape["between"][1]][1] - self.at[shape["between"][0]][1]
         want, now = (areas[0] - sum(areas[1:])) * long, self.look_at(name)["volume"]
         if abs(now - want) > 0.001 * want:
@@ -560,6 +612,9 @@ class Build(object):
         loops = DB.CurveArrArray()
         for loop in shape["loops"]:
             points, lines = R.corner_points(loop, self.at), DB.CurveArray()
+            if loop["circle"] is not None:           # one full circle. Revit makes two round faces of it
+                a, b = [[DB.XYZ.BasisX, DB.XYZ.BasisY, DB.XYZ.BasisZ][i] for i in flat_axes]
+                lines.Append(DB.Arc.Create(on_sketch(R.centre(loop, self.at)), loop["circle"] / MM, 0.0, 2 * math.pi, a, b))
             for i, c in enumerate(loop["corners"]):
                 a, b = points[i], points[(i + 1) % len(points)]
                 if c["arc"]:
@@ -580,18 +635,25 @@ class Build(object):
         """what Revit draws for a solid. If it draws nothing, as it may for a part that is hidden or shows only in finer
         views, it is asked for hidden shapes too."""
         look = self.shape_of(name, False)
-        return look if look["volume"] else self.shape_of(name, True)
+        if look["volume"]:
+            return look
+        look = self.shape_of(name, True)
+        if look["volume"]:
+            self.found_hidden.add(name)
+        return look
 
     def shape_of(self, name, hidden):
-        """{"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the
-        ends of every edge, "bulge": the same for the furthest points of every arc}."""
+        """{"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the ends of every edge, "bulge": the
+        same for the furthest points of every arc, "circles": [(mm along the solid, [centre, centre], radius)], "volume"}.
+        The two points where Revit cuts a circle are not corners."""
         s, shape, element = self.solids[name]
         k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
         options = DB.Options()
         options.ComputeReferences = True
         options.IncludeNonVisibleObjects = hidden
         options.DetailLevel = getattr(DB.ViewDetailLevel, str((s.get("detail") or [u"fine"])[-1]).capitalize())
-        out = {"faces": [], "points": [], "bulge": [], "volume": 0.0}
+        out = {"faces": [], "points": [], "bulge": [], "circles": [], "volume": 0.0}
+        rounds, cuts = {}, set()
         for g in element.get_Geometry(options) or []:
             if not isinstance(g, DB.Solid) or g.Volume <= 0:
                 continue
@@ -605,6 +667,13 @@ class Build(object):
                         out["faces"].append((axis, 1 if along > 0 else -1, mm * MM, f.Reference))
             for e in g.Edges:
                 c = e.AsCurve()
+                if isinstance(c, DB.Arc):
+                    m = c.Center
+                    m = [m.X * MM, m.Y * MM, m.Z * MM]
+                    key = tuple(rounded(v) for v in [m[k]] + [m[i] for i in flat_axes] + [c.Radius * MM])
+                    rounds.setdefault(key, []).append(c)
+                    if not c.IsBound:                # a whole circle in one edge has no ends
+                        continue
                 a, b = [[p.X * MM, p.Y * MM, p.Z * MM] for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
                 out["points"] += [a, b]
                 if isinstance(c, DB.Arc):
@@ -614,10 +683,20 @@ class Build(object):
                         p = [a[k]] * 3
                         p[flat_axes[0]], p[flat_axes[1]] = pair
                         out["bulge"].append(p)
+        for (along, u, v, radius), arcs in sorted(rounds.items()):
+            if not arcs[0].IsBound or sum(c.Length for c in arcs) * MM > 2 * math.pi * radius - NEAR:
+                out["circles"].append((along, [u, v], radius))
+                for du, dv in ((radius, radius), (-radius, -radius)):
+                    p = [along] * 3
+                    p[flat_axes[0]], p[flat_axes[1]] = u + du, v + dv
+                    out["bulge"].append(p)
+                cuts.update(tuple(rounded(v * MM) for v in (p.X, p.Y, p.Z)) for c in arcs if c.IsBound
+                            for p in (c.GetEndPoint(0), c.GetEndPoint(1)))
+        out["points"] = [p for p in out["points"] if tuple(rounded(v) for v in p) not in cuts]
         return out
 
     def solid_box(self, name, look):
-        if not look["points"]:
+        if not look["volume"]:
             raise BuildError(u"Revit gave no shape for '%s', so it can't be measured." % name)
         out, every = [], look["points"] + look["bulge"]
         for i in (0, 1, 2):
@@ -631,7 +710,7 @@ class Build(object):
         _, shape, _ = self.solids[name]
         out = [(u"%s/%s" % (name, side), shape["along"], way, at[plane][1], plane)
                for side, way, plane in zip(R.SIDES[shape["along"]], (-1, 1), shape["between"])]
-        for loop in shape["loops"]:
+        for loop in [l for l in shape["loops"] if l["circle"] is None]:
             points = R.corner_points(loop, at)
             n, area = len(points), area_of(points)
             if loop["hole"]:
@@ -654,6 +733,11 @@ class Build(object):
             faces = self.look_at(s["name"])["faces"]
             for key, axis, way, _, plane in sorted(f for f in self.facing(s["name"], self.at) if f[0]):
                 self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_face(faces, key, axis, way, plane))
+            _, shape, solid = self.solids[s["name"]]
+            for loop in [l for l in shape["loops"] if l["circle"] is not None]:
+                spot = self.attempt(loop["sides"][0]["id"], lambda: self.centre_of(loop, shape, solid))
+                for side in loop["sides"] if spot is not None else []:
+                    self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spot))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -665,8 +749,45 @@ class Build(object):
         faces.remove(hit[0])
         self.lock(axis, plane, hit[0][3], key)
 
-    def lock(self, axis, plane, other, key):
-        d = self.with_level([plane], lambda: self.make.NewAlignment(self.view(axis), self.reference(plane), other))
+    def centre_of(self, loop, shape, solid):
+        """the reference of a circle's centre, found through the circle in the solid's sketch."""
+        flat_axes, want = [R.AXES.index(a) for a in shape["flat"]], R.centre(loop, self.at)
+        hit = []
+        for e in [self.doc.GetElement(i) for i in solid.Sketch.GetAllElements()]:
+            c = e.GeometryCurve if isinstance(e, DB.CurveElement) else None
+            if isinstance(c, DB.Arc) and abs(c.Radius * MM - loop["circle"]) <= NEAR:
+                m = [v * MM for v in (c.Center.X, c.Center.Y, c.Center.Z)]
+                if max(abs(m[i] - v) for i, v in zip(flat_axes, want)) <= NEAR:
+                    hit.append(e)
+        if not hit:
+            raise BuildError(u"The circle was not found in the sketch, so its centre can't be locked.")
+        spot = hit[0].CenterPointReference
+        if spot is None:                             # by hand this is Center Mark Visible
+            hit[0].get_Parameter(DB.BuiltInParameter.ARC_CENTER_MARK).Set(1)
+            self.doc.Regenerate()
+            spot = hit[0].CenterPointReference
+            self.note(u"Center Mark Visible had to be turned on", loop["sides"][0]["id"])
+        if spot is None:
+            raise BuildError(u"Revit gives no reference for the centre of the circle.")
+        return spot
+
+    def lock_centre(self, shape, side, spot):
+        """in the view that looks at the circle, as a person would. Where Revit refuses, in the usual view."""
+        axis = shape["flat"][side["k"]]
+        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[shape["along"]]
+        if facing is not None:
+            try:
+                return self.lock(axis, side["plane"], spot, side["id"], facing)
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                first = first_line(ex)
+        self.lock(axis, side["plane"], spot, side["id"])
+        self.note(u"Locked in the usual view. " + (u"The view of the circle was refused: " + first if facing is not None
+                                                   else u"The template has no side view"), side["id"])
+
+    def lock(self, axis, plane, other, key, view=None):
+        d = self.with_level([plane], lambda: self.make.NewAlignment(view or self.view(axis), self.reference(plane), other))
         if not d.IsLocked:                           # the reference says an alignment is made locked
             d.IsLocked = True
         if not d.IsLocked:
@@ -855,6 +976,7 @@ class Build(object):
             if case["skipped"]:
                 row["skipped"] = case["skipped"]
                 continue
+            began = time.time()
             trial = DB.SubTransaction(self.doc)
             trial.Start()
             try:
@@ -869,6 +991,7 @@ class Build(object):
                 row["faults"].append(u"Revit couldn't build this size: " + first_line(ex))
             finally:
                 trial.RollBack()
+                row["seconds"] = round(time.time() - began, 2)
         self.start(13, u"putting the normal size back")
         self.doc.Regenerate()
         self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
@@ -898,7 +1021,7 @@ class Build(object):
             shown = solid.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM).AsInteger()
             self.check_visible(s, shown, params, numbers, faults)
             look = self.look_at(s["name"])
-            if not look["points"] and not shown:
+            if not look["volume"] and not shown:
                 hidden.append(s["name"])             # Revit may give no shape for a hidden part
                 continue
             size = self.solid_box(s["name"], look)
@@ -907,8 +1030,9 @@ class Build(object):
                 numbers[u"solid:%s:min %s" % (s["name"], axis)] = rounded(size[2 * i])
             spots.update(self.faces_now(s["name"], look, want, faults))
             spots.update(self.corners_now(s, shape, look, want, numbers, faults))
+            spots.update(self.circles_now(s["name"], shape, look, want, numbers, faults))
             goal = self.wanted_box(shape, want)
-            if [1 for l in shape["loops"] for side in l["sides"] if side["plane"] is None] and off_by(size, goal) > NEAR:
+            if [1 for l in shape["loops"] for side in l["sides"] if side["held_by"] != u"align"] and off_by(size, goal) > NEAR:
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
         for n, part in self.in_order(self.nested, "nested"):
@@ -996,11 +1120,39 @@ class Build(object):
                     out[side["id"]] = max(miss, worst[(hole, (i + 1) % n)][0])
         return out
 
+    def circles_now(self, name, shape, look, want, numbers, faults):
+        """{lock id: mm} for the centre of every round outline, and its radius. Each circle is paired with the nearest
+        measured one at both ends of the solid, and the worse end counts."""
+        out, loops = {}, [l for l in shape["loops"] if l["circle"] is not None]
+        middle = sum(self.solid_box(name, look)[2 * R.AXES.index(shape["along"]):][:2]) / 2.0
+        for upper in (False, True):
+            left = [(spot, radius) for along, spot, radius in look["circles"] if (along > middle) == upper]
+            if len(left) != len(loops):
+                faults.append(u"%s has %d circles at one end. It should have %d." % (name, len(left), len(loops)))
+                return {}
+            miss = lambda loop, c: max([abs(a - b) for a, b in zip(R.centre(loop, want), c[0])] + [abs(c[1] - loop["circle"])])
+            for _, i, c in sorted((miss(l, c), i, c) for i, l in enumerate(loops) for c in left):
+                if c not in left or (upper, i) in out:
+                    continue
+                left.remove(c)
+                out[(upper, i)] = c
+        spots = {}
+        for i, loop in enumerate(loops):
+            ends = [out[(upper, i)] for upper in (False, True)]
+            radius = max((c[1] for c in ends), key=lambda r: abs(r - loop["circle"]))
+            numbers[u"circle:%s:%sradius" % (name, u"hole %d:" % loop["hole"] if loop["hole"] else u"")] = rounded(radius)
+            if abs(radius - loop["circle"]) > NEAR:
+                faults.append(u"A circle of %s has a radius of %.3f mm. It should be %s." % (name, radius, flat(loop["circle"])))
+            for side in loop["sides"]:
+                goal = want[side["plane"]][1]
+                spots[side["id"]] = max((c[0][side["k"]] for c in ends), key=lambda v: abs(v - goal))
+        return spots
+
     def goals(self, at):
         """{lock id: where the thing it holds should be}, to tell the tests that moved it from those that didn't."""
         out = dict((l["id"], at[l["plane"]][1]) for l in R.locks(self.family) if l["plane"] != u"-")
         for s, shape, _ in self.in_order(self.solids, "solids"):
-            for loop in shape["loops"]:
+            for loop in [l for l in shape["loops"] if l["circle"] is None]:
                 points = [[rounded(v) for v in p] for p in R.corner_points(loop, at)]
                 for i, side in enumerate(loop["sides"]):
                     out[R.corner_id(s["name"], loop["hole"], i)] = points[i]
@@ -1127,11 +1279,12 @@ def undo(change):
 
 
 def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None, listen=None, trial=False, say=None,
-          stop=None):
+          stop=None, also=None):
     """build one family and return its report (poche_family_report). Never raises for a failed build.
     listen(transaction, list, names) writes Revit's own messages into the list (poche_family_listen). Without it Revit
     shows them in its own window. trial = build and test it, then undo it whatever happened. say(text) is told each
-    step as it starts. stop = why it must not be built: only the report is made."""
+    step as it starts. stop = why it must not be built: only the report is made. also(build) runs after a trial's tests,
+    before it is undone."""
     b, broke = None, None
     about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
     change = DB.Transaction(doc, "Poche: build " + name)
@@ -1150,6 +1303,9 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
         if b.stopped:
             raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
         if trial:
+            if also:
+                b.start(13, u"more to try")
+                also(b)
             b.start(13, u"undoing the trial")
             if not undo(change):
                 raise BuildError(u"The trial could not be undone.")
@@ -1182,5 +1338,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
     r["formulas"] = b.formulas if b else []
+    r["shared"] = b.shared if b else []
+    r["found_hidden"] = sorted(b.found_hidden) if b else []
     r["angles"] = angle_names(b) if b else []
     return r

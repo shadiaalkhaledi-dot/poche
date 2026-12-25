@@ -146,6 +146,11 @@ def arc_points(a, b, mid, steps=48):
             for k in range(steps + 1)]
 
 
+def arc_length(a, b, mid):
+    points, radius = arc_points(a, b, mid), length(sub(a, arc_centre(a, b, mid)))
+    return (len(points) - 1) * 2 * radius * math.asin(length(sub(points[1], points[0])) / (2 * radius))
+
+
 def outline(loop):
     """every corner of a loop, with arcs as short lines."""
     out, n = [], len(loop["v"])
@@ -273,6 +278,11 @@ def where(state, ref):
     if ref[0] == "inst":
         off = inner_offset(rec, ref[2])
         return None if off is None else (off[0], rec.point[off[0]] + off[1])
+    if ref[0] == "fill":
+        loop = rec.loops[ref[2]]
+        a, b = loop["v"][ref[3]], loop["v"][(ref[3] + 1) % len(loop["v"])]
+        level = [ax for ax in (0, 1, 2) if ax != main_axis(rec.n) and abs(a[ax] - b[ax]) < TOL]
+        return (level[0], a[level[0]]) if level and loop["mid"][ref[3]] is None else None
     if ref[0] in ("side", "cap", "rev"):
         for _, r, normal, origin in faces(rec):
             if r == ref and normal is not None:
@@ -411,7 +421,7 @@ def follow(state, note):
                 rec.end = v
             else:
                 rec.start = v
-        elif b[0] == "side":
+        elif b[0] in ("side", "fill"):
             loop = rec.loops[b[2]]
             n = len(loop["v"])
             for i in (b[3], (b[3] + 1) % n):
@@ -439,7 +449,7 @@ def follow(state, note):
         flat = [i for i in range(3) if i != main_axis(rec.n)]
         loose = 0
         for k, loop in enumerate(rec.loops):
-            for i in range(len(loop["v"])):
+            for i in range(0 if loop.get("circle") else len(loop["v"])):
                 loose += len([ax for ax in flat if ax not in corners_held.get((k, i), ())])
         if loose:
             rec.loose = True
@@ -508,8 +518,31 @@ def put(rec, p):
     rec.point = list(p)
 
 
+def exchange(state, rec, symbol, note):
+    """put another family in the place of a nested part. What stays is a guess: links by name, locks by kind of reference.
+    A test can make it lose either: state.swap_loses."""
+    note("whether a nested part's locks and links stay when another family takes its place", "The swap trial's report shows it")
+    old, new = rec.nested, state.elements[symbol.family].nested.copy()
+    new.current = symbol.type_id
+    lose = getattr(state, "swap_loses", None)
+    links = [(old.params[k[1][1]], state.assoc.pop(k)) for k in list(state.assoc) if k[0] == rec.id and k[1][0] == "nested"]
+    for inner, p in links:                           # all taken off first: the two families number their parameters alike
+        q = new.param_named(inner.name)
+        if lose != "links" and q is not None and q.instance and not q.formula and q.kind == inner.kind:
+            state.assoc[(rec.id, ("nested", q.id))] = p
+    rec.nested, rec.type, rec.name = new, symbol.id, symbol.name
+    if lose == "locks":
+        for d in state.all("Dimension"):
+            if d.sub == "align" and any(r[1] == rec.id for r in d.refs):
+                state.remove(d.id)
+
+
 def drive(state, note):
     """family parameters -> the settings of elements and nested parts linked to them."""
+    for (eid, key), pid in list(state.assoc.items()):
+        rec, symbol = state.elements.get(eid), state.elements.get(state.value(pid)) if key[1] == "ELEM_TYPE_PARAM" else None
+        if rec is not None and symbol is not None and rec.type != symbol.id:
+            exchange(state, rec, symbol, note)
     for (eid, key), pid in state.assoc.items():
         rec = state.elements.get(eid)
         if rec is None:
@@ -522,7 +555,7 @@ def drive(state, note):
                 inner.values[t.id][p.id] = v
             inner.unset.discard(p.id)
             inner.stale = True
-        else:
+        elif key[1] != "ELEM_TYPE_PARAM":
             rec.settings[key[1]] = v
 
 

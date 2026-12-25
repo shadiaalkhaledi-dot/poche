@@ -15,6 +15,7 @@ FORMAT = u"dlg-recipe/1"
 COVERED = ("format", "id", "standards", "version", "main", "sizes", "families")
 AXES = u"XYZ"
 SIDES = {u"X": (u"Left", u"Right"), u"Y": (u"Front", u"Back"), u"Z": (u"Bottom", u"Top")}
+GUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
 OPEN = (u"corners", u"none", u"arc")                 # held by nothing we know: judged by their corners
 
 try:
@@ -91,14 +92,12 @@ def not_built_yet(family):
     out = []
     if family["kind"] != "3d":
         out.append(u"2D families")
-    if [s for s in family.get("solids", []) for o in [s.get("profile")] + (s.get("holes") or []) if isinstance(o, dict)]:
-        out.append(u"round outlines")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
         out.append(u"turning parts")
-    if [p for p in family["parameters"] if p.get("shared")]:
-        out.append(u"shared parameters")
+    if [p for p in family["parameters"] if p.get("shared") and not GUID.match(p.get("guid") or u"")]:
+        out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
     return out
@@ -133,7 +132,7 @@ def reads(formula, names):
     longest = sorted(names, key=len, reverse=True)
     if not longest:
         return []
-    found = re.findall(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % u"|".join(re.escape(n) for n in longest),
+    found = re.findall(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % u"|".join(re.escape(n) for n in longest),
                        re.sub(r'"[^"]*"', u"", formula))
     return sorted(set(found))
 
@@ -196,7 +195,8 @@ def outline(solid, sizes=None):
     {"along", "between", "flat": the two other axes,
      "loops": [{"hole": 0 for the outside or the number of the hole,
                 "corners": [{"at": [plane, plane], "offset": [mm, mm], "loose", "arc": None or (radius in mm, centre)}],
-                "sides": [{"id": lock id, "plane": plane or None, "held_by", "k": the flat axis it sits across}]}]}
+                "sides": [{"id": lock id, "plane": plane or None, "held_by", "k": the flat axis it sits across}],
+                "circle": None or the radius in mm}]}. A circle has no corners, and its two "sides" are its centre.
     sizes = the recipe's sizes. Without them an arc has no radius."""
     name = solid["name"]
     if solid["kind"] == "box":
@@ -204,13 +204,18 @@ def outline(solid, sizes=None):
         corners = [(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])]
         sides = [(u"Front", y[0], 1), (u"Right", x[1], 0), (u"Back", y[1], 1), (u"Left", x[0], 0)]
         return {"along": u"Z", "between": solid["z"], "flat": [u"X", u"Y"], "loops": [{
-            "hole": 0, "corners": [{"at": list(c), "offset": [0, 0], "loose": False, "arc": None} for c in corners],
+            "hole": 0, "circle": None, "corners": [{"at": list(c), "offset": [0, 0], "loose": False, "arc": None} for c in corners],
             "sides": [{"id": u"%s/%s" % (name, side), "plane": plane, "held_by": u"align", "k": k} for side, plane, k in sides]}]}
     if solid["kind"] != "extrusion":
         raise RecipeError(u"'%s' is a %s. The engine builds boxes and extrusions." % (name, solid["kind"]))
     flat = [a for a in AXES if a != solid["along"]]
     loops = []
     for hole, profile in enumerate([solid["profile"]] + (solid.get("holes") or [])):
+        if isinstance(profile, dict):
+            loops.append({"hole": hole, "corners": [], "circle": sizes[profile["radius"]]["value"] if sizes else 0.0, "sides": [
+                {"id": u"%s/%scentre %s" % (name, u"hole %d " % hole if hole else u"", a), "plane": profile["centre"][a.lower()],
+                 "held_by": u"centre", "k": k} for k, a in enumerate(flat)]})
+            continue
         corners = []
         for c in profile:
             arc = c.get("arc")
@@ -224,13 +229,18 @@ def outline(solid, sizes=None):
             sides.append({"id": u"%s/%sside %d" % (name, u"hole %d " % hole if hole else u"", i + 1),
                           "plane": c["at"][shared[0]] if shared else None, "k": shared[0] if shared else None,
                           "held_by": u"arc" if c["arc"] else u"align" if shared else u"corners"})
-        loops.append({"hole": hole, "corners": corners, "sides": sides})
+        loops.append({"hole": hole, "corners": corners, "sides": sides, "circle": None})
     return {"along": solid["along"], "between": solid["between"], "flat": flat, "loops": loops}
 
 
 def corner_points(loop, at):
     """the corners of one loop in mm, on the two flat axes."""
     return [[at[c["at"][k]][1] + c["offset"][k] for k in (0, 1)] for c in loop["corners"]]
+
+
+def centre(loop, at):
+    """the centre of a round loop in mm, on the two flat axes."""
+    return [at[side["plane"]][1] for side in loop["sides"]]
 
 
 def arc_middle(a, b, arc, flat):
@@ -270,6 +280,8 @@ def arc_reach(a, middle, b):
 def reach(shape, at):
     """[[low, high], [low, high]] of the whole outline on the two flat axes, arcs included."""
     loop = shape["loops"][0]
+    if loop["circle"] is not None:
+        return [[v - loop["circle"], v + loop["circle"]] for v in centre(loop, at)]
     points = corner_points(loop, at)
     every = list(points)
     for i, c in enumerate(loop["corners"]):
@@ -298,6 +310,9 @@ def locks(family):
         for side, plane in zip(SIDES[shape["along"]], shape["between"]):
             add(u"%s/%s" % (s["name"], side), plane, u"align", shape["along"])
         for loop in shape["loops"]:
+            if loop["circle"] is not None:
+                for side in loop["sides"]:
+                    add(side["id"], side["plane"], side["held_by"], shape["flat"][side["k"]])
             for i, (c, side) in enumerate(zip(loop["corners"], loop["sides"])):
                 if c["loose"]:
                     add(corner_id(s["name"], loop["hole"], i), None, u"none")

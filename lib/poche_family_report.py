@@ -128,6 +128,9 @@ def as_text(r):
     if r["cases"]:
         bad = [c for c in r["cases"] if c.get("faults")]
         out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
+        took = [c["seconds"] for c in r["cases"] if c.get("seconds") is not None]
+        if took:
+            out.append(u"Each size took %.1f seconds on average, %.1f at most." % (sum(took) / len(took), max(took)))
         for c in bad:
             out.append(u"- " + c["name"])
             out += [u"    " + text_of(f) for f in c["faults"][:8]]
@@ -149,6 +152,14 @@ def as_text(r):
                 u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    if r.get("unused"):
+        out += [u"", u"LOADED BUT NOT USED, take out before you save: %s" % u", ".join(r["unused"])]
+    if r.get("found_hidden"):
+        out += [u"", u"MEASURED ONLY WHEN HIDDEN SHAPES WERE ASKED FOR: %s" % u", ".join(r["found_hidden"])]
+    if r.get("shared"):
+        out += [u"", u"OFFICE SHARED PARAMETERS (%d)" % len(r["shared"])]
+        out += [u"- %s: %s" % (s["name"], u", ".join(s["different"]) or u"read back by its id, and the same as the recipe says")
+                for s in r["shared"]]
     odd = [f for f in r.get("formulas") or [] if not f["determined"] or not f["text"]]
     if odd:
         out += [u"", u"FORMULAS THAT REVIT GIVES BACK DIFFERENTLY"]

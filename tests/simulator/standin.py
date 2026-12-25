@@ -292,6 +292,8 @@ class Sim(object):
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None
         self.drops = None                   # drops(parameter) = "gone" or "keeps its text" when Revit drops a new formula
         self.unseen = None                  # unseen(element, hidden shapes asked for) = True when a solid gives no shape
+        self.shared_file = u"X:\\made up\\office parameters.txt"      # Revit's own setting, one for the whole program
+        self.shared_groups = {}             # {file: {group: {name: id}}}
         self.windows = []                   # what Revit showed in its own window
         self.posted = []                    # [(severity, text)] at the next Commit
         self.window = "cancel"              # what the person presses when nobody listens: cancel or remove constraints

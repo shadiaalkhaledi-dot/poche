@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """A made-up recipe and just enough of a standards file, so the engine can be tested without any project files.
 A bracket (a plate and an arm) and a panel that holds two of them. It uses every kind of plane rule."""
+import json
 
 
 def size(value, low, high):
@@ -118,6 +119,45 @@ def tube():
         dict(look, name="Cap", kind="extrusion", along="Z", between=["Ref. Level", "Plate_Top"],
              profile=[fixed(-30, 10, arc={"radius": "Cap Radius", "centre": "-Y"}), fixed(30, 10), fixed(30, 0), fixed(-30, 0)])]
     bracket["locks"] = [{"id": "Cap/*", "open": True, "reason": "made up"}]
+    return r
+
+
+def bolted():
+    """the bracket with a round bolt through a round hole in its plate. Both move with a plane."""
+    r = recipe()
+    bracket = r["families"][0]
+    r["families"] = [bracket]
+    r["main"] = bracket["name"]
+    fixed = lambda v: {"kind": "length", "value": v, "source": "made up"}
+    r["sizes"].update({"Bolt Edge": size(20, 15, 30), "Hole Radius": fixed(6), "Bolt Radius": fixed(5)})
+    bracket["parameters"].append(param("Bolt Edge"))
+    bracket["planes"] += [
+        {"name": "Bolt_Centre", "axis": "X", "from": "Plate_Right", "direction": -1, "distance": "Bolt Edge"},
+        {"name": "Bolt_Level", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Bolt Edge"}]
+    round_one = lambda radius: {"centre": {"x": "Bolt_Centre", "z": "Bolt_Level"}, "radius": radius}
+    look = {"kind": "extrusion", "along": "Y", "subcategory": "Sample Metal", "material": "Metal Finish"}
+    corner = lambda x, z: {"x": x, "z": z}
+    bracket["solids"] = [
+        dict(look, name="Plate", between=["Plate_Front", "Center (Front/Back)"],
+             profile=[corner("Plate_Left", "Ref. Level"), corner("Plate_Right", "Ref. Level"),
+                      corner("Plate_Right", "Plate_Top"), corner("Plate_Left", "Plate_Top")],
+             holes=[round_one("Hole Radius")]),
+        dict(look, name="Bolt", between=["Arm_Front", "Center (Front/Back)"], profile=round_one("Bolt Radius"))]
+    bracket["locks"] = [{"id": i, "open": True, "reason": "made up"} for i in ("Plate/*", "Bolt/*")]
+    return r
+
+
+IDS = {"Plate_Height": "01234567-89ab-4cde-8f01-23456789abcd", "Metal_Finish": "11234567-89ab-4cde-8f01-23456789abcd"}
+
+
+def with_shared():
+    """the two families with two sizes as shared parameters. The names and the ids are made up."""
+    text = json.dumps(recipe()).replace("Plate Height", "Plate_Height").replace("Metal Finish", "Metal_Finish")
+    r = json.loads(text)
+    for f in r["families"]:
+        for p in f["parameters"]:
+            if p["name"] in IDS:
+                p.update(shared=True, guid=IDS[p["name"]])
     return r
 
 
