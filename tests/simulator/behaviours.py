@@ -1006,6 +1006,12 @@ def _(sim, e, options):
         return sim.make("GeometryElement", _items=[sim.make("GeometryInstance", _text="nested")])
     if rec.cls in CURVES:
         return sim.make("GeometryElement", _items=[curve(sim, "Line" if rec.mid is None else "Arc", rec.a, rec.b, rec.mid, rec.id)])
+    if rec.cls == "FilledRegion":
+        sim.note("whether a filled region gives its edges with references a lock takes, and whether the fill then follows",
+                 "The first 2D family that asks Revit shows it")
+        return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=[], _volume=0.0, _edges=[
+            (loop["v"][i], loop["v"][(i + 1) % len(loop["v"])], loop["mid"][i], ("fill", rec.id, k, i) if options._refs else None)
+            for k, loop in enumerate(rec.loops) for i in range(len(loop["v"]))])])
     if rec.cls not in SOLIDS:
         raise NotKnown("the geometry of a " + rec.cls)
     faces = [sim.make(kind, _n=n, _o=at, _ref=ref if options._refs else None) for kind, ref, n, at in M.faces(rec)]
@@ -1016,7 +1022,8 @@ def _(sim, e, options):
 rule("get", "Solid.Volume", label="reference")(lambda sim, s: s._volume)
 rule("get", "Solid.Faces", label="reference")(lambda sim, s: sim.make("FaceArray", _items=s._faces))
 rule("get", "Solid.Edges", label="reference")(lambda sim, s: sim.make("EdgeArray", _items=[
-    sim.make("Edge", _a=a, _b=b, _mid=mid) for a, b, mid in s._edges]))
+    sim.make("Edge", _a=e[0], _b=e[1], _mid=e[2], _ref=e[3] if len(e) > 3 else None) for e in s._edges]))
+rule("get", "Edge.Reference", label="assumed")(lambda sim, e: e._ref and sim.make("Reference", _ref=e._ref))
 rule("call", "Edge.AsCurve", label="reference")(
     lambda sim, e: curve(sim, "Line" if e._mid is None else "Arc", e._a, e._b, e._mid, owner=0))
 rule("get", "PlanarFace.FaceNormal", label="reference")(lambda sim, f: sim.xyz(f._n))
