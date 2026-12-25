@@ -145,6 +145,12 @@ def as_text(r):
                 u"" if moved is None else u", it had to move in %d" % moved if moved else u", it never has to move",
                 u"" if l["held"] == l["tests"] else u", worst %.3f mm" % l["worst"] if l["worst"] > 0.01 else
                 u", the rest could not be measured"))
+    odd = [f for f in r.get("formulas") or [] if not f["determined"] or not f["text"]]
+    if odd:
+        out += [u"", u"FORMULAS THAT REVIT GIVES BACK DIFFERENTLY"]
+        out += [u"- %s, %s: text '%s', determined by formula: %s, value %s%s" % (
+            f["name"], f["when"], f["text"], u"yes" if f["determined"] else u"no", f["value"],
+            u". It could not be read: " + f["unread"] if f.get("unread") else u"") for f in odd]
     if r.get("learned"):
         out += [u"", u"WHAT REVIT ANSWERED"]
         for q in r["learned"]:

@@ -67,8 +67,16 @@ try:
     CALLS, TEMPLATES = simulate.data()
 
     # ---- 2. the button
-    def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB):
-        """click the button and answer its windows in order. Returns (everything it showed, finished family)."""
+    def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB,
+              trials=False):
+        """click the button and answer its windows in order. Returns (everything it showed, finished family).
+        trials = with the two small trials switched on, which Revit has answered and the button now leaves out."""
+        button = BUTTON
+        if trials:
+            with io.open(BUTTON, encoding="utf-8") as f:
+                text = f.read()
+            assert text.count("TRY_HOLLOW, TRY_ROUND = False, False") == 1
+            button = put("trials", "script.py", text.replace("TRY_ROUND = False, False", "TRY_ROUND = True, True"))
         home = tempfile.mkdtemp(dir=work)
         for folder, name, content in files:
             put(os.path.join(home, "Downloads" if folder == "downloads" else folder), name, content)
@@ -99,7 +107,7 @@ try:
         keep = os.environ.get("HOME"), os.environ.get("USERPROFILE")
         os.environ["HOME"] = os.environ["USERPROFILE"] = home
         try:
-            result = hosts.run_script(BUTTON, sim, [lib], watch=os.path.join(lib, "poche_family_engine.py"),
+            result = hosts.run_script(button, sim, [lib], watch=os.path.join(lib, "poche_family_engine.py"),
                                       modules={"pyrevit": pyrevit, "poche_dialogs": dialogs, "poche_ui": ui})
         finally:
             for name, v in zip(("HOME", "USERPROFILE"), keep):
@@ -121,8 +129,9 @@ try:
     shown, page, files, _ = press([0, panel["name"], True], loaded)
     assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 5, page
 
-    # the hollow tube is tried before the inner family only, and leaves nothing behind
-    page = press([0, bracket["name"], True])[1]
+    # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
+    assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
+    page = press([0, bracket["name"], True], trials=True)[1]
     assert "the inner outline makes a hole, and the wall kept its thickness in all 11 test sizes" in page, page
     assert not [n for n in ("Tube Wall", "Tube_Top") if n in [getattr(e, "name", "") for e in finished.elements.values()] + [
         p.name for p in finished.params.values()]]
@@ -146,14 +155,14 @@ try:
         with io.open(path, "w", encoding="utf-8") as f:
             f.write(text.replace(old, new))
         return other
-    page = press([0, bracket["name"], True], lib=changed("def tube(category", "def tube(nothing, category"))[1]
+    page = press([0, bracket["name"], True], lib=changed("def tube(category", "def tube(nothing, category"), trials=True)[1]
     assert "the trial itself failed" in page and "all 12 test sizes passed" in page, page[:3000]
 
     # and nothing is built on a trial that can't be undone
     for old, new, words in (("return out, undone\n\n\ndef one(", "return out, False\n\n\ndef one(", "The test questions"),
                             ("return out, undone\n\n\ndef round_hole(", "return out, False\n\n\ndef round_hole(", "round hole"),
                             ('"undone": r["break"]["undone"] if r["break"] else True', '"undone": False', "hollow tube")):
-        page, files, state = press([0, bracket["name"], True], lib=changed(old, new))[1:]
+        page, files, state = press([0, bracket["name"], True], lib=changed(old, new), trials=True)[1:]
         assert words in page and "could not be undone, so nothing was built" in page and len(files) == 2, page[:2000]
         assert "Close it without saving" in page and not state.all("Extrusion"), page[:2000]
 
@@ -179,7 +188,7 @@ try:
                 sim.posted = [("Error", "Constraints are not satisfied.")]
         sim.deny = post
         seen.append(sim)
-    page = press([0, bracket["name"], True], prepare=grumbles)[1]
+    page = press([0, bracket["name"], True], prepare=grumbles, trials=True)[1]
     assert "all 12 test sizes passed" in page and not seen[0].windows, seen[0].windows
 
     # Revit dies in the middle: the progress file says where. A folder that can't be written to stops nothing

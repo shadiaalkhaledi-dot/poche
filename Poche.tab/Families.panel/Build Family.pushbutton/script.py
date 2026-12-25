@@ -23,7 +23,7 @@ import poche_family_run as run
 import poche_ui as ui
 
 SEC = "families"                                     # Verdigris
-TRY_HOLLOW, TRY_ROUND = True, True                   # two small trials before the first family. False skips one
+TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc

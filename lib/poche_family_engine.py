@@ -6,13 +6,14 @@
 Order: type, parameters, planes, dimensions, subcategories, solids, locks, nested parts, visibility,
 formulas, types, tests. Any error undoes everything and the report says where it broke. Where Revit refuses
 one dimension, lock, link or nested part, the build carries on to the end to learn what else it refuses, and
-is undone then. A part that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython 2.7) and in the Revit
-simulator (tests/simulator), so it has no special case for either.
+is undone then. A part or a formula that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython
+2.7) and in the Revit simulator (tests/simulator), so it has no special case for either.
 
 NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Family.FamilyCategory  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
   FamilyManager: NewType RenameCurrentType CurrentType Types AddParameter SetDescription Set SetFormula
-    CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter
+    CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter get_Parameter
+  FamilyParameter: Formula IsDeterminedByFormula     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
@@ -31,7 +32,7 @@ import poche_family_recipe as R
 import poche_family_report as report
 from poche_names import name_of
 
-VERSION = u"2"
+VERSION = u"3"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -121,6 +122,8 @@ class Build(object):
         self.stopped = []                            # what Revit refused while the build carried on
         self.kept = []                               # [(what, element, how it holds)] to check again at the very end
         self.said = []                               # Revit's own messages, when the caller listens for them
+        self.formulas = []                           # what Revit gives back for every formula, each time one goes in
+        self.answers = {}                            # {test size: {formula parameter: what Revit makes of it in the empty family}}
         self.level_way = 0                           # which of the two references of the level works
         self.say = None                              # say(text) notes where the build is, in case Revit dies
 
@@ -355,13 +358,48 @@ class Build(object):
             for p in todo:
                 self.item = u"%s = %s" % (p["name"], p["formula"])
                 self.fm.SetFormula(self.params[p["name"]], p["formula"])
+                self.look_back(p, u"in the empty family")
             answers = dict((p["name"], self.read(p["name"])) for p in todo)
+            self.ask_answers(todo)
         finally:
             trial.RollBack()
         for p in todo:
             self.item = p["name"]
             self.set(p["name"], answers[p["name"]])
         self.values.update(answers)
+
+    def ask_answers(self, todo):
+        """what every formula gives at every test size, before anything is drawn. The tests compare with it, so a
+        formula that Revit drops later is noticed whatever Revit says about it."""
+        for case in R.cases(self.recipe, self.family):
+            if case["skipped"]:
+                continue
+            self.item = u"answers for " + case["name"]
+            sizes = R.values(self.recipe, self.family, case["type"])
+            sizes.update(case["set"])
+            try:
+                for name in [p["name"] for p in self.family["parameters"] if p["name"] in sizes and p["kind"] != u"text"]:
+                    self.set(name, sizes[name])
+                self.doc.Regenerate()
+                self.answers[case["name"]] = dict((p["name"], self.read(p["name"])) for p in todo)
+            except Exception as ex:                  # the test of this size will say what is wrong with it
+                if own_mistake(ex):
+                    raise
+                self.note(u"No formula answers for " + case["name"], first_line(ex))
+
+    def look_back(self, p, when):
+        """write down what Revit gives back for a formula that has just gone in. False when Revit no longer has it.
+        Looking must never stop a build: if it can't be read, the tests decide."""
+        row = {"name": p["name"], "when": when, "asked": p["formula"], "text": u"", "determined": False, "value": None}
+        self.formulas.append(row)
+        try:
+            row["value"] = rounded(self.read(p["name"]))
+            now = self.fm.get_Parameter(p["name"])
+            row["text"], row["determined"] = now.Formula or u"", bool(now.IsDeterminedByFormula)
+        except Exception as ex:
+            row["unread"] = first_line(ex)
+            return True
+        return bool(row["text"] or row["determined"])
 
     # -------------------------------------------------------------- 4 and 5. planes and dimensions
     def make_planes(self):
@@ -538,12 +576,19 @@ class Build(object):
         return out[u"X"] + out[u"Y"] + out[u"Z"]
 
     def look_at(self, name):
-        """what Revit draws for a solid: {"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the
+        """what Revit draws for a solid. If it draws nothing, as it may for a part that is hidden or shows only in finer
+        views, it is asked for hidden shapes too."""
+        look = self.shape_of(name, False)
+        return look if look["volume"] else self.shape_of(name, True)
+
+    def shape_of(self, name, hidden):
+        """{"faces": [(axis, direction, mm, reference)], "points": [[x, y, z] mm] at the
         ends of every edge, "bulge": the same for the furthest points of every arc}."""
         s, shape, element = self.solids[name]
         k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
         options = DB.Options()
         options.ComputeReferences = True
+        options.IncludeNonVisibleObjects = hidden
         options.DetailLevel = getattr(DB.ViewDetailLevel, str((s.get("detail") or [u"fine"])[-1]).capitalize())
         out = {"faces": [], "points": [], "bulge": [], "volume": 0.0}
         for g in element.get_Geometry(options) or []:
@@ -764,13 +809,22 @@ class Build(object):
     def make_formulas(self):
         for p in R.formulas(self.family):
             self.start(11, u"%s = %s" % (p["name"], p["formula"]))
-            self.fm.SetFormula(self.params[p["name"]], p["formula"])
-            if not self.params[p["name"]].IsDeterminedByFormula:
-                raise BuildError(u"Revit took the formula of '%s' but didn't keep it." % p["name"])
-            self.note(u"Formula", p["name"], value=self.read(p["name"]))
+            self.attempt(self.item, lambda: self.put_formula(p))
         self.start(11, u"checking that nothing moved")
         self.doc.Regenerate()
-        self.check_planes(self.read_all(), u"after the formulas")
+        self.attempt(self.item, lambda: self.check_planes(self.read_all(), u"after the formulas"))
+
+    def put_formula(self, p):
+        """Revit doesn't call every formula 'determined by formula': "Plate Height / 2" went in on 2026-12-25 and that
+        flag stayed off. So the text of the formula counts too, and the tests compare what it gives at every size."""
+        self.fm.SetFormula(self.params[p["name"]], p["formula"])
+        if not self.look_back(p, u"in the built family"):
+            self.doc.Regenerate()
+            self.fm.SetFormula(self.fm.get_Parameter(p["name"]), p["formula"])
+            if not self.look_back(p, u"in the built family, set again"):
+                raise BuildError(u"Revit took the formula of '%s' twice but didn't keep it. Its text is empty and its value is "
+                                 u"%s." % (p["name"], flat(self.read(p["name"]))))
+        self.note(u"Formula", p["name"], value=self.read(p["name"]))
 
     def make_types(self):
         first = self.fm.CurrentType
@@ -817,7 +871,7 @@ class Build(object):
                 trial.RollBack()
         self.start(13, u"putting the normal size back")
         self.doc.Regenerate()
-        self.check_planes(self.values, u"after the tests")
+        self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
 
     def measure(self, case, row, table):
         """every number the format names for one case, and a fault for each that is off."""
@@ -828,6 +882,9 @@ class Build(object):
         for name, v in sorted(case["set"].items()):
             if abs(params[name] - v) > NEAR:
                 faults.append(u"%s was set to %s but is %s." % (name, flat(v), flat(params[name])))
+        for name, v in sorted(self.answers.get(case["name"], {}).items()):
+            if abs(params[name] - v) > NEAR:
+                faults.append(u"%s is %s. Its formula gives %s at this size." % (name, flat(params[name]), flat(v)))
         want = R.planes(self.family, self.standards, params)
         for name in sorted(want):
             now = self.where(name)
@@ -1122,5 +1179,6 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
+    r["formulas"] = b.formulas if b else []
     r["angles"] = angle_names(b) if b else []
     return r

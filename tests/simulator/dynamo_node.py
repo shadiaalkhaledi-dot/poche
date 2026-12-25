@@ -20,7 +20,7 @@ BUILD_FILE_BASE64 = "@@RECIPE_JSON_BASE64@@"
 FAMILY_NAME_BASE64 = "@@FAMILY_NAME@@"
 REPORT_FOLDER = "DLG Revit Reports"                  # made inside your Documents folder
 
-TRY_HOLLOW, TRY_ROUND = True, True                   # two small trials before the first family. False skips one
+TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 
 import os, sys, time
 
