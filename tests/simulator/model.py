@@ -6,6 +6,7 @@ Everything about how locks and dimensions follow is "assumed" until a Revit buil
 it, and the run says so. Where two rules fight, or something has no rule, it raises NotKnown.
 Lengths are in feet and angles in radians, as inside Revit.
 """
+import copy
 import math
 import pickle
 
@@ -400,7 +401,8 @@ def _solve(rows, pos, fixed):
 # ------------------------------------------------------------------ locks
 def follow(state, note):
     """move every locked face, line and nested part to its plane."""
-    held, arcs = {}, {}
+    held, arcs, rounds = {}, {}, {}                          # rounds: {arc: {axis: where its centre is held}}
+    old = dict((r.id, copy.deepcopy(r.loops)) for r in state.all("FilledRegion"))
     for d in state.all("Dimension"):
         if d.sub != "align" or not d.locked:
             continue
@@ -434,6 +436,10 @@ def follow(state, note):
                     loop["v"][i][axis] = pos
                     rec.moved = True
         elif b[0] == "centre":                       # a circle moves whole
+            if b[2] is None and rec.mid is not None:         # an arc held by its ends as well: its middle is worked out after
+                arcs.setdefault(rec.id, (list(rec.a), list(rec.b), list(rec.mid)))
+                rounds.setdefault(rec.id, {})[axis] = pos
+                continue
             by = pos - centre_now(rec, b[2])[axis]
             for p in rec.circle if b[2] is None else rec.loops[b[2]]["v"] + rec.loops[b[2]]["mid"]:
                 p[axis] += by
@@ -441,13 +447,27 @@ def follow(state, note):
             for end in (rec.a, rec.b):
                 end[axis] = pos
         elif b[0] == "end":
-            if rec.mid is not None:
+            if getattr(rec, "mid", None) is not None:
                 arcs.setdefault(rec.id, (list(rec.a), list(rec.b), list(rec.mid)))
-            (rec.b if b[2] else rec.a)[axis] = pos
+            spot = ends(state, b[1])[b[2]]
+            if getattr(rec, "owner", None):
+                n = len(state.elements[rec.owner].loops[rec.loop]["v"])
+                held.setdefault(rec.owner, {}).setdefault((rec.loop, (rec.side + b[2]) % n), set()).add(axis)
+                state.elements[rec.owner].moved = abs(spot[axis] - pos) > TOL or getattr(state.elements[rec.owner], "moved", False)
+            spot[axis] = pos
         else:
             raise NotKnown("a lock on a %s" % b[0])
     for eid, before in arcs.items():
-        bend_again(state, state.elements[eid], before, note)
+        bend_again(state, state.elements[eid], before, note, rounds.get(eid))
+    for rec in [state.elements[i] for i in held if state.elements[i].cls == "FilledRegion"]:
+        for k, loop in enumerate(rec.loops):
+            was = old[rec.id][k]
+            for i, mid in enumerate(loop["mid"]):
+                if mid is not None:                          # the arc in a fill, as a drawn one
+                    j = (i + 1) % len(loop["v"])
+                    arc = Rec("DetailArc", a=loop["v"][i], b=loop["v"][j], mid=mid, view_n=rec.n)
+                    bend_again(state, arc, (was["v"][i], was["v"][j], was["mid"][i]), note)
+                    loop["mid"][i] = arc.mid
     for eid, corners_held in held.items():
         rec = state.elements[eid]
         if not getattr(rec, "moved", False):
@@ -473,13 +493,30 @@ def centre_now(rec, loop):
     return arc_centre(a, b, mid)
 
 
-def bend_again(state, rec, before, note):
+def ends(state, eid):
+    """the two ends of a drawn line, or of a line in a sketch, to read or to move."""
+    rec = state.elements[eid]
+    if getattr(rec, "owner", None):
+        v = state.elements[rec.owner].loops[rec.loop]["v"]
+        return v[rec.side], v[(rec.side + 1) % len(v)]
+    return rec.a, rec.b
+
+
+def bend_again(state, rec, before, note, held=None):
     """a drawn arc whose ends moved keeps its radius and its side (assumed)."""
     a, b, mid = before
     if max(length(sub(rec.a, a)), length(sub(rec.b, b))) <= TOL:
         return
     note("whether an arc keeps its radius when both its ends move with their planes", "The first 2D family with an arc shows it")
     if state.stiff_arcs:
+        return
+    if held:
+        chord = sub(rec.b, rec.a)                            # the centre lies square to the middle of the chord
+        half, way = [(rec.a[i] + rec.b[i]) / 2.0 for i in range(3)], unit(cross(rec.view_n, chord))
+        axis, pos = max(held.items(), key=lambda h: abs(way[h[0]]))
+        c = [half[i] + way[i] * (pos - half[axis]) / way[axis] for i in range(3)]
+        out = unit(sub(half, c))
+        rec.mid = [c[i] + out[i] * length(sub(rec.a, c)) for i in range(3)]
         return
     radius, chord = length(sub(a, arc_centre(a, b, mid))), sub(rec.b, rec.a)
     half = length(chord) / 2.0

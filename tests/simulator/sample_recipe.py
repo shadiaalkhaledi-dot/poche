@@ -202,6 +202,35 @@ def round_drawing():
     return r
 
 
+def hatched_drawing():
+    """the rounded section with fills: a hollow square, a skin with a slanted end, and a clip with a round corner that
+    lies in front of the rest. A dashed arc swings round a point, and its radius follows a size."""
+    r = round_drawing()
+    square, section, corner = r["families"][0], r["families"][1], lambda x, y: {"x": x, "y": y}
+    zero, face = "Center (Left/Right)", "Center (Front/Back)"
+    square["parameters"] += [param("Square Wall"), param("Inner Formula", instance=True, group="Other", formula="Square Size - 2 * Square Wall")]
+    square["planes"] += [{"pair": ["Inner_Left", "Inner_Right"], "axis": "X", "centred_on": zero, "size": "Inner Formula"},
+                         {"pair": ["Inner_Front", "Inner_Back"], "axis": "Y", "centred_on": face, "size": "Inner Formula"}]
+    ring = lambda a: [corner(a + "_Left", a + "_Front"), corner(a + "_Right", a + "_Front"), corner(a + "_Right", a + "_Back"),
+                      corner(a + "_Left", a + "_Back")]
+    square["fills"] = [{"name": "Tube Wall", "outline": ring("Square"), "holes": [ring("Inner")], "fill_type": "Sample Hatch"}]
+    at = lambda name, axis, start, by: {"name": name, "axis": axis, "from": start, "direction": 1, "distance": by}
+    section["parameters"] += [param("Clip Leg"), param("Clip Depth"), param("Swing Formula", instance=True, group="Other", formula="Length / 2")]
+    section["planes"] += [at("Clip_Right", "X", "Skin_Cut", "Clip Leg"), at("Clip_Back", "Y", face, "Clip Depth"),
+                          at("Swing_Right", "X", "Tube_Across", "Swing Formula"), at("Swing_Back", "Y", face, "Swing Formula")]
+    section["fills"] = [
+        {"name": "Clip", "front": 1, "fill_type": "Sample Tone", "visible": "Show Swing", "detail": ["medium", "fine"], "outline": [
+            corner("Fillet_Right", face), corner("Clip_Right", face), corner("Clip_Right", "Clip_Back"), corner("Skin_Cut", "Clip_Back"),
+            dict(corner("Skin_Cut", "Fillet_Back"), arc={"radius": "Fillet", "centre": "+Y"})]},
+        {"name": "Skin", "fill_type": "Sample Hatch", "outline": [
+            corner(zero, face), corner("Skin_Cut", face), corner("Skin_Cut", "Skin_Back"), corner("Skin_Mitre", "Skin_Back")]}]
+    section["lines"].append({
+        "name": "Leaf Swing", "from": corner("Swing_Right", face), "to": corner("Tube_Across", "Swing_Back"),
+        "arc": {"about": corner("Tube_Across", face)}, "subcategory": "Sample Swing"})
+    r["sizes"].update({"Square Wall": size(6, 3, 10), "Clip Leg": size(40, 30, 60), "Clip Depth": size(35, 25, 45)})
+    return r
+
+
 def door():
     """a leaf in a wall. The template brings the wall, its opening and the planes at the opening's sides."""
     leaf = {"name": "DOR_Sample Leaf", "kind": "3d", "category": "Doors", "template": "Metric Generic Model.rft",
@@ -284,5 +313,8 @@ def standards():
             "parameters": {"kinds": dict((k, {"revit": v}) for k, v in kinds.items()),
                            "groups": dict((k, {"revit": v}) for k, v in groups.items())},
             "object_styles": {"categories": {"Doors": {"subcategories": {"Panel": style(2, 3)}}, "Detail Items": {"subcategories": {
-                "Sample Cut": style(6, None), "Sample Swing": dict(style(1, None), pattern="Dash")}}, "Generic Models": {"subcategories": {
+                "Sample Cut": style(6, None), "Sample Swing": dict(style(1, None), pattern="Dash")}, "fill_types": {
+                    "Sample Hatch": {"colour": [90, 90, 90], "grids": [
+                        {"angle": 45, "spacing": 3}, {"angle": 45, "spacing": 3, "across": 0.8}]},
+                    "Sample Tone": {"colour": [230, 230, 230], "background": [230, 230, 230]}}}, "Generic Models": {"subcategories": {
                 "Sample Metal": style(5, 5), "Sample Panel": style(1, 5)}}}}}

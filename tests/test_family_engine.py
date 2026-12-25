@@ -94,6 +94,7 @@ if simulate.data_folder() is None:
     sys.exit(0)
 import build_family
 import compare
+import model as M
 
 clean = build_family.build_all(recipe, standards)
 for name, r in clean:
@@ -169,9 +170,9 @@ odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
 breaks_with("can't build these yet: lines in a 3D family", odd)
 odd = sample_recipe.drawing()
-odd["families"][0]["fills"] = [{"name": "Hatch"}]
+odd["families"][0]["fills"] = [{"name": "Hatch", "outline": {"centre": {}, "radius": "Depth"}}]
 got = build_family.build(odd, standards, odd["main"].replace("Section", "Square"))[0]
-assert got["result"] == "BROKE" and "can't build these yet: fills" in got["break"]["error"], report.as_text(got)
+assert got["result"] == "BROKE" and "can't build these yet: a circle as a fill's outline or hole" in got["break"]["error"], report.as_text(got)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
 breaks_with("", odd)
@@ -411,9 +412,8 @@ assert r["result"] == "INCOMPLETE" and fine(r) and [x["why"] for x in r["refused
     "Select 'Swing', click Visibility Settings and tick only medium, fine",
     "Select 'Tube', click Visibility Settings and tick only fine"], report.as_text(r)
 for what, old, new, words in (
-        ("a sloped line's end left loose", '            for key, plane, _, axis in R.line_holds(l):\n                self.attempt',
-         '            for key, plane, _, axis in R.line_holds(l):\n                if key == "Mitre/end Y":\n                    continue\n'
-         '                self.attempt', "Lock Mitre/end Y NOT HELD"),
+        ("a sloped line's end left loose", '            for key, plane, how, axis in R.line_holds(l):\n',
+         '            for key, plane, how, axis in R.line_holds(l):\n                if key == "Mitre/end Y":\n                    continue\n', "Lock Mitre/end Y NOT HELD"),
         ("a line's tick not linked", "            self.link_visible(element, entry)", "            pass", "Swing is shown. It should be hidden.")):
     folder = tempfile.mkdtemp()
     try:
@@ -476,6 +476,82 @@ odd["sizes"]["Bump Radius"]["value"] = 5
 r = build_family.build(odd, standards, odd["main"], (("DET_Sample Square", square),))[0]
 assert r["result"] == "BROKE" and "An arc of radius 5" in r["break"]["error"], report.as_text(r)
 print("ROUND LINES PASSED")
+
+
+# ---- 5b5. 2D fills: hollow, slanted, with a round corner, one in front, and an arc round a point
+hatched = sample_recipe.hatched_drawing()
+seen = []
+tube = build_family.build(hatched, standards, "DET_Sample Square", prepare=seen.append)
+assert fine(tube[0]) and not tube[0]["refused"], report.as_text(tube[0])
+n = dict((c["name"], c["numbers"]) for c in tube[0]["cases"])
+thin, thick = [n["Standard / " + k] for k in ("normal", "Square Wall max")]      # worked out by hand: 50 wide, 6 and 10 thick
+assert [thin["lock:Tube Wall/" + k] for k in ("side 1", "side 2", "hole 1 side 2", "hole 1 side 4")] == [-25, 25, 19, -19]
+assert (thick["corner:Tube Wall:hole 1:1:x"], thick["corner:Tube Wall:1:x"], thick["lock:Tube Wall/hole 1 side 2"]) == (-15, -25, 15)
+made = [e for e in seen[0].state.all("FillPatternElement") if e.name == "Sample Hatch"][0]
+assert [round(g[1] * 304.8, 6) for g in made.grids] == [3, 3] and [round(v * 304.8, 4) for v in made.grids[1][2]] == [-0.5657, 0.5657]
+kind = [e for e in seen[0].state.all("FilledRegionType") if e.name == "Sample Hatch"][0]
+assert (kind.ForegroundPatternId, kind.LineWeight, kind.IsMasking) == (made.id, 1, True)
+
+
+def draw_fills(prepare=None, change=None):
+    r = copy.deepcopy(hatched)
+    if change:
+        change(r)
+    return build_family.build(r, standards, r["main"], (("DET_Sample Square", tube[1]),), prepare=prepare)[0]
+
+
+seen = []
+r = draw_fills(seen.append)
+assert fine(r) and not r["refused"], report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+usual, long, deep, off = [n["Standard / " + k] for k in ("normal", "Length max", "Depth max", "Show Swing off")]
+assert [long["corner:Clip:%d:%s" % c] for c in ((1, "x"), (2, "x"), (4, "x"), (5, "x"), (5, "y"))] == [510, 540, 500, 500, 10]
+assert [deep["corner:Skin:%d:%s" % c] for c in ((3, "y"), (4, "x"), (4, "y"))] == [30, 30, 30]
+assert (usual["lock:Skin/side 1"], usual["lock:Skin/side 2"]) == (0, 400) and "lock:Skin/side 4" not in usual and "lock:Clip/side 5" not in usual
+assert (usual["circle:Leaf Swing:radius"], long["circle:Leaf Swing:radius"], long["lock:Leaf Swing/end Y"]) == (200, 250, 250)
+assert (usual["visible:Clip"], off["visible:Clip"], off["visible:Skin"]) == (1, 0, 1)
+held = dict((l["id"], l) for l in r["locks"])
+assert held["Clip/side 5"]["held_by"] == "arc" and held["Skin/side 4"]["held_by"] == "corners" and held["Skin/side 1"]["held_by"] == "fill_edge"
+assert all(l["held"] == l["tests"] for l in r["locks"]) and held["Clip/side 5"]["moved"] and held["Leaf Swing/arc"]["moved"]
+assert held["Leaf Swing/centre X"]["held_by"] == "centre" and (usual["lock:Leaf Swing/centre X"], usual["lock:Leaf Swing/centre Y"]) == (45, 0)
+made = [seen[0].state.elements[i].cls for i in sorted(seen[0].state.elements)]
+made = [c for c in made if c in ("FilledRegion", "DetailCurve", "FamilyInstance")]       # in the order they were made: the clip is last
+assert made[:2] + made[-2:] == ["FilledRegion", "DetailCurve", "FamilyInstance", "FilledRegion"], made
+assert [m["numbers"] for m in r["log"] if m["what"] == "Edges that can be locked"] == [{"before": 4, "after": 4}, {"before": 5, "after": 5}]
+assert [m["name"] for m in r["log"] if m["what"].startswith("Made last, to lie in front")] == ["Clip"]
+
+# Revit takes one of the two holds of an arc's centre, or none: noted. With one the arc still follows
+for refused in (("centre Y",), ("centre X", "centre Y")):
+    r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "Over-constrained." if m.endswith("NewAlignment") and [
+        1 for a, b in ((args[1]._ref, args[2]._ref), (args[2]._ref, args[1]._ref)) if a[0] == "centre" and sim.state.elements[a[1]].mid
+        and "centre " + "XY"[M.where(sim.state, b)[0]] in refused] else None))
+    assert len([x for x in r["log"] if "Extra hold refused" in x["what"] and x["name"].startswith("Leaf Swing/centre")]) == len(refused)
+    assert not r["refused"] and (fine(r) if len(refused) == 1 else r["result"] == "FAIL" and "Leaf Swing has a radius of" in report.as_text(r)), (
+        report.as_text(r))
+# no invisible border: a hand step, and the build stays
+r = draw_fills(lambda sim: setattr(sim, "no_invisible", True))
+assert fine(r) and ["<Invisible lines>" in x["why"] for x in r["refused"]] == [True, True], report.as_text(r)
+# the ends of the clip's round corner can't be held: noted, and the tests see the corner stay behind
+r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith("GetDependentElements") else None))
+assert r["result"] == "FAIL" and "Lock Skin/side 4 NOT HELD" in report.as_text(r) and "can't reach over" in report.as_text(r), report.as_text(r)
+assert [x for x in r["log"] if "Extra hold refused: No." in x["what"] and x["name"] == "Clip/corner 1, X"], report.as_text(r)
+# a fill gives nothing to lock: every side is named and the build is undone
+r = draw_fills(lambda sim: setattr(sim, "fill_edges", []))
+assert r["result"] == "BROKE" and r["break"]["undone"] and [x["item"] for x in r["refused"]][:2] == [
+    "Skin/side 1 to Center (Front/Back)", "Skin/side 2 to Skin_Cut"] and len(r["refused"]) == 7, report.as_text(r)
+# Revit reads the angle of a hatch another way than it was given
+r = draw_fills(lambda sim: setattr(sim, "grid_turn", 57.3))
+assert r["result"] == "BROKE" and "The hatch reads back as" in r["break"]["error"], report.as_text(r)
+# an arc whose ends aren't equally far from its centre, a fill type nobody described, a hatch without lines
+for change, words in ((lambda r: r["families"][1]["planes"][-1].update(distance="Length"), "They should be equally far"),
+                      (lambda r: r["families"][1]["fills"][0].update(fill_type="Nothing"), "no fill type called 'Nothing'")):
+    r = draw_fills(change=change)
+    assert r["result"] == "BROKE" and words in r["break"]["error"], report.as_text(r)
+named = copy.deepcopy(standards)
+named["object_styles"]["categories"]["Detail Items"]["fill_types"]["Sample Hatch"] = {"pattern": "An office hatch"}
+r = build_family.build(hatched, named, "DET_Sample Square")[0]
+assert r["result"] == "BROKE" and "don't say how to draw it" in r["break"]["error"], report.as_text(r)
+print("FILLS PASSED")
 
 # ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out
 house = sample_recipe.door()
@@ -775,11 +851,12 @@ if in_ironpython.console():
         assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (19 if name == panel["name"] else 0), name
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
-    for (name, mine), theirs in zip(flat, in_ironpython.reports(drawing, standards)):
-        assert not theirs["break"] and not theirs["refused"], report.as_text(theirs)
-        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
-        assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
-        assert not theirs["said"][0], theirs["said"]
+    for r in (drawing, hatched):
+        for (name, mine), theirs in zip(build_family.build_all(r, standards), in_ironpython.reports(r, standards)):
+            assert not theirs["break"] and not theirs["refused"], report.as_text(theirs)
+            assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
+            assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
+            assert not theirs["said"][0], theirs["said"]
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

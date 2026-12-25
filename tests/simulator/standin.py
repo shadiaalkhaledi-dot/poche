@@ -292,6 +292,9 @@ class Sim(object):
         self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
         self.stuck = False                  # True = the opening in a template's wall stays where it is
         self.turned_arcs = False            # True = Revit runs a drawn arc from its second end to its first
+        self.grid_turn = 1                  # what Revit makes of the angle of a hatch, as a factor
+        self.no_invisible = False           # True = a fill can't have an invisible border
+        self.fill_edges = None              # what a fill gives in place of its sides, when a script asks for something to lock
         self.no_centre = None               # "mark" or "ever" = a circle gives no centre until its mark is on, or never
         self.may_delete = False             # True = Revit lets a script delete what a template brought
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None

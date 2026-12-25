@@ -3,7 +3,7 @@
 
     report = build(doc, recipe, standards, family_name)
 
-Order: type, parameters, planes, dimensions, subcategories, solids or 2D lines, locks, nested parts, visibility,
+Order: type, parameters, planes, dimensions, subcategories, solids or 2D fills and lines, locks, nested parts, visibility,
 formulas, types, tests. Any error undoes everything and the report says where it broke. Where Revit refuses
 one dimension, lock, link or nested part, the build carries on to the end to learn what else it refuses, and
 is undone then. A part or a formula that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython
@@ -26,6 +26,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Arc: Create Center Radius  Curve: IsBound Length Evaluate  Extrusion.Sketch  Sketch.GetAllElements
   CurveElement: GeometryCurve CenterPointReference LineStyle  BuiltInParameter.ARC_CENTER_MARK
   2D: ItemFactoryBase: NewDetailCurve NewFamilyInstance(point, symbol, view)  Category.GetGraphicsStyle
+    FilledRegion: Create GetBoundaries SetLineStyleId GetValidLineStyleIdsForFilledRegion  FillPatternElement.Create
+    FillPattern.SetFillGrids  FilledRegionType: ForegroundPatternId LineWeight  Element.GetDependentElements
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
   A template with a wall: Opening: IsRectBoundary BoundaryRect BoundaryCurves  Dimension.References  Reference.ElementId
     Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
@@ -156,7 +158,10 @@ class Build(object):
         self.params, self.kinds = {}, {}             # FamilyParameter and kind by name
         self.values = {}                             # every value at the normal size, in mm or degrees
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
-        self.solids, self.nested, self.lines = {}, {}, {}
+        self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
+        self.fill_types = {}
+        self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
+        self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
         self.axes = R.axes(self.family)
         self.dim_count = dict((a, 0) for a in R.AXES)
         self.stopped = []                            # what Revit refused while the build carried on
@@ -192,7 +197,7 @@ class Build(object):
         """{element id as text: what the recipe calls it}, for messages in which Revit names elements by number."""
         out = {}
         for what, e in [(u"plane " + n, e) for n, e in self.plane.items()] + [(n, x[2]) for n, x in self.solids.items()] + [
-                (n, x[1]) for n, x in self.lines.items()] + [
+                (n, x[1]) for n, x in self.lines.items()] + [(n, x[2]) for n, x in self.fills.items()] + [
                 (n, x[1]) for n, x in self.nested.items()] + [(what, e) for what, e, _ in self.kept]:
             try:
                 out[e.Id.ToString()] = what
@@ -798,6 +803,56 @@ class Build(object):
             raise BuildError(u"This template has no line pattern called '%s'." % name)
         return hit.Id
 
+    def make_fill_types(self):
+        """a hatch for every fill. The template has no hatch of its own, so its lines come from the standards."""
+        named = self.standards["object_styles"]["categories"][self.family["category"]].get("fill_types", {})
+        for name in sorted(set(f["fill_type"] for f in self.family.get("fills", []))):
+            self.start(6, name)
+            if name not in named:
+                raise BuildError(u"The standards have no fill type called '%s'." % name)
+            have = dict((name_of(t), t) for t in self.all(DB.FilledRegionType))
+            if not have:
+                raise BuildError(u"This template has no filled region type to copy.")
+            if named[name].get("pattern", u"<Solid fill>") != u"<Solid fill>" and not named[name].get("grids"):
+                raise BuildError(u"The standards name the pattern '%s' for %s, but don't say how to draw it." % (named[name]["pattern"], name))
+            t = have.get(name) or have[sorted(have)[0]].Duplicate(name)
+            t.ForegroundPatternId = self.hatch(name, named[name])
+            t.ForegroundPatternColor = DB.Color(*named[name].get("colour") or [0, 0, 0])
+            tone = named[name].get("background")     # a light tone behind the hatch. Without one it is white
+            t.BackgroundPatternId = self.hatch(name, {}) if tone else DB.ElementId.InvalidElementId
+            if tone:
+                t.BackgroundPatternColor = DB.Color(*tone)
+            t.LineWeight = named[name].get("pen") or 1
+            if not t.IsMasking and t.IsValidMasking(True):
+                t.IsMasking = True                   # in a project a family's fill always hides what lies behind it
+            self.fill_types[name] = t
+            self.note(u"Fill type", name, pen=named[name].get("pen") or 1)
+
+    def hatch(self, name, style):
+        """the id of the fill type's own pattern, under the name the standards give. A type without lines is solid."""
+        there = self.all(DB.FillPatternElement)
+        name = style.get("pattern") or name
+        hit = [e for e in there if (name_of(e) == name if style.get("grids") else e.GetFillPattern().IsSolidFill)]
+        if hit:
+            return hit[0].Id
+        if not style.get("grids"):
+            raise BuildError(u"This template has no solid fill.")
+        lines = []
+        for g in style["grids"]:                     # radians: so Autodesk's own example passes them, and so Revit gives them back
+            turn, by = math.radians(g["angle"]), g.get("across", 0) / MM
+            line = DB.FillGrid(turn, g["spacing"] / MM)
+            line.Origin = DB.UV(-by * math.sin(turn), by * math.cos(turn))
+            lines.append(line)
+        p = DB.FillPattern(name, DB.FillPatternTarget.Drafting, DB.FillPatternHostOrientation.ToView)
+        p.SetFillGrids(lines)
+        made = DB.FillPatternElement.Create(self.doc, p)
+        got = [(g.Angle, g.Offset * MM) for g in made.GetFillPattern().GetFillGrids()]
+        if len(got) != len(lines) or max(max(abs(a - math.radians(g["angle"])), abs(gap - g["spacing"]))
+                                         for (a, gap), g in zip(got, style["grids"])) > 0.001:
+            raise BuildError(u"The hatch reads back as %s, not as it was made." % [(rounded(a), rounded(gap)) for a, gap in got])
+        self.note(u"Pattern", name, sets=len(lines), **{"angle in Revit": rounded(got[0][0])})
+        return made.Id
+
     # -------------------------------------------------------------- 7. solids
     def make_solids(self):
         for s in self.family.get("solids", []):
@@ -834,19 +889,74 @@ class Build(object):
             self.note(u"Solid", s["name"], **dict((k, v) for k, v in zip(
                 ("min x", "max x", "min y", "max y", "min z", "max z"), size)))
 
+    def make_fills(self):
+        """2D: before the lines, so the lines lie on top."""
+        for f in self.here("fills"):
+            self.start(7, f["name"])
+            shape, loops = R.region(f, self.recipe["sizes"]), []
+            for loop in shape["loops"]:
+                loops.append(DB.CurveLoop())
+                for c in self.curves(loop, shape):
+                    loops[-1].Append(c)
+            region = DB.FilledRegion.Create(self.doc, self.fill_types[f["fill_type"]].Id, self.plan.Id, loops)
+            self.fills[f["name"]] = (f, shape, region)
+        if self.here("fills"):
+            self.doc.Regenerate()
+        for f, shape, region in self.in_layer(self.fills, "fills"):
+            self.start(7, f["name"])
+            faults = []
+            self.fill_now(f, shape, region, self.at, {}, faults)
+            if faults:
+                raise BuildError(faults[0])
+            self.note(u"Fill of " + f["fill_type"], f["name"], sides=sum(len(l["sides"]) for l in shape["loops"]))
+
+    def no_border(self, region):
+        """a fill's own border is invisible, because the lines around it are drawn on their own pens."""
+        for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc):
+            style = self.doc.GetElement(i)
+            c = style.GraphicsStyleCategory
+            if name_of(style) == u"<Invisible lines>" or c is not None and c.Id == DB.ElementId(DB.BuiltInCategory.OST_InvisibleLines):
+                region.SetLineStyleId(i)
+                return
+        raise BuildError(u"This template doesn't offer invisible lines for a fill.")
+
+    def fill_now(self, f, shape, region, want, numbers, faults):
+        """writes where every corner of a fill is, and gives {lock id: mm} for its sides."""
+        name, points, bends, count = f["name"], set(), [], 0
+        for loop in region.GetBoundaries():
+            for c in loop:
+                count += 1
+                points.update(tuple(rounded(v * MM) for v in (p.X, p.Y)) for p in (c.GetEndPoint(0), c.GetEndPoint(1)))
+                if isinstance(c, DB.Arc):
+                    m = c.Evaluate(0.5, True)
+                    bends.append((m.X * MM, m.Y * MM))
+        goal = sum(len(l["sides"]) for l in shape["loops"])
+        if count != goal:
+            faults.append(u"%s has %d sides. It should have %d." % (name, count, goal))
+            return {}
+        out = self.pair_corners(name, shape, [points], want, numbers, faults)
+        for loop in shape["loops"] if out else []:
+            corners = R.corner_points(loop, want)
+            for i, c in enumerate(loop["corners"]):
+                if c["arc"]:                         # as far off as its ends, or as the middle of the curve
+                    m = R.arc_middle(corners[i], corners[(i + 1) % len(corners)], c["arc"], shape["flat"])
+                    miss = min([max(abs(p[0] - m[0]), abs(p[1] - m[1])) for p in bends] or [2.0 * c["arc"][0]])
+                    out[loop["sides"][i]["id"]] = max(miss, out[loop["sides"][i]["id"]])
+        return out
+
     def make_lines(self):
         """2D: a line or an arc runs between two crossings of planes. A circle sits on one."""
-        if not self.family.get("lines"):
+        if not self.here("lines"):
             return
         self.doc.Regenerate()                        # the new subcategories need a line style first
-        for l in self.family.get("lines", []):
+        for l in self.here("lines"):
             self.start(7, l["name"])
             line = self.make.NewDetailCurve(self.plan, self.curve_of(R.line_shape(l, self.at, self.recipe["sizes"])))
             line.LineStyle = self.sub[l["subcategory"]].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
             self.lines[l["name"]] = (l, line)
         self.start(7, u"measuring the new lines")
         self.doc.Regenerate()
-        for l, line in self.in_order(self.lines, "lines"):
+        for l, line in self.in_layer(self.lines, "lines"):
             self.item = l["name"]
             want = R.line_shape(l, self.at, self.recipe["sizes"])
             if l.get("arc"):
@@ -900,8 +1010,12 @@ class Build(object):
             c = line.GeometryCurve.Center
             return dict((key, [{u"X": c.X, u"Y": c.Y}[axis] * MM]) for key, _, _, axis in R.line_holds(l))
         ends, out = self.ends_of(l, line), {}
+        c = line.GeometryCurve.Center if l.get("arc") and l["arc"].get("about") else None
         for key, _, _, axis in R.line_holds(l):
             part = key.split(u"/")[-1].split(u" ")[0]
+            if part == u"centre":
+                out[key] = [{u"X": c.X, u"Y": c.Y}[axis] * MM]
+                continue
             out[key] = [p[R.AXES.index(axis)] for p in {u"line": ends, u"start": ends[:1], u"end": ends[1:]}[part]]
         return out
 
@@ -919,27 +1033,32 @@ class Build(object):
 
     def profile(self, shape):
         """the outline as Revit's list of lines, on the sketch plane through the origin."""
+        loops = DB.CurveArrArray()
+        for loop in shape["loops"]:
+            lines = DB.CurveArray()
+            for c in self.curves(loop, shape):
+                lines.Append(c)
+            loops.Append(lines)
+        return loops
+
+    def curves(self, loop, shape):
         flat_axes = [R.AXES.index(a) for a in shape["flat"]]
 
         def on_sketch(pair):
             p = [0.0, 0.0, 0.0]
             p[flat_axes[0]], p[flat_axes[1]] = pair
             return self.xyz(p)
-        loops = DB.CurveArrArray()
-        for loop in shape["loops"]:
-            points, lines = R.corner_points(loop, self.at), DB.CurveArray()
-            if loop["circle"] is not None:           # one full circle. Revit makes two round faces of it
-                a, b = [[DB.XYZ.BasisX, DB.XYZ.BasisY, DB.XYZ.BasisZ][i] for i in flat_axes]
-                lines.Append(DB.Arc.Create(on_sketch(R.centre(loop, self.at)), loop["circle"] / MM, 0.0, 2 * math.pi, a, b))
-            for i, c in enumerate(loop["corners"]):
-                a, b = points[i], points[(i + 1) % len(points)]
-                if c["arc"]:
-                    middle = R.arc_middle(a, b, c["arc"], shape["flat"])
-                    lines.Append(DB.Arc.Create(on_sketch(a), on_sketch(b), on_sketch(middle)))
-                else:
-                    lines.Append(DB.Line.CreateBound(on_sketch(a), on_sketch(b)))
-            loops.Append(lines)
-        return loops
+        if loop["circle"] is not None:               # one full circle. Revit makes two round faces of it
+            a, b = [[DB.XYZ.BasisX, DB.XYZ.BasisY, DB.XYZ.BasisZ][i] for i in flat_axes]
+            return [DB.Arc.Create(on_sketch(R.centre(loop, self.at)), loop["circle"] / MM, 0.0, 2 * math.pi, a, b)]
+        points, out = R.corner_points(loop, self.at), []
+        for i, c in enumerate(loop["corners"]):
+            a, b = points[i], points[(i + 1) % len(points)]
+            if c["arc"]:
+                out.append(DB.Arc.Create(on_sketch(a), on_sketch(b), on_sketch(R.arc_middle(a, b, c["arc"], shape["flat"]))))
+            else:
+                out.append(DB.Line.CreateBound(on_sketch(a), on_sketch(b)))
+        return out
 
     def wanted_box(self, shape, at):
         """[min x, max x, min y, max y, min z, max z] in mm, from the planes."""
@@ -1043,7 +1162,7 @@ class Build(object):
         return out
 
     def make_locks(self):
-        for s in self.family.get("solids", []):
+        for s in self.family.get("solids", []) if self.layer == self.layers[0] else []:
             self.start(8, s["name"])
             self.doc.Regenerate()                    # the locks of the solid before this one
             faces = self.look_at(s["name"])["faces"]
@@ -1054,10 +1173,36 @@ class Build(object):
                 spot = self.attempt(loop["sides"][0]["id"], lambda: self.centre_of(loop, shape, solid))
                 for side in loop["sides"] if spot is not None else []:
                     self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spot))
-        for l, line in self.in_order(self.lines, "lines"):
+        for f, shape, region in self.in_layer(self.fills, "fills"):
+            self.start(8, f["name"])
+            self.doc.Regenerate()
+            edges = self.edges_of(region)
+            for loop in shape["loops"]:
+                points = R.corner_points(loop, self.at)
+                for i, side in enumerate(loop["sides"]):
+                    if side["held_by"] == u"fill_edge":
+                        ends = points[i], points[(i + 1) % len(points)]
+                        self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_edge(edges, ends, side))
+            self.hold_ends(f, shape, region)
+            self.one_of(f["name"] + u", invisible border", u"Select '%s', click Edit Boundary and give its lines the line style "
+                        u"<Invisible lines>" % f["name"], [(u"Border made invisible", lambda: self.no_border(region))])
+            try:                                     # only to learn from: the locks are in
+                after = len([e for e in self.edges_of(region) if e[2] is not None])
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                after = -1
+            self.note(u"Edges that can be locked", f["name"], after=after, before=len([e for e in edges if e[2] is not None]))
+        for l, line in self.in_layer(self.lines, "lines"):
             self.start(8, l["name"])
             self.doc.Regenerate()
-            for key, plane, _, axis in R.line_holds(l):
+            for key, plane, how, axis in R.line_holds(l):
+                if l.get("arc") and how == u"centre":            # with both ends held, one of the two is enough
+                    try:
+                        self.lock_line(l, line, key, plane, axis)
+                    except Exception as ex:
+                        self.not_held(ex, key)
+                    continue
                 self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
@@ -1070,9 +1215,60 @@ class Build(object):
         faces.remove(hit[0])
         self.lock(axis, plane, hit[0][3], key)
 
+    def edges_of(self, region):
+        """[(end, end, reference)] of a fill's sides, the way that held one in Revit on 2026-12-25."""
+        o = DB.Options()
+        o.ComputeReferences = True
+        o.View = self.plan
+        out = []
+        for g in region.get_Geometry(o):
+            for e in g.Edges if isinstance(g, DB.Solid) else []:
+                c = e.AsCurve()
+                out.append([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))] + [e.Reference])
+        return out
+
+    def lock_edge(self, edges, ends, side):
+        off = lambda p, q: max(abs(p[0] - q[0]), abs(p[1] - q[1]))
+        hit = [e for e in edges if min(max(off(e[0], ends[0]), off(e[1], ends[1])), max(off(e[0], ends[1]), off(e[1], ends[0]))) <= NEAR]
+        if not hit or hit[0][2] is None:
+            raise BuildError(u"Revit gives no edge for it." if not hit else u"Revit gives no reference for it.")
+        self.lock_ways(u"XY"[side["k"]], side["plane"], hit[0][2], side["id"])
+
+    def hold_ends(self, f, shape, region):
+        """the ends of a fill's arcs and slanted sides, held through the lines of its sketch. Nobody has seen Revit take
+        that, so a refusal is only noted: the tests show whether the corner follows without it."""
+        todo = [(loop, i, k) for loop in shape["loops"] for i, k in R.loose_ends(loop)]
+        lines = None
+        for loop, i, k in todo:
+            key = u"%s, %s" % (R.corner_id(f["name"], loop["hole"], i), u"XY"[k])
+            try:
+                if lines is None:
+                    lines = self.sketch_lines(region)
+                want = R.corner_points(loop, self.at)[i]
+                hit = [c.GetEndPointReference(n) for c in lines for n in (0, 1)
+                       if max(abs(v * MM - w) for v, w in zip((c.GetEndPoint(n).X, c.GetEndPoint(n).Y), want)) <= NEAR]
+                if not hit or hit[0] is None:
+                    raise BuildError(u"Revit gives no reference for it.")
+                self.lock_ways(u"XY"[k], loop["corners"][i]["at"][k], hit[0], key)
+            except Exception as ex:
+                self.not_held(ex, key)
+
+    def not_held(self, ex, key):
+        if own_mistake(ex):
+            raise ex
+        self.note(u"Extra hold refused: " + first_line(ex), key)
+
+    def sketch_lines(self, region):
+        out = []
+        for i in region.GetDependentElements(DB.ElementClassFilter(DB.Sketch)):
+            out += [e.GeometryCurve for e in [self.doc.GetElement(k) for k in self.doc.GetElement(i).GetAllElements()]
+                    if isinstance(e, DB.CurveElement)]
+        return out
+
     def lock_line(self, l, line, key, plane, axis):
-        """the whole line, one of its ends, or the centre of a circle. The script that locked lines in Revit on 2026-12-25 tried both orders
-        of the two references, with two kinds of reference to the plane, and didn't say which one Revit took."""
+        """the whole line, one of its ends, or the centre of a circle. The script that locked lines in Revit on
+        2026-12-25 tried both orders of the two references, with two kinds of reference to the plane, and didn't say
+        which one Revit took."""
         c, part = line.GeometryCurve, key.split(u"/")[-1].split(u" ")[0]
         if part == u"centre":
             return self.lock_ways(axis, plane, self.centre_mark(line, key), key)
@@ -1154,7 +1350,7 @@ class Build(object):
 
     # -------------------------------------------------------------- 9. nested parts and links
     def make_nested(self):
-        for n in self.family.get("nested", []):
+        for n in self.here("nested"):
             self.start(9, n["name"])
             held = dict((h["axis"], self.at[h["plane"]][1]) for h in n["holds"])
             goal = [held.get(a, 0.0) for a in R.AXES]                  # a 2D part has no height
@@ -1173,7 +1369,7 @@ class Build(object):
             for h in n["holds"]:
                 key = u"%s/%s" % (n["name"], h["axis"])
                 self.attempt(u"%s to %s" % (key, h["plane"]), lambda: self.lock_part(n, part, h, key))
-        if self.nested:
+        if self.in_layer(self.nested, "nested"):
             self.start(9, u"checking that nothing moved")
             self.doc.Regenerate()
             self.check_planes(self.values, u"after the nested parts")
@@ -1273,14 +1469,15 @@ class Build(object):
                 solid.SetVisibility(show)
                 self.note(u"Detail levels: " + u", ".join(s["detail"]), s["name"])
             self.link_visible(solid, s)
-        for entry, element in self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
+        fills = [(f, region) for f, _, region in self.in_order(self.fills, "fills")]
+        for entry, element in fills + self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
             self.start(10, entry["name"])
             if entry.get("detail") and len(entry["detail"]) < len(LEVELS):
                 self.show_at(element, entry)
             self.link_visible(element, entry)
 
     def show_at(self, element, entry):
-        """detail levels of a 2D line or a nested part. Revit has no call for them, only the number behind its Visibility
+        """detail levels of a 2D line, a fill or a nested part. Revit has no call for them, only the number behind its Visibility
         Settings. Where that doesn't take, it is a hand step and the report says so."""
         want, every = sum(LEVELS[l] for l in entry["detail"]), sum(LEVELS.values())
         levels, why = u", ".join(entry["detail"]), u""
@@ -1307,6 +1504,14 @@ class Build(object):
     def follow(self, element, entry):
         self.link(element.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM), entry["visible"], u"its Visible setting")
         self.note(u"Visible follows " + entry["visible"], entry["name"])
+
+    def here(self, key):
+        """the 2D parts of the layer that is being made. Revit's reference has no draw order for a 2D family, so what lies
+        in front is made later."""
+        return [x for x in self.family.get(key, []) if x.get("front", 0) == self.layer]
+
+    def in_layer(self, made, key):
+        return [made[x["name"]] for x in self.here(key) if x["name"] in made]
 
     def in_order(self, made, key):
         return [made[x["name"]] for x in self.family.get(key, []) if x["name"] in made]
@@ -1427,6 +1632,9 @@ class Build(object):
             if [1 for l in shape["loops"] for side in l["sides"] if side["held_by"] != u"align"] and off_by(size, goal) > NEAR:
                 faults.append(u"%s reaches %s. It should reach %s." % (
                     s["name"], [rounded(v) for v in size], [rounded(v) for v in goal]))
+        for f, shape, region in self.in_order(self.fills, "fills"):
+            self.check_visible(f, self.is_shown(region), params, numbers, faults)
+            spots.update(self.fill_now(f, shape, region, want, numbers, faults))
         for l, line in self.in_order(self.lines, "lines"):
             self.check_visible(l, self.is_shown(line), params, numbers, faults)
             goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
@@ -1434,7 +1642,7 @@ class Build(object):
                 spots[key] = max(at, key=lambda v: abs(v - goal[key]))
             shape = R.line_shape(l, want, self.recipe["sizes"])
             radius, bent = self.bend_now(l, line, shape)
-            if l.get("circle"):
+            if l.get("circle") or l.get("arc") and l["arc"].get("about"):
                 numbers[u"circle:%s:radius" % l["name"]] = rounded(radius)
             if l.get("arc"):                         # held by nothing of its own: judged by its ends and its middle
                 spots[l["name"] + u"/arc"] = max([bent] + [abs(v - w) for p, q in zip(self.ends_of(l, line), shape["ends"])
@@ -1495,15 +1703,21 @@ class Build(object):
 
     def corners_now(self, s, shape, look, want, numbers, faults):
         """writes where every corner of an extrusion is, and gives {lock id: mm off} for the sides and corners that
-        no plane holds. Each corner is paired with the nearest measured one, and no measured corner is used twice."""
+        no plane holds."""
         if s["kind"] != "extrusion":
             return {}
         k, flat_axes = R.AXES.index(shape["along"]), [R.AXES.index(a) for a in shape["flat"]]
-        corners = [(loop["hole"], i, p) for loop in shape["loops"] for i, p in enumerate(R.corner_points(loop, want))]
         middle = sum(self.solid_box(s["name"], look)[2 * k:2 * k + 2]) / 2.0
+        return self.pair_corners(s["name"], shape, [
+            set(tuple(rounded(p[i]) for i in flat_axes) for p in look["points"] if (p[k] > middle) == upper)
+            for upper in (False, True)], want, numbers, faults)
+
+    def pair_corners(self, name, shape, both, want, numbers, faults):
+        """both = the measured corners at each end of a solid, or the corners of a fill once. Each corner is paired with
+        the nearest measured one, and no measured corner is used twice."""
+        corners = [(loop["hole"], i, p) for loop in shape["loops"] for i, p in enumerate(R.corner_points(loop, want))]
         worst = {}                                   # {(hole, corner): (mm off, [mm, mm])}, the worse of its two ends
-        for upper in (False, True):
-            ends = set(tuple(rounded(p[i]) for i in flat_axes) for p in look["points"] if (p[k] > middle) == upper)
+        for ends in both:
             pairs = sorted((math.sqrt((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2), hole, i, q) for hole, i, p in corners for q in ends)
             done, used = set(), set()
             for miss, hole, i, q in pairs:
@@ -1513,7 +1727,7 @@ class Build(object):
                     worst[(hole, i)] = max(worst.get((hole, i), (0.0, q)), (miss, q))
             for hole, i, _ in corners:
                 if (hole, i) not in done:
-                    faults.append(u"%s has no corner left for %s." % (s["name"], R.corner_id(s["name"], hole, i)))
+                    faults.append(u"%s has no corner left for %s." % (name, R.corner_id(name, hole, i)))
                     worst[(hole, i)] = None
             if None in worst.values():
                 return {}
@@ -1523,11 +1737,14 @@ class Build(object):
             for i, (c, side) in enumerate(zip(loop["corners"], loop["sides"])):
                 miss, spot = worst[(hole, i)]
                 for axis, v in zip(shape["flat"], spot):
-                    numbers[u"corner:%s:%s%d:%s" % (s["name"], u"hole %d:" % hole if hole else u"", i + 1, axis.lower())] = v
+                    numbers[u"corner:%s:%s%d:%s" % (name, u"hole %d:" % hole if hole else u"", i + 1, axis.lower())] = v
                 if c["loose"]:
-                    out[R.corner_id(s["name"], hole, i)] = miss
+                    out[R.corner_id(name, hole, i)] = miss
                 if side["plane"] is None:
                     out[side["id"]] = max(miss, worst[(hole, (i + 1) % n)][0])
+                elif side["held_by"] == u"fill_edge":
+                    out[side["id"]] = max((spot[side["k"]], worst[(hole, (i + 1) % n)][1][side["k"]]),
+                                          key=lambda v: abs(v - want[side["plane"]][1]))
         return out
 
     def circles_now(self, name, shape, look, want, numbers, faults):
@@ -1561,7 +1778,7 @@ class Build(object):
     def goals(self, at):
         """{lock id: where the thing it holds should be}, to tell the tests that moved it from those that didn't."""
         out = dict((l["id"], at[l["plane"]][1]) for l in R.locks(self.family) if l["plane"] != u"-")
-        for s, shape, _ in self.in_order(self.solids, "solids"):
+        for s, shape, _ in self.in_order(self.solids, "solids") + self.in_order(self.fills, "fills"):
             for loop in [l for l in shape["loops"] if l["circle"] is None]:
                 points = [[rounded(v) for v in p] for p in R.corner_points(loop, at)]
                 for i, side in enumerate(loop["sides"]):
@@ -1614,10 +1831,17 @@ class Build(object):
         self.make_planes()
         self.make_dimensions()
         self.make_subcategories()
+        self.make_fill_types()
         self.make_solids()
-        self.make_lines()
-        self.make_locks()
-        self.make_nested()
+        for self.layer in self.layers:
+            self.make_fills()
+            self.make_lines()
+            self.make_locks()
+            self.make_nested()
+        if len(self.layers) > 1:
+            self.note(u"Made last, to lie in front. Look whether they do", u", ".join(
+                x["name"] for layer in self.layers[1:] for key in ("fills", "lines", "nested")
+                for x in self.family.get(key, []) if x.get("front", 0) == layer))
         self.make_visibility()
         self.make_formulas()
         self.make_types()
