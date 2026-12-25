@@ -1347,6 +1347,7 @@ def _(sim, o, parent, name):
     if any(r.parent == parent._id and r.name.lower() == name.lower() for r in sim.state.categories.values()):
         sim.fail("ArgumentException", "The name \"%s\" is already in use." % name)
     cid = add_category(sim.state, name, parent._id)
+    style_of(sim, cid, "Projection")                 # its line style is there from the start, so a fill is offered it
     sim.made.append({"step": "subcategories", "what": "Subcategory", "id": cid, "name": name})
     return category(sim, cid)
 

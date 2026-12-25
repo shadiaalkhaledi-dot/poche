@@ -583,6 +583,7 @@ def draw_lined(prepare=None):
 
 
 r, state = draw_lined()
+assert not [m for m in r["log"] if "It offers: " in m["what"]] and [m for m in r["log"] if m["what"] == "Outline drawn as Sample Cut"], r["log"]
 assert fine(r) and not r["refused"], report.as_text(r)
 assert drawn_as(r) == {"Clip": "<Invisible lines>, Sample Cut", "Skin": "Sample Cut, Sample Swing"}, drawn_as(r)
 skin = [f.id for f in state.all("FilledRegion") if len(f.loops[0]["v"]) == 4][0]
