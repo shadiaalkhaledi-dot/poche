@@ -18,7 +18,7 @@ API used, checked against Revit API 25.5 (dll2llm, 8 Dec 2026):
   FailureHandlingOptions.SetFailuresPreprocessor, FailuresAccessor.DeleteWarning  db-f.md, db-t.md
 """
 __title__ = "Place\nRooms"
-__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Can fill in every CAD room the model doesn't have yet.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from airport or consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
+__doc__ = (u"Places rooms where a CAD drawing has its room numbers, named and numbered. Can fill in every CAD room the model doesn't have yet.\n\nWorks with Poché for AutoCAD (installed with Poché): in AutoCAD, Poché tab > Rooms to Revit saves the rooms file this tool reads.\n\nUse when: filling a model with rooms from consultant CAD.\nChanges in the model: adds rooms (after a preview). One undo step; spots that already have a room are skipped.")
 
 from poche_names import name_of
 import glob

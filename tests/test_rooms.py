@@ -43,8 +43,8 @@ io.open(p, "w", encoding="utf-8").write(u'''#poche-rooms,1
 #ref,A/86,-12.5,40.25
 #ref,K/74,100,-3
 number,name,x,y,layer
-M74C01,MECH,-242788.1,-47744.2,A-FLOR-RMNM
-"M70D02","DATA, MAIN",-238178,-95536,A-FLOR-RMNM
+B12C01,MECH,-242788.1,-47744.2,A-FLOR-RMNM
+"B10D02","DATA, MAIN",-238178,-95536,A-FLOR-RMNM
 ''')
 meta, rows = R.read_rooms_file(p)
 assert meta["units"] == 4 and meta["level"] == "MEZZANINE" and len(meta["refs"]) == 2
@@ -52,18 +52,18 @@ assert meta["refs"][0] == ("A/86", -12.5, 40.25)
 assert rows[1]["name"] == "DATA, MAIN" and rows[0]["x"] == -242788.1
 assert R.split_grid_names("A/86") == ("A", "86") and R.split_grid_names("K 74") == ("K", "74")
 lp = os.path.join(tempfile.gettempdir(), "t_list.csv")
-io.open(lp, "w", encoding="utf-8").write(u"Number,Name,Level\nM74C07,Data Room,Mezzanine\nD80D01,Data Room,Departures\n")
-assert R.read_room_list(lp)[1] == ("D80D01", "Data Room", "Departures")
+io.open(lp, "w", encoding="utf-8").write(u"Number,Name,Level\nB12C07,Data Room,Mezzanine\nC20D01,Data Room,Level 2\n")
+assert R.read_room_list(lp)[1] == ("C20D01", "Data Room", "Level 2")
 print("FILES PASSED")
 
 # ---- three clicked room numbers: affine fit, mirror detected ----------------------------
 def mirror_revit(x, y):
     X, Y = to_revit(x, y)
     return (-X + 500.0, Y)
-cad_pts = [("M81F02", -278049.0, 13406.0), ("M70D03", -241987.0, -97105.0), ("M77D01", -255839.0, -23142.0),
-           ("M74C01", -242788.0, -47744.0), ("M71C01", -235624.0, -85532.0)]
+cad_pts = [("B21F02", -278049.0, 13406.0), ("B10D03", -241987.0, -97105.0), ("B17D01", -255839.0, -23142.0),
+           ("B12C01", -242788.0, -47744.0), ("B11C01", -235624.0, -85532.0)]
 three = R.spread_three(cad_pts)
-assert set(t[0] for t in three) >= {"M81F02", "M70D03"}
+assert set(t[0] for t in three) >= {"B21F02", "B10D03"}
 aff = R.fit_affine([((x, y), mirror_revit(x, y)) for key, x, y in three])
 for key, x, y in cad_pts:
     got, want = aff.apply(x, y), mirror_revit(x, y)

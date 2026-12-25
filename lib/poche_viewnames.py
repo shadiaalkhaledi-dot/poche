@@ -37,8 +37,8 @@ def strip_prefix(name, prefixes):
 
 
 def has_prefix(name, prefix):
-    """True when the name already carries the prefix: at the start ('TP4.2 - PLAN' for TP4.2, and for TP),
-    or as a whole word anywhere ('CD_TP2_DEMO_...' for TP2). Case doesn't matter."""
+    """True when the name already carries the prefix: at the start ('PK5.3 - PLAN' for PK5.3, and for PK),
+    or as a whole word anywhere ('CD_PK3_DEMO_...' for PK3). Case doesn't matter."""
     n, p = (name or u"").strip().upper(), (prefix or u"").strip().upper()
     if not p:
         return False
@@ -51,7 +51,7 @@ LEAD = re.compile(u"^\\s*([A-Za-z]{1,6}\\d+(?:\\.\\d+)*)(?=\\s*[-_ ])")
 
 
 def detect_prefix(names, share=0.5):
-    """The package tag most of a collection's views already carry (TP2 in 'CD_TP2_...', TP4.2 in 'TP4.2 - ...'), or ''."""
+    """The package tag most of a collection's views already carry (PK3 in 'CD_PK3_...', PK5.3 in 'PK5.3 - ...'), or ''."""
     counts = {}
     for n in names:
         tag = parse(n)[1]
@@ -82,17 +82,17 @@ def tally(names, prefix, style=None):
 
 
 # ---- the project's own naming convention ---------------------------------------------------------
-# Two forms are recognised: "CD_TP2_ENLARGED ELEVATION" (a short lead, the package tag, the rest, joined
-# by "_") and "TP4.2 - PLAN DETAIL 1" (the tag, " - ", the rest). The form most views on sheets already use
+# Two forms are recognised: "CD_PK3_ENLARGED ELEVATION" (a short lead, the package tag, the rest, joined
+# by "_") and "PK5.3 - PLAN DETAIL 1" (the tag, " - ", the rest). The form most views on sheets already use
 # wins, and every renamed view is written in it, so a collection never ends up with two conventions.
-TAG = u"[A-Za-z]{1,5}\\d+(?:\\.\\d+)*[A-Za-z]?"    # TP2, TP4.2, WT9C
+TAG = u"[A-Za-z]{1,5}\\d+(?:\\.\\d+)*[A-Za-z]?"    # PK3, PK5.3, QT5C
 DASH_RE = re.compile(u"^\\s*(%s)\\s*-\\s*(.+)$" % TAG)
 LEAD_RE = re.compile(u"^\\s*([A-Za-z]{1,3})_(%s)_(.+)$" % TAG)
 TAGU_RE = re.compile(u"^\\s*(%s)_(.+)$" % TAG)
 
 
 def parse(name):
-    """(lead, tag, rest): 'TP2 - CD_PH2_DEMO' -> ('CD', 'PH2', 'DEMO'); 'TP4.2 - PLAN' -> ('', 'TP4.2', 'PLAN');
+    """(lead, tag, rest): 'PK3 - CD_PH1_DEMO' -> ('CD', 'PH1', 'DEMO'); 'PK5.3 - PLAN' -> ('', 'PK5.3', 'PLAN');
     'LEVEL 1 PLAN' -> ('', '', 'LEVEL 1 PLAN'). A leading 'TAG - ' (an earlier rename) is taken off first."""
     n = (name or u"").strip()
     dash_tag = u""

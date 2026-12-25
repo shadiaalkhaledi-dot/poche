@@ -3,7 +3,7 @@
 
 The team edits it in Revit like any schedule; Poché tools read it live.
 One row per code / kind:
-  Key Name        the label (CPBS, PCN, IFT...)
+  Key Name        the label (HALL, PCN, IFT...)
   Poché Type      code | code (keep keyword) | kind | kind (numbered) | default kind
   Poché Name      the workstream's full name (codes)
   Poché Matches   Stage values for codes (ZONE - * allowed); words for kinds   (; separated)

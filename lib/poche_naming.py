@@ -7,9 +7,9 @@ A project's system (stored in the model by poche_store) looks like:
   "pattern": "{CODE} {KIND} - {ITEM}",
   "pad": 3,
   "stage_parameter": "Stage",
-  "codes": [ {"code": "CPBS", "name": "Centralized PBS",
-              "stages": ["CENTRALIZED PBS"], "keywords": ["CENTRALIZED", "CPBS"]}, ... ],
-  "fallback_code": "CPBS",
+  "codes": [ {"code": "HALL", "name": "Main Hall",
+              "stages": ["MAIN HALL"], "keywords": ["MAIN", "HALL"]}, ... ],
+  "fallback_code": "HALL",
   "kinds": [ {"kind": "PCN", "match": "PCN"}, {"kind": "SI", "match": "SI"} ],
   "default_kind": "ISS"
 }
@@ -228,7 +228,7 @@ def system_from_rows(rows, base=None):
 
 def template_rows():
     """Blank system for a person to fill in: kinds pre-listed (edit freely), one example code row."""
-    rows = [[u"code", u"CODE", u"Workstream name (e.g. Centralized Pre-Board Screening)",
+    rows = [[u"code", u"CODE", u"Workstream name (e.g. Main Hall Fit-out)",
              u"Sheet collection name(s) or Stage value(s) its sheets carry; ZONE - * matches every ZONE - ...", u"words in a revision "
              u"description that mean this code", u"yes = keep the matched word (e.g. a zone) in the name"]]
     for k in DEFAULT_KINDS:

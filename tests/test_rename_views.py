@@ -35,10 +35,10 @@ class Sheet(View):
 class Coll:
     def __init__(s, i, n): s.Id, s.Name = EID(i), n
 VIEWS = [View(1, "LEVEL 2 - FLOOR PLAN"), View(2, "SECTION A", title="BUILDING SECTION"),
-         View(3, "WT9C - ENLARGED PLAN"), View(4, "LEGEND", vt="Legend"), View(5, "DETAIL 1"),
-         View(6, "WT9C - LEVEL 2 - FLOOR PLAN"), View(7, "ROOF PLAN", ro=True)]   # 6 is NOT on a sheet: name taken
+         View(3, "QT5C - ENLARGED PLAN"), View(4, "LEGEND", vt="Legend"), View(5, "DETAIL 1"),
+         View(6, "QT5C - LEVEL 2 - FLOOR PLAN"), View(7, "ROOF PLAN", ro=True)]   # 6 is NOT on a sheet: name taken
 SHEETS = [Sheet(100, "A101", 50, [1, 2, 3, 4]), Sheet(101, "A201", 51, [5, 4]), Sheet(102, "A301", None, [7])]
-COLS = {50: Coll(50, "90% REVIEW - ZONE 9C"), 51: Coll(51, "90% REVIEW - ZONE 12C")}
+COLS = {50: Coll(50, "90% REVIEW - ZONE 5C"), 51: Coll(51, "90% REVIEW - ZONE 6C")}
 VP = dict((1000 + v.Id.v, types.SimpleNamespace(ViewId=v.Id)) for v in VIEWS)
 class Doc:
     Title = "PROJ"
@@ -82,8 +82,8 @@ sys.modules["poche_ui"] = ui
 D = types.ModuleType("poche_dialogs"); SEEN = {}
 def fill_in(rows, title, **kw):
     SEEN["rows"] = rows
-    SEEN["example"] = kw["example"](rows[0][0], u"WT9C")
-    return {u"90% REVIEW - ZONE 9C": u"WT9C", u"90% REVIEW - ZONE 12C": u" WT{12}C ", u"(no sheet collection)": u""}
+    SEEN["example"] = kw["example"](rows[0][0], u"QT5C")
+    return {u"90% REVIEW - ZONE 5C": u"QT5C", u"90% REVIEW - ZONE 6C": u" QT{6}C ", u"(no sheet collection)": u""}
 D.fill_in = fill_in; D.confirm = lambda *a, **k: True
 def _n(*a, **k):
     SEEN.setdefault("notice", a); D.notice_last = a
@@ -96,18 +96,18 @@ try:
 except Exit:
     pass
 SHEETS[2].SheetCollectionId = EID(50)
-D.fill_in = lambda rows, title, **kw: {u"90% REVIEW - ZONE 9C": u"Z9C", u"90% REVIEW - ZONE 12C": u"WT12C"}
+D.fill_in = lambda rows, title, **kw: {u"90% REVIEW - ZONE 5C": u"Z5C", u"90% REVIEW - ZONE 6C": u"QT6C"}
 try:
     exec(compile(src, "Rename Views", "exec"), {"__name__": "__main__", "__file__": "x"})
 except Exit:
     pass
 names = dict((v.Id.v, (v.Name, v.title.v)) for v in VIEWS)
-assert names[1] == (u"Z9C - LEVEL 2 - FLOOR PLAN (2)", u"LEVEL 2 - FLOOR PLAN"), names[1]   # taken name: (2); title copied
-assert names[2] == (u"Z9C - SECTION A", u"BUILDING SECTION")                       # existing title kept
-assert names[3] == (u"Z9C - ENLARGED PLAN", u"WT9C - ENLARGED PLAN")               # old prefix replaced; title = what printed
+assert names[1] == (u"Z5C - LEVEL 2 - FLOOR PLAN (2)", u"LEVEL 2 - FLOOR PLAN"), names[1]   # taken name: (2); title copied
+assert names[2] == (u"Z5C - SECTION A", u"BUILDING SECTION")                       # existing title kept
+assert names[3] == (u"Z5C - ENLARGED PLAN", u"QT5C - ENLARGED PLAN")               # old prefix replaced; title = what printed
 assert names[4] == (u"LEGEND", u"")                                                 # legends untouched
-assert names[5] == (u"WT12C - DETAIL 1", u"DETAIL 1")                               # {} taken out of the prefix
-assert names[6] == (u"WT9C - LEVEL 2 - FLOOR PLAN", u"")                            # not on a sheet: untouched
+assert names[5] == (u"QT6C - DETAIL 1", u"DETAIL 1")                               # {} taken out of the prefix
+assert names[6] == (u"QT5C - LEVEL 2 - FLOOR PLAN", u"")                            # not on a sheet: untouched
 assert names[7] == (u"ROOF PLAN", u"")                                              # read-only title: not renamed
 assert D.notice_last[0] == u"3 views renamed" and u"1 could not" in D.notice_last[1]
 assert not TX["open"]
