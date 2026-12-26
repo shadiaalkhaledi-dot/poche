@@ -159,12 +159,11 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     if try_swap and solid and needs(family) and not stop:
         try:                                         # only when a second family is loaded that could take the place
             rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
+            not_tried = None if rows else swapping.why_not_tried(doc, family)
         except Exception as ex:                      # it must not cost the real build
             rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
                              "answer": u"%s" % ex}], not doc.IsModifiable
         learned += rows
-        if not rows:
-            not_tried = swapping.why_not_tried(doc, family)
         if not undone:
             stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")

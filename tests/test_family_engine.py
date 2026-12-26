@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")]
 import poche_family_recipe as R
 import poche_family_report as report
+import poche_family_page
 import poche_family_run
 import sample_recipe
 
@@ -640,6 +641,13 @@ assert len([f for f in r["cases"][-1]["faults"] if f.endswith(" is gone.")]) == 
 r = draw_fills()
 face = [l for l in r["dropped"]["locks"] if l.startswith("Lock Fillet/") or l.startswith("Lock Bump/")]
 assert face and "NOT JUDGED" in report.as_text(r) and set(r["dropped"]["not judged"]) < set(r["dropped"]["locks"]), r["dropped"]
+# a pass on the page still names them in the open part. A section that is only a title stays, and so does where it broke
+top, below = poche_family_page.page(dict(r, result="PASS", unused=["GEN_Spare"]), "DET", "", []).split("click a line to open it")
+assert "%d of them could not be judged" % len(r["dropped"]["not judged"]) in top and r["dropped"]["not judged"][0] in top, top
+assert "Loaded but not used, take out before you save: GEN_Spare" in below, below
+stopped = dict(r, result="BROKE", **{"break": report.make_break("dimensions", "No.", call="NewDimension", item="Plate_Top")})
+assert "Doing: NewDimension, Plate_Top" in poche_family_page.page(stopped, "DET", "", []).split("click a line to open it")[1]
+report.as_text(dict(r, dropped=dict((k, v) for k, v in r["dropped"].items() if k != "of")))      # an engine 8 report
 print("DOUBLE LOCKS PASSED")
 
 # ---- 5b4. a template with a wall: its opening, planes and dimensions are taken over, and what it has too much is left out

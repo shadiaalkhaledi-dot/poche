@@ -189,6 +189,9 @@ try:
     assert "Not built." in page and "ERROR: Constraints are not satisfied. (Dimension " in page and "Nothing in the family was changed." in page, page[:3000]
     page = press([0, bracket["name"], True], prepare=complains("Warning"))[1]
     assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied. (Dimension " in page
+    # a pass doesn't hide it: it is in the open part too, after the parameters to lock
+    top = page.split("click a line to open it")[0]
+    assert top.index("Tick Lock beside these") < top.index("Look at this") < top.index("Revit said this when it kept the family: Constraints"), top
 
     # a rollback never shows Revit's window, whatever went wrong before it
     seen = []

@@ -112,7 +112,7 @@ def sections(r):
         if not line:
             continue
         if i and not lines[i - 1]:
-            head = line.split(u":")[0] if line.split(u":")[0].isupper() else line      # some titles carry a count or a name
+            head = line.split(u":")[0]               # what comes after it is a count or names, and stays as it is
             out.append((head.capitalize().replace(u"revit", u"Revit") + line[len(head):], []))
         else:
             out[-1][1].append(line)
@@ -189,7 +189,7 @@ def all_lines(r):
     if r.get("outlines"):
         out += [u"", u"OUTLINES OF THE FILLS, AS REVIT NAMES THEM"] + [u"- " + line for line in r["outlines"]]
     if r.get("dropped"):
-        d = r["dropped"]
+        d = dict({"of": r["dropped"]["sizes"]}, **r["dropped"])      # engine 8 didn't write "of"
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
         out += [u"", u"AFTER REVIT KEPT THE FAMILY", u"- %s sizes were tested again. %s" % (
             u"All %d" % d["sizes"] if d["sizes"] == d["of"] else u"%d of %d" % (d["sizes"], d["of"]), u"Something changed, see the test sizes." if bad else u"The result was the same.")]

@@ -10,7 +10,7 @@ SHOWN = 5                                            # how many sizes or refusal
 TEXT = u"font-size:14px;line-height:1.55;color:#1b2430;white-space:pre-wrap"
 CLICK = (u"var n=document.getElementById('%s'),c=document.getElementById('%s-c'),o=n.style.display=='none';"
          u"n.style.display=o?'block':'none';c.innerHTML=o?'&#9662;':'&#9656;';")
-ALREADY = (u"PARAMETERS TO LOCK", u"WHERE IT BROKE") # sections that stand open at the top
+LEFT_OUT = (u"PARAMETERS TO LOCK", u"REVIT CALLS USED")      # open at the top already, and a line only the saved report needs
 
 
 def card(title, inner):
@@ -36,7 +36,9 @@ def tick_list(r):
 
 
 def fold(n, title, lines):
-    """one closed section. A click on its row opens it."""
+    """one closed section. A click on its row opens it. A title with nothing under it is a plain row."""
+    if not lines:
+        return u'<div class="dt-row"><div class="dt-main">%s</div></div>' % ui.esc(title)
     spot = u"dt-part%d" % n
     return (u'<div class="dt-row" style="cursor:pointer" onclick="%s"><span class="dt-chev" id="%s-c">&#9656;</span>'
             u'<div class="dt-main">%s</div></div><div id="%s" class="dt-pre" style="display:none;padding:0 0 16px 16px">%s</div>'
@@ -44,18 +46,24 @@ def fold(n, title, lines):
 
 
 def wrong(r):
-    """what went wrong, in a few lines: the break, the sizes that failed and what Revit refused."""
+    """what to look at, in a few lines: the break, the sizes that failed, what Revit refused, and what a pass doesn't judge."""
     out, b = [], r["break"]
     if b:
         out.append(u"It stopped at step %s, %s.\n%s" % (b["step_number"], b["step"], b["error"]))
     bad = [c for c in r["cases"] if c.get("faults")]
-    out += [u"%s\n%s" % (c["name"], c["faults"][0]) for c in bad[:SHOWN]]
+    out += [u"%s\n%s%s" % (c["name"], c["faults"][0], u" And %d more." % (len(c["faults"]) - 1) if c["faults"][1:] else u"") for c in bad[:SHOWN]]
     if len(bad) > SHOWN:
         out.append(u"And %d more sizes, under Test sizes below." % (len(bad) - SHOWN))
     if not b:
         out += [u"By hand: %s" % (x.get("why") or x.get("error")) for x in r["refused"][:SHOWN]]
         if len(r["refused"]) > SHOWN:
             out.append(u"And %d more, under Refused below." % (len(r["refused"]) - SHOWN))
+    said, d = r.get("revit_said") or [], r.get("dropped") or {}
+    if said and not b:                               # after a break these words are the error itself
+        out.append(u"Revit said this when it kept the family: %s%s" % (said[0]["text"], u" And %d more, below." % (len(said) - 1) if said[1:] else u""))
+    if d.get("not judged"):
+        out.append(u"Revit took out %d of the locks that hold parts to planes. %d of them could not be judged, because their planes "
+                   u"never move in the tests: %s" % (len(d["locks"]), len(d["not judged"]), u", ".join(d["not judged"])))
     return out
 
 
@@ -71,7 +79,7 @@ def page(r, name, headline, steps, problems=()):
                 u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u""
     out += [told, tick_list(r)] if r["result"] != report.PASSED else [tick_list(r), told]
     out.append(card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))))
-    parts = [(t, lines) for t, lines in report.sections(r) if lines and not t.upper().startswith(ALREADY)]
+    parts = [(t, lines) for t, lines in report.sections(r) if not t.upper().startswith(LEFT_OUT)]
     out.append(u'<div class="dt-label">Details of %s &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (
         ui.esc(name), u"".join(fold(i, t, lines) for i, (t, lines) in enumerate(parts))))
     return u'<div class="dt-page">%s</div>' % u"".join(out)
