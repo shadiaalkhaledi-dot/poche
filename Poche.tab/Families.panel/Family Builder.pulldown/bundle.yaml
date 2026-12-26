@@ -1,0 +1,5 @@
+title: "Family\nBuilder"
+tooltip: "Make a Revit family from the family page (Build Family, in a new empty family), then give it its materials once it is loaded in the project (Family Materials)."
+layout:
+  - Build Family
+  - Family Materials
