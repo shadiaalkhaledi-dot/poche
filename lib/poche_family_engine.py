@@ -46,7 +46,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"8"
+VERSION = u"9"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
@@ -169,7 +169,7 @@ class Build(object):
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
         self.outlines = []                           # what Revit says of each fill's own outline
-        self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again} once it is kept
+        self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
@@ -1652,7 +1652,7 @@ class Build(object):
         if left:
             raise BuildError(u"The last test could not be undone.")
         self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
-                        "sizes": len([c for c in rows if not c.get("skipped")])}
+                        "sizes": len([c for c in rows if not c.get("skipped")]), "of": len(rows)}
         known = dict((c["name"], c["faults"]) for c in self.cases)       # what was off before doesn't have to be said twice
         return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"] if f not in known.get(c["name"], [])]
 
@@ -2067,12 +2067,14 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             b.start(13, u"keeping the changes")
             if change.Commit() != DB.TransactionStatus.Committed:
                 raise BuildError(u"Revit didn't keep the changes. %s" % u" ".join(m["text"] for m in b.said if m["error"]))
-            gone, faults = lost(b.kept)
+            gone, rest = lost(b.kept)
+            after = {"name": u"after Revit kept the changes", "numbers": {}, "faults": [wrong for _, wrong in gone] + rest}
+            before = b.cases
+            if after["faults"]:                      # in the report already now, in case the last test stops
+                b.cases = before + [after]
             off = b.test_again(gone)
-            if off:                                  # as Revit kept it, it doesn't follow any more
-                faults += [wrong for _, wrong in gone] + off
-            if faults:
-                b.cases.append({"name": u"after Revit kept the changes", "numbers": {}, "faults": faults})
+            after["faults"] = after["faults"] + off if off else rest     # locks that went and are not missed are no fault
+            b.cases = before + [after] if after["faults"] else before
     except Exception as ex:
         lines = lines_of(sys.exc_info()[2])
         if change.GetStatus() == DB.TransactionStatus.Started:
@@ -2095,6 +2097,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
+    r["to_lock"] = [{"group": g, "names": names} for g, names in R.to_lock(b.family)] if b else []
     r["outlines"] = b.outlines if b else []
     r["formulas"] = b.formulas if b else []
     r["shared"] = b.shared if b else []

@@ -148,6 +148,19 @@ def values(recipe, family, type_name=None):
     return out
 
 
+def to_lock(family):
+    """[(group, [names])] of the sizes a person ticks under Lock in Revit's Family Types, so that dragging a plane can't
+    change them. Sizes that are typed and label a dimension: Revit greys out the ones with a formula, and the others have
+    no dimension to hold. A script can't set that tick (FamilyManager.SetParameterLocked refuses these categories)."""
+    labels, out = set(p.get("size") or p.get("distance") for p in family["planes"]), []
+    for p in family["parameters"]:
+        if p["name"] in labels and p["kind"] in ("length", "angle") and p.get("formula") is None and not p.get("locked"):
+            if p["group"] not in [g for g, _ in out]:
+                out.append((p["group"], []))
+            [names for g, names in out if g == p["group"]][0].append(p["name"])
+    return out
+
+
 def plain(v):
     return int(v) if v is True or v is False else v
 

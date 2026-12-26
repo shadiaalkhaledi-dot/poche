@@ -17,8 +17,8 @@ from pyrevit import DB, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
 import poche_family_listen as listen
+import poche_family_page as page
 import poche_family_recipe as R
-import poche_family_report as report
 import poche_family_run as run
 import poche_ui as ui
 
@@ -105,20 +105,9 @@ out = script.get_output()
 ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
 r = done["report"]
 headline, steps = run.summary(done, recipe, name)
-tested = [c for c in r["cases"] if not c.get("skipped")]
-held = [l for l in r["locks"] if l["tests"] and l["held"] == l["tests"]]
-esc = ui.esc
-html = [ui.header(u"Families", name, headline),
-        ui.stats([(r["result"], u"Result", None),
-                  (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None),
-                  (u"%d of %d" % (len(held), len(r["locks"])), u"Locks held", None),
-                  (u"v%s" % r["recipe"]["version"], u"Recipe version", None)]),
-        u'<div class="dt-card dt-pre">%s</div>' % u"\n".join(
-            u"%d. %s" % (i + 1, esc(s)) for i, s in enumerate(steps + done["problems"])),
-        u'<div class="dt-card dt-pre">%s</div>' % esc(report.as_text(r))]
-out.print_html(u'<div class="dt-page">%s</div>' % u"".join(html))
-if done["file"] and D.confirm(u"The report is saved", headline, yes=u"Open its folder", no=u"Close",
-                              detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
+out.print_html(page.page(r, name, headline, steps, done["problems"]))
+if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
+                              yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
                               eyebrow=u"Families", section=SEC):
     try:
         os.startfile(os.path.dirname(done["file"]))

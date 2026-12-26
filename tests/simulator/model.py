@@ -454,6 +454,47 @@ def stay_together(state, before, fixed):
                 (state.elements[i].b if end else state.elements[i].a)[axis] = ends(state, put_by[0][0])[put_by[0][1]][axis]
 
 
+def ties(state, rec):
+    """{(loop, side): (axis, plane, distance)} of an extrusion's straight sides, each to the nearest plane that runs along it,
+    as it was when the part was drawn. Revit does this by itself with what nothing holds: in the first bent plate
+    (2026-12-25) both ends kept their distance to the nearest plane at all 29 sizes. That the nearest one is always taken
+    is our reading of that one run."""
+    if getattr(rec, "ties", None) is None:
+        rec.ties = {}
+        planes = [p for p in state.all("ReferencePlane") if p.axis is not None]
+        for k, loop in enumerate(rec.loops):
+            for i in range(0 if loop.get("circle") else len(loop["v"])):
+                a, b = loop["v"][i], loop["v"][(i + 1) % len(loop["v"])]
+                for ax in range(3):
+                    near = sorted((abs(a[ax] - p.pos), p.id) for p in planes if p.axis == ax)
+                    if loop["mid"][i] is None and ax != main_axis(rec.n) and abs(a[ax] - b[ax]) < TOL and near:
+                        rec.ties[(k, i)] = (ax, near[0][1], a[ax] - state.elements[near[0][1]].pos)
+    return rec.ties
+
+
+def follow_loose(state, held, note):
+    """the sides that no lock holds move with the plane they are tied to. An arc between them keeps its radius."""
+    for rec in state.all("Extrusion"):
+        old, went = copy.deepcopy(rec.loops), False
+        for (k, i), (ax, plane, off) in sorted(ties(state, rec).items()):
+            v = rec.loops[k]["v"]
+            both = [(k, i), (k, (i + 1) % len(v))]
+            if plane not in state.elements or [c for c in both if ax in held.get(rec.id, {}).get(c, ())]:
+                continue
+            for _, j in both:
+                if abs(v[j][ax] - state.elements[plane].pos - off) > TOL:
+                    v[j][ax], went = state.elements[plane].pos + off, True
+        if went:
+            note("which plane a side that no lock holds moves with", "Lock every side of the part to a plane of its own")
+            for k, loop in enumerate(rec.loops):
+                for i, mid in enumerate(loop["mid"]):
+                    if mid is not None and not loop.get("circle"):
+                        j = (i + 1) % len(loop["v"])
+                        arc = Rec("ModelArc", a=loop["v"][i], b=loop["v"][j], mid=mid, view_n=rec.n)
+                        bend_again(state, arc, (old[k]["v"][i], old[k]["v"][j], old[k]["mid"][i]), note)
+                        loop["mid"][i] = arc.mid
+
+
 def follow(state, note):
     """move every locked face, line and nested part to its plane."""
     held, arcs, rounds = {}, {}, {}                          # rounds: {arc: {axis: where its centre is held}}
@@ -516,6 +557,7 @@ def follow(state, note):
         else:
             raise NotKnown("a lock on a %s" % b[0])
     stay_together(state, met, fixed)
+    follow_loose(state, held, note)
     for eid, before in arcs.items():
         bend_again(state, state.elements[eid], before, note, rounds.get(eid))
     for rec in [state.elements[i] for i in held if state.elements[i].cls == "FilledRegion"]:

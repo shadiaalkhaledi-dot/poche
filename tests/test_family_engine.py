@@ -85,6 +85,9 @@ try:
     raise AssertionError("a comma in a type name was not noticed")
 except R.RecipeError:
     pass
+# what a person locks in Family Types: typed sizes on a dimension. Not a formula, not a fixed size, not one without a dimension
+assert R.to_lock(bracket) == [("Dimensions", ["Plate Height", "Plate Width", "Plate Thickness"])], R.to_lock(bracket)
+assert R.to_lock(panel) == [("Dimensions", ["Panel Height", "Panel Thickness", "First Offset"])], R.to_lock(panel)
 print("RECIPE CHECKS PASSED")
 
 # ---- 2. from here on the simulator's data is needed
@@ -327,10 +330,16 @@ print("HIDDEN PARTS PASSED")
 
 # ---- 5b. a hollow part and an arc on fixed corners: both build, and every corner is measured
 r = build_family.build_all(tube, standards)[0][1]
-assert not r["break"] and not [c for c in r["cases"] if c.get("faults")], report.as_text(r)
 n = r["cases"][0]["numbers"]
 assert (n["corner:Tube:1:x"], n["corner:Tube:hole 1:3:x"], n["corner:Tube:hole 1:3:y"]) == (-40, 36, -4 + 0.0)
 assert (n["solid:Cap:y"], n["corner:Cap:2:x"]) == (20, 30) and "lock:Cap/side 1" not in n
+# nothing holds the cap, so Revit ties its sides to the nearest planes, as it did with the first bent plate on 2026-12-25. The
+# tube, with every side locked, still follows
+off = sorted(set(l["id"] for l in r["locks"] if l["held"] < l["tests"]))
+assert r["result"] == "FAIL" and off and not [l for l in off if not l.startswith("Cap/")], report.as_text(r)
+wide = [c["numbers"] for c in r["cases"] if c["name"].endswith("Plate Width max")][0]
+assert wide["corner:Cap:2:x"] - 30 == wide["plane:Plate_Right"] - n["plane:Plate_Right"] > 0 and wide["corner:Cap:2:y"] == n["corner:Cap:2:y"], wide
+assert [q for q in r["not_known"] if "that no lock holds moves with" in q["what"]], r["not_known"]
 print("HOLLOW AND ARC PASSED")
 
 # ---- 5b2. round parts and round holes follow the planes of their centre
@@ -575,7 +584,7 @@ lined = sample_recipe.outlined_drawing()
 drawn_as = lambda r: dict(line.split(", drawn as ") for line in r["outlines"])
 ring = build_family.build(lined, standards, "DET_Sample Square")
 assert fine(ring[0]) and not ring[0]["refused"] and drawn_as(ring[0]) == {"Tube Wall": "Sample Cut"}, report.as_text(ring[0])
-assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "sizes": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
+assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "sizes": len(ring[0]["cases"]), "of": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
 
 
 def draw_lined(prepare=None):
@@ -619,7 +628,14 @@ set_ones = [p["name"] for p in bracket["parameters"] if p.get("locked")]
 assert fine(r) and set_ones and r["dropped"]["sizes"] == len(r["cases"]) and all(state.param_named(n).formula for n in set_ones), r["dropped"]
 r = build_family.build(recipe, standards, bracket["name"], prepare=lambda sim: setattr(
     sim, "deny", lambda m, args: "No." if m == "FamilyManager.SetFormula" and args[1] is None else None))[0]
-assert fine(r) and 0 < r["dropped"]["sizes"] < len(r["cases"]), report.as_text(r)
+assert fine(r) and 0 < r["dropped"]["sizes"] < len(r["cases"]) == r["dropped"]["of"], report.as_text(r)
+assert "%d of %d sizes were tested again" % (r["dropped"]["sizes"], len(r["cases"])) in report.as_text(r)
+# the last test can't even start: the report still names the locks that went
+started = []
+r, state = build_family.build(hatched, standards, "DET_Sample Square", prepare=lambda sim: setattr(
+    sim, "deny", lambda m, args: "No." if m == "Transaction.Start" and (started.append(m) or len(started) == 2) else None))
+assert r["result"] == "BROKE" and not r["break"]["undone"] and "NOT undone" in report.as_text(r), report.as_text(r)
+assert len([f for f in r["cases"][-1]["faults"] if f.endswith(" is gone.")]) == 4 and state.all("FilledRegion"), r["cases"][-1]
 # a lock on a plane that never moves is named apart
 r = draw_fills()
 face = [l for l in r["dropped"]["locks"] if l.startswith("Lock Fillet/") or l.startswith("Lock Bump/")]
@@ -893,9 +909,12 @@ assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
 assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
 assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
 steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
-assert "right-click GEN_Second Bracket and pick Delete" in steps[0] and "save it as" in steps[1], steps
+assert "right-click GEN_Second Bracket and pick Delete" in steps[0] and steps[1] == "Look at it in the 3D view.", steps
+assert "In the Lock column, tick each" in steps[2] and "Dimensions: Panel Height, " in steps[2] and steps[3] == "Save it as GEN_Sample Panel.rfa", steps
+assert "SIZES TO LOCK BY HAND, BEFORE YOU SAVE (3)" in report.as_text(r), report.as_text(r)
 r, rows, off = swap_run(both[:1])
 assert fine(r) and not rows and not r["unused"]
+assert "Not run. No second family is loaded that could take the place of GEN_Sample Bracket." in report.as_text(r), report.as_text(r)
 r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "links"))
 assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, links lost"] and \
     off["after swapping to GEN_Second Bracket, linked sizes that didn't follow (1 changed)"] == "Plate Height"
@@ -952,6 +971,18 @@ folder = os.path.join(PROJECT, "recipes")
 if not (os.path.isfile(checker) and os.path.isdir(folder) and shutil.which("node")):
     print("PROJECT RECIPES SKIPPED: project files or node not here")
     sys.exit(0)
+def in_revit(recipe, name):
+    """the newest report of exactly this family from Revit, or None."""
+    place, found = os.path.join(PROJECT, "Revit simulator", "reports", recipe["id"]), []
+    for x in os.listdir(place) if os.path.isdir(place) else []:
+        if x.startswith("%s v%s revit " % (name, recipe["version"])) and x.endswith(".json"):
+            found.append(x)
+    if not found:
+        return None
+    with io.open(os.path.join(place, max(found)), encoding="utf-8") as g:
+        return json.load(g)
+
+
 rules = R.load(build_family.STANDARDS)
 for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
     path, work = os.path.join(folder, f), tempfile.mkdtemp()
@@ -969,6 +1000,15 @@ for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
     built = build_family.build_all(real, rules)
     assert len(built) == len(real["families"]), report.as_text(built[-1][1])[:1500]
     for name, r in built:
+        broken = [c["name"] for c in r["cases"] if c.get("faults")]
+        if broken:                                   # the page only does the sums. Such a part must have failed in Revit just so
+            theirs = in_revit(real, name)
+            assert theirs and broken == [c["name"] for c in theirs["cases"] if c.get("faults")], report.as_text(r)
+            corners = [dict(c, numbers=dict((k, v) for k, v in c["numbers"].items() if k.startswith("corner:"))) for c in theirs["cases"]]
+            ours = [dict(c, numbers=dict((k, v) for k, v in c["numbers"].items() if k.startswith("corner:"))) for c in r["cases"]]
+            assert compare.compare_cases(ours, corners)[0] == [], compare.compare_cases(ours, corners)[0][:5]
+            print("AS IN REVIT: %s fails at the same %d of %d sizes, every corner where Revit has it" % (name, len(broken), len(ours)))
+            continue
         wrong, count = compare.compare_cases(r["cases"], compare.side(predicted, name)[0])
         assert not wrong, (name, wrong[:5])
         total += count

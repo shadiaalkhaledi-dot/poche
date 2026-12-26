@@ -135,7 +135,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     import poche_family_swap as swapping
     app, problems, family = doc.Application, [], R.family_of(recipe, name)
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
-    when, tried, stop = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None
+    when, tried, stop, not_tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None, None
     say = Progress(folder, u"%s v%s in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
     say(u"%s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
     learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
@@ -163,11 +163,13 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
             rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
                              "answer": u"%s" % ex}], not doc.IsModifiable
         learned += rows
+        if not rows:
+            not_tried = swapping.why_not_tried(doc, family)
         if not undone:
             stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
-    r["learned"], r["tried"] = learned, tried
+    r["learned"], r["tried"], r["swap_not_tried"] = learned, tried, not_tried
     r["utc"] = u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime())           # "when" is the time on this computer
     try:
         r["unused"] = swapping.unused(doc, recipe, family)
@@ -211,8 +213,12 @@ def summary(done, recipe, name):
         steps.insert(0, u"Don't use it in a project yet.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
-    steps.insert(0, u"Look at it%s. Then save it as %s.rfa" % (
-        u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"", name))
+    look = u"Look at it%s." % (u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"")
+    if report.lock_lines(r):
+        steps[:0] = [look, report.LOCK_HOW + u" Then nobody can change them by dragging.\n%s" % u"\n".join(
+            u"     " + line for line in report.lock_lines(r)), u"Save it as %s.rfa" % name]
+    else:
+        steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
                         u"Delete." % u" and ".join(r["unused"]))

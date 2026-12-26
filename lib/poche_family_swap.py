@@ -55,6 +55,14 @@ def unused(doc, recipe, family):
     return [n for n in [name_of(s.Family) for s in others(doc, family)] if n not in inside]
 
 
+def why_not_tried(doc, family):
+    """for the report, when the trial had nothing to swap with."""
+    first, more = family["nested"][0]["family"], [name_of(s.Family) for s in others(doc, family)]
+    if not more:
+        return u"Not run. No second family is loaded that could take the place of %s." % first
+    return u"Not run. Loaded, but without the references or links to take the place of %s: %s." % (first, u", ".join(more))
+
+
 def in_both(doc, symbol, nested):
     """the links of a placement that the other family can take too, by placing it for a moment. None if it doesn't have
     the references that hold the part."""
