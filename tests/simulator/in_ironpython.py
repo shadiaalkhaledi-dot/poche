@@ -20,7 +20,8 @@ import simulate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "ironpython")
-BUTTON = os.path.join(HERE, "..", "..", "Poche.tab", "Families.panel", "Build Family.pushbutton", "script.py")
+BUTTON = os.path.join(HERE, "..", "..", "Poche.tab", "Families.panel", "Family Builder.pulldown",
+                      "Build Family.pushbutton", "script.py")
 BUILT = os.path.join(tempfile.gettempdir(), "poche-ironpython")
 
 

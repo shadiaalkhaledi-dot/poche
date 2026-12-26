@@ -15,7 +15,8 @@ import poche_family_recipe as R
 import poche_family_run as run
 import sample_recipe
 
-BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Build Family.pushbutton", "script.py")
+BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Family Builder.pulldown",
+                      "Build Family.pushbutton", "script.py")
 recipe, standards = sample_recipe.recipe(), sample_recipe.standards()
 bracket, panel = recipe["families"]
 for key in ("tables_approved", "check_stamp"):

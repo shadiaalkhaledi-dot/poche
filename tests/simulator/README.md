@@ -59,7 +59,7 @@ Autodesk's reference and the office templates stay out of the repository, and so
 Both start from one file that the family page makes, a build file (`dlg-build/1`: the recipe and the standards it was
 checked with), and both run the same engine and save the same report.
 
-- **The button:** `Poche.tab/Families.panel/Build Family.pushbutton`. It asks, then calls `lib/poche_family_run.py`.
+- **The button:** `Poche.tab/Families.panel/Family Builder.pulldown/Build Family.pushbutton`. It asks, then calls `lib/poche_family_run.py`.
 - **The Dynamo graph:** `python make_dynamo.py family.template.dyn` writes it. Its one Python node (`dynamo_node.py`)
   carries the files of `lib/` word for word, so there is no second copy to look after. Write it again after every
   change in `lib/`.
