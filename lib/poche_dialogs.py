@@ -6,6 +6,7 @@
     ask_text(title, prompt, ...)     one text field        -> text | None
     confirm(title, message, ...)     yes / cancel          -> bool
     notice(title, message, ...)      information           -> None
+    wait(title, finished, ...)       runs outside Revit    -> "finished" | "too long" | None
 
 Design: paper card on a soft shadow, no window chrome, section color
 (terracotta for Sheets) on the poché mark, focus and hover; ink primary
@@ -305,6 +306,48 @@ def confirm(title, message=None, yes=u"Yes", no=u"Cancel", danger=False, detail=
                  message=message, eyebrow=eyebrow, section=section, width=width)
     w.ShowDialog()
     return w.result is True
+
+
+# ---- wait: something that runs outside Revit ---------------------------------------------
+class _Wait(PocheWindow):
+    """Revit keeps answering while this window is open, because nothing here waits: a timer only looks now and then."""
+    def __init__(self, title, finished, limit, every, **kw):
+        PocheWindow.__init__(self, title, u'<TextBlock x:Name="time_tb" Text="0 seconds" Foreground="#6B6F76"/>',
+                             [(u"no_b", u"Stop", u"secondary")], **kw)
+        from System import TimeSpan
+        from System.Windows.Threading import DispatcherTimer
+        self.finished, self.limit, self.looks, self.every = finished, limit, 0, every
+        self.no_b.Click += self._cancel
+        self.timer = DispatcherTimer()
+        self.timer.Interval = TimeSpan.FromSeconds(every)
+        self.timer.Tick += self._look
+
+    def _look(self, sender=None, args=None):
+        try:                                         # an error in a timer would reach Revit itself
+            if self.result is not None:
+                return
+            self.looks += 1
+            gone = self.looks * self.every
+            if self.finished():
+                self.done(u"finished")
+            elif gone >= self.limit:
+                self.done(u"too long")
+            else:
+                self.time_tb.Text = u"%d seconds" % gone
+        except Exception as ex:
+            self.done(u"%s" % ex or u"error")
+
+
+def wait(title, finished, message=None, limit=120, every=0.5, eyebrow=u"Print Sets", section="sheets", width=520):
+    """shows a window until finished() says True. u"finished", u"too long" after limit seconds, None when the person
+    stopped it, or the words of an error."""
+    w = _Wait(title, finished, limit, every, message=message, eyebrow=eyebrow, section=section, width=width)
+    w.timer.Start()
+    try:
+        w.ShowDialog()
+    finally:
+        w.timer.Stop()
+    return w.result
 
 
 # ---- ask_text -----------------------------------------------------------------------
