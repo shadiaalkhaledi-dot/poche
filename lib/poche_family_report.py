@@ -90,8 +90,37 @@ def count_made(made):
     return u", ".join(u"%d %s" % (seen[w], w) for w in order)
 
 
+LOCK_HOW = u"In this family, click Create > Family Types. Tick the box in the Lock column beside each of these, then click OK."
+NOT_YET = u"Don't tick Lock beside any parameter yet. This family isn't ready."
+
+
+def to_tick(r):
+    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed."""
+    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED else []
+
+
 def as_text(r):
     """the report in plain words, the break first."""
+    return u"\n".join(all_lines(r)) + u"\n"
+
+
+def sections(r):
+    """[(title, lines)] of the same report, for a page that shows them one by one."""
+    out = [(u"About this build", [])]
+    lines = all_lines(r)
+    for i, line in enumerate(lines):
+        if not line:
+            continue
+        if i and not lines[i - 1]:
+            head = line.split(u":")[0]               # what comes after it is a count or names, and stays as it is
+            out.append((head.capitalize().replace(u"revit", u"Revit") + line[len(head):], []))
+        else:
+            out[-1][1].append(line)
+    return out[1:] + out[:1]
+
+
+def all_lines(r):
+    """every line of the report. An empty one stands before each title."""
     out = [u"%s: %s" % (r["job"], r["result"]),
            u"%s, %s" % (u"Revit simulator" if r["where"] == "simulator" else u"Revit", r["when"]),
            u"Versions: " + u", ".join(u"%s %s" % (k, v) for k, v in sorted(r["versions"].items()))]
@@ -99,6 +128,11 @@ def as_text(r):
         out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
                                                            r["recipe"].get("family")))
     b = r["break"]
+    if to_tick(r):
+        out += [u"", u"PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (%d)" % sum(len(names) for _, names in to_tick(r)),
+                LOCK_HOW] + [u"- %s: %s" % (g, u", ".join(names)) for g, names in to_tick(r)]
+    elif r.get("to_lock") and r["where"] == u"revit":
+        out.append(NOT_YET)
     if b:
         out += [u"", u"WHERE IT BROKE"]
         out.append(u"Step %s of %s, %s" % (b["step_number"], b["steps"], b["step"]) if b["step_number"] else u"Before step 1")
@@ -144,7 +178,7 @@ def as_text(r):
             out.append(u"- FORMULAS NOT CHECKED at %d sizes, because Revit gave no answers to compare with: %s" % (
                 len(bare), u", ".join(bare[:8]) + (u" and more" if len(bare) > 8 else u"")))
     if r["locks"]:
-        out += [u"", u"LOCKS (%d)" % len(r["locks"])]
+        out += [u"", u"PARTS HELD TO PLANES (%d)" % len(r["locks"])]
         for l in r["locks"]:
             moved = l.get("moved")
             out.append(u"- %s to %s: %s in %d of %d tests%s%s" % (
@@ -155,15 +189,15 @@ def as_text(r):
     if r.get("outlines"):
         out += [u"", u"OUTLINES OF THE FILLS, AS REVIT NAMES THEM"] + [u"- " + line for line in r["outlines"]]
     if r.get("dropped"):
-        d = r["dropped"]
+        d = dict({"of": r["dropped"]["sizes"]}, **r["dropped"])      # engine 8 didn't write "of"
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
-        out += [u"", u"AFTER REVIT KEPT THE FAMILY", u"- All %d sizes were tested again. %s" % (
-            d["sizes"], u"Something changed, see the test sizes." if bad else u"The result was the same.")]
+        out += [u"", u"AFTER REVIT KEPT THE FAMILY", u"- %s sizes were tested again. %s" % (
+            u"All %d" % d["sizes"] if d["sizes"] == d["of"] else u"%d of %d" % (d["sizes"], d["of"]), u"Something changed, see the test sizes." if bad else u"The result was the same.")]
         if d["locks"]:
-            out.append(u"- Revit took out %d locks: %s" % (len(d["locks"]), u", ".join(d["locks"])))
+            out.append(u"- Revit took out %d of the locks that hold parts to planes: %s" % (len(d["locks"]), u", ".join(d["locks"])))
             judged = len(d["locks"]) - len(d["not judged"])
             if judged and not [c for c in r["cases"] if c.get("faults")]:
-                out.append(u"- %d of them had to move in the tests, and their parts still did. So the other locks hold them." % judged)
+                out.append(u"- %d of them had to move in the tests, and their parts still did. So something else still holds them." % judged)
         if d["not judged"]:
             out.append(u"- NOT JUDGED, because their planes never move in the tests: " + u", ".join(d["not judged"]))
     if r.get("unused"):
@@ -185,6 +219,8 @@ def as_text(r):
         for q in r["learned"]:
             same = u"as expected" if q["answer"] == q["expected"] else u"expected %s" % q["expected"]
             out.append(u"- %s: %s (%s)" % (q["asked"], q["answer"], same))
+    if r.get("swap_not_tried"):
+        out += [u"", u"THE TRIAL THAT SWAPS A NESTED PART", u"- " + r["swap_not_tried"]]
     if r.get("tried"):
         t = r["tried"]
         out += [u"", u"TRIED FIRST AND UNDONE", u"- %s %s." % (t["question"], t["answer"].rstrip(u"."))]
@@ -200,7 +236,7 @@ def as_text(r):
         out += [u"", u"NOT PROVEN IN REVIT YET", u"This run leans on: " + u", ".join(r["unproven"])]
     if r["output"]:
         out += [u"", u"WHAT THE SCRIPT SAID"] + r["output"]
-    return u"\n".join(out) + u"\n"
+    return out
 
 
 def save(r, folder, name):

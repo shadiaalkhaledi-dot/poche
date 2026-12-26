@@ -127,8 +127,14 @@ try:
     assert [s[0] for s in shown] == ["Build a family", "Which family?", "Build GEN_Sample Bracket?"], shown
     assert shown[0][3][0][1] == "Sample, version 1" and "Load GEN_Sample Bracket" in shown[1][3][1][2]
     assert "Test sizes 12" in shown[2][2] and "all 12 test sizes passed" in page, page[:1500]
+    # open at the top: the parameters to lock, then what to do. Closed below: everything else, once
+    top, below = page.split("click a line to open it")
+    assert "Tick Lock beside these parameters (3)" in top and "What went wrong" not in page and "held to planes" not in top, top
+    order = [top.index(w) for w in ("Dimensions<", "<b>Plate Height</b>", "<b>Plate Width</b>", "<b>Plate Thickness</b>", "What to do now", "Tick Lock beside the 3")]
+    assert order == sorted(order), top
+    assert below.count("display:none") == below.count("onclick") > 4 and "Parts held to planes (12)" in below and "parameters to lock" not in below.lower(), below
     assert "Next: open a new Metric Generic Model.rft, load GEN_Sample Bracket, and build GEN_Sample Panel." in page
-    assert len(files) == 2 and files[0].startswith("GEN_Sample Bracket v1 revit ") and "WHAT REVIT ANSWERED" in page
+    assert len(files) == 2 and files[0].startswith("GEN_Sample Bracket v1 revit ") and "What Revit answered" in page
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
@@ -183,6 +189,9 @@ try:
     assert "Not built." in page and "ERROR: Constraints are not satisfied. (Dimension " in page and "Nothing in the family was changed." in page, page[:3000]
     page = press([0, bracket["name"], True], prepare=complains("Warning"))[1]
     assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied. (Dimension " in page
+    # a pass doesn't hide it: it is in the open part too, after the parameters to lock
+    top = page.split("click a line to open it")[0]
+    assert top.index("Tick Lock beside these") < top.index("Look at this") < top.index("Revit said this when it kept the family: Constraints"), top
 
     # a rollback never shows Revit's window, whatever went wrong before it
     seen = []
