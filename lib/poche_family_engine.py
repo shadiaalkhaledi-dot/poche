@@ -1910,7 +1910,7 @@ class Build(object):
             if goals[key] != normal[key]:
                 line["moved"] += 1
             if key not in spots:
-                faults.append(u"Lock %s could not be measured." % key)
+                faults.append(u"%s, held to a plane, could not be measured." % key)
                 continue
             if l["held_by"] in R.OPEN:
                 miss = spots[key]                    # already the distance from where it should be
@@ -1921,7 +1921,7 @@ class Build(object):
             if miss <= NEAR:
                 line["held"] += 1
             else:
-                faults.append(u"Lock %s NOT HELD: it is %.3f mm from %s." % (
+                faults.append(u"%s NOT HELD to its plane: it is %.3f mm from %s." % (
                     key, miss, l["plane"] if l["plane"] != u"-" else u"where it should be"))
 
     # -------------------------------------------------------------- after the tests

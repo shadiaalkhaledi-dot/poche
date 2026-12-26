@@ -90,12 +90,13 @@ def count_made(made):
     return u", ".join(u"%d %s" % (seen[w], w) for w in order)
 
 
-LOCK_HOW = u"In this family, click Create > Family Types. In the Lock column, tick each of these, then click OK."
+LOCK_HOW = u"In this family, click Create > Family Types. Tick the box in the Lock column beside each of these, then click OK."
+NOT_YET = u"Don't tick Lock beside any parameter yet. This family isn't ready."
 
 
-def lock_lines(r):
-    """[group: names] of the sizes to lock in Family Types."""
-    return [u"%s: %s" % (g["group"], u", ".join(g["names"])) for g in r.get("to_lock") or []]
+def to_tick(r):
+    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed."""
+    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED else []
 
 
 def as_text(r):
@@ -127,6 +128,11 @@ def all_lines(r):
         out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
                                                            r["recipe"].get("family")))
     b = r["break"]
+    if to_tick(r):
+        out += [u"", u"PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (%d)" % sum(len(names) for _, names in to_tick(r)),
+                LOCK_HOW] + [u"- %s: %s" % (g, u", ".join(names)) for g, names in to_tick(r)]
+    elif r.get("to_lock") and r["where"] == u"revit":
+        out.append(NOT_YET)
     if b:
         out += [u"", u"WHERE IT BROKE"]
         out.append(u"Step %s of %s, %s" % (b["step_number"], b["steps"], b["step"]) if b["step_number"] else u"Before step 1")
@@ -150,9 +156,6 @@ def all_lines(r):
             doing = u", ".join(w for w in (x.get("call"), x.get("item")) if w)
             out.append(u"- %sline %s, %s: %s%s" % (u"%s, " % x["step"] if x.get("item") else u"", x.get("line"), doing,
                                                    x.get("words") or x.get("error"), u" (%s)" % x["why"] if x.get("why") else u""))
-    if r.get("to_lock") and not b and not [c for c in r["cases"] if c.get("faults")]:
-        out += [u"", u"SIZES TO LOCK BY HAND, BEFORE YOU SAVE (%d)" % sum(len(g["names"]) for g in r["to_lock"]),
-                LOCK_HOW] + [u"- " + line for line in lock_lines(r)]
     if r.get("revit_said"):
         out += [u"", u"WHAT REVIT SAID WHEN IT KEPT THE CHANGES (%d)" % len(r["revit_said"])]
         out += [u"- %s: %s" % (u"ERROR" if m["error"] else u"warning", m["text"]) for m in r["revit_said"]]
@@ -175,7 +178,7 @@ def all_lines(r):
             out.append(u"- FORMULAS NOT CHECKED at %d sizes, because Revit gave no answers to compare with: %s" % (
                 len(bare), u", ".join(bare[:8]) + (u" and more" if len(bare) > 8 else u"")))
     if r["locks"]:
-        out += [u"", u"LOCKS (%d)" % len(r["locks"])]
+        out += [u"", u"PARTS HELD TO PLANES (%d)" % len(r["locks"])]
         for l in r["locks"]:
             moved = l.get("moved")
             out.append(u"- %s to %s: %s in %d of %d tests%s%s" % (
@@ -191,10 +194,10 @@ def all_lines(r):
         out += [u"", u"AFTER REVIT KEPT THE FAMILY", u"- %s sizes were tested again. %s" % (
             u"All %d" % d["sizes"] if d["sizes"] == d["of"] else u"%d of %d" % (d["sizes"], d["of"]), u"Something changed, see the test sizes." if bad else u"The result was the same.")]
         if d["locks"]:
-            out.append(u"- Revit took out %d locks: %s" % (len(d["locks"]), u", ".join(d["locks"])))
+            out.append(u"- Revit took out %d of the locks that hold parts to planes: %s" % (len(d["locks"]), u", ".join(d["locks"])))
             judged = len(d["locks"]) - len(d["not judged"])
             if judged and not [c for c in r["cases"] if c.get("faults")]:
-                out.append(u"- %d of them had to move in the tests, and their parts still did. So the other locks hold them." % judged)
+                out.append(u"- %d of them had to move in the tests, and their parts still did. So something else still holds them." % judged)
         if d["not judged"]:
             out.append(u"- NOT JUDGED, because their planes never move in the tests: " + u", ".join(d["not judged"]))
     if r.get("unused"):

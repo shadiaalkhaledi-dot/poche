@@ -127,10 +127,12 @@ try:
     assert [s[0] for s in shown] == ["Build a family", "Which family?", "Build GEN_Sample Bracket?"], shown
     assert shown[0][3][0][1] == "Sample, version 1" and "Load GEN_Sample Bracket" in shown[1][3][1][2]
     assert "Test sizes 12" in shown[2][2] and "all 12 test sizes passed" in page, page[:1500]
-    # open at the top: what to do, with the sizes to lock. Closed below: everything else, once
+    # open at the top: the parameters to lock, then what to do. Closed below: everything else, once
     top, below = page.split("click a line to open it")
-    assert "Dimensions: Plate Height, Plate Width, Plate Thickness" in top and "Locks (12)" not in top and "What went wrong" not in page, top
-    assert below.count("display:none") == below.count("onclick") > 4 and "Locks (12)" in below and "sizes to lock" not in below.lower(), below
+    assert "Tick Lock beside these parameters (3)" in top and "What went wrong" not in page and "held to planes" not in top, top
+    order = [top.index(w) for w in ("Dimensions<", "<b>Plate Height</b>", "<b>Plate Width</b>", "<b>Plate Thickness</b>", "What to do now", "Tick Lock beside the 3")]
+    assert order == sorted(order), top
+    assert below.count("display:none") == below.count("onclick") > 4 and "Parts held to planes (12)" in below and "parameters to lock" not in below.lower(), below
     assert "Next: open a new Metric Generic Model.rft, load GEN_Sample Bracket, and build GEN_Sample Panel." in page
     assert len(files) == 2 and files[0].startswith("GEN_Sample Bracket v1 revit ") and "What Revit answered" in page
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
@@ -243,7 +245,7 @@ try:
     flat_file, flat = dict(build_file, recipe=drawing), {"files": [("downloads", "d.json", dict(build_file, recipe=drawing))]}
     shown, page, files, square = press([0, "DET_Sample Square", True], template="Detail Items", trials=True, **flat)
     assert "all 5 test sizes passed" in page and "TRIED FIRST" not in page and "Parts      4" in shown[2][2], page[:2000]
-    assert "Look at it." in page and "Save it as DET_Sample Square.rfa" in page and len(files) == 2, page
+    assert "Look at it. Then save it as DET_Sample Square.rfa" in page and len(files) == 2, page
     square = [("DET_Sample Square", square)]
     shown, page, files, state = press([0, "DET_Sample Section", True], square, template="Detail Items", **flat)
     assert "test sizes passed" in page and len(state.all("DetailLine") or state.all("DetailCurve")) == 4, (page[:2000], shown)

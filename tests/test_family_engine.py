@@ -115,13 +115,13 @@ print("SAMPLE FAMILIES PASSED (%d and %d test sizes)" % tuple(len(r["cases"]) fo
 # ---- 3. the engine broken on purpose. Each time it has to be noticed: (what, old code, new code, result, words)
 MISTAKES = [
     ("one lock left out", '        hit = [f for f in faces if', '        if key == "Plate/Top":\n            return\n'
-     '        hit = [f for f in faces if', "FAIL", "Lock Plate/Top NOT HELD"),
+     '        hit = [f for f in faces if', "FAIL", "Plate/Top NOT HELD to its plane"),
     ("a dimension without its label", "d.FamilyLabel = self.params[label]", "d.IsLocked = True", "FAIL", "Plane Plate_Left is at"),
     ("a formula that is never set", "lambda: self.put_formula(p)", "lambda: None", "FAIL", "Its formula gives"),
     ("a plane with no dimension", "self.dimension(p[\"axis\"], [a, p[\"name\"], b], None)", "pass", "FAIL",
      "Plane Bracket 2_Centre is at"),
     ("a nested part without its height lock", 'for h in n["holds"]:\n                key', 'for h in n["holds"][:2]:\n                key',
-     "FAIL", "Lock Bracket 2/Z NOT HELD"),
+     "FAIL", "Bracket 2/Z NOT HELD to its plane"),
     ("a nested size not linked", 'lambda: self.link(\n                    part.LookupParameter(l["nested"])',
      'lambda: l["nested"] == "Plate Height" or self.link(\n                    part.LookupParameter(l["nested"])', "FAIL", "Plate Height inside Bracket 1 is"),
     ("a nested part locked before it is moved", "DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))", "pass",
@@ -422,7 +422,7 @@ assert r["result"] == "INCOMPLETE" and fine(r) and [x["why"] for x in r["refused
     "Select 'Tube', click Visibility Settings and tick only fine"], report.as_text(r)
 for what, old, new, words in (
         ("a sloped line's end left loose", '            for key, plane, how, axis in R.line_holds(l):\n',
-         '            for key, plane, how, axis in R.line_holds(l):\n                if key == "Mitre/end Y":\n                    continue\n', "Lock Mitre/end Y NOT HELD"),
+         '            for key, plane, how, axis in R.line_holds(l):\n                if key == "Mitre/end Y":\n                    continue\n', "Mitre/end Y NOT HELD to its plane"),
         ("a line's tick not linked", "            self.link_visible(element, entry)", "            pass", "Swing is shown. It should be hidden.")):
     folder = tempfile.mkdtemp()
     try:
@@ -471,14 +471,14 @@ assert fine(r) and not r["refused"] and len([m for m in r["log"] if "the other w
 assert [c["numbers"] for c in r["cases"]] == [n[c["name"]] for c in r["cases"]]
 # the ends follow but the curve between them doesn't: a fault that gives the radius, never a pass
 r = draw_round(lambda sim: setattr(sim.state, "stiff_arcs", True))
-assert r["result"] == "FAIL" and "Lock Fillet/arc NOT HELD" in report.as_text(r) and "Fillet has a radius of" in report.as_text(r), report.as_text(r)
+assert r["result"] == "FAIL" and "Fillet/arc NOT HELD to its plane" in report.as_text(r) and "Fillet has a radius of" in report.as_text(r), report.as_text(r)
 # a circle gives its centre only once its mark is on, or never
 r = draw_round(lambda sim: setattr(sim, "no_centre", "mark"))
 assert fine(r) and [m for m in r["log"] if "Center Mark Visible had to be turned on" in m["what"] and m["name"].startswith("Pin/")], report.as_text(r)
 r = draw_round(lambda sim: setattr(sim, "no_centre", "ever"))
 assert r["result"] == "BROKE" and r["break"]["undone"] and [x["item"] for x in r["refused"]] == [
     "Pin/centre X to Tube_Across", "Pin/centre Y to Tube_Middle"], report.as_text(r)
-assert "Lock Pin/centre X NOT HELD" in report.as_text(r)
+assert "Pin/centre X NOT HELD to its plane" in report.as_text(r)
 # an arc that can't reach from one end to the other stops the build
 odd = copy.deepcopy(bent)
 odd["sizes"]["Bump Radius"]["value"] = 5
@@ -552,7 +552,7 @@ assert (taken(r, "an edge"), taken(r, "a line in the sketch")) == (4, 0), report
 r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "Edge.GetEndPointReference" else None))
 assert fine(r) and (taken(r, "an edge"), taken(r, "a line in the sketch")) == (0, 4), report.as_text(r)
 r = draw_fills(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith(("GetDependentElements", "Edge.GetEndPointReference")) else None))
-assert r["result"] == "FAIL" and "Lock Skin/side 4 NOT HELD" in report.as_text(r) and "can't reach over" in report.as_text(r), report.as_text(r)
+assert r["result"] == "FAIL" and "Skin/side 4 NOT HELD to its plane" in report.as_text(r) and "can't reach over" in report.as_text(r), report.as_text(r)
 assert [x for x in r["log"] if x["what"] == "Extra hold refused, by the end of a line in the sketch: No." and x["name"] == "Clip/corner 1, X"], report.as_text(r)
 # a size that leaves the clip a side Revit can't draw is a size that breaks
 r = draw_fills(change=lambda r: r["sizes"]["Clip Leg"].update({"min": r["sizes"]["Fillet"]["value"] + 0.5}))
@@ -909,9 +909,14 @@ assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
 assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
 assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
 steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
-assert "right-click GEN_Second Bracket and pick Delete" in steps[0] and steps[1] == "Look at it in the 3D view.", steps
-assert "In the Lock column, tick each" in steps[2] and "Dimensions: Panel Height, " in steps[2] and steps[3] == "Save it as GEN_Sample Panel.rfa", steps
-assert "SIZES TO LOCK BY HAND, BEFORE YOU SAVE (3)" in report.as_text(r), report.as_text(r)
+assert steps[0] == "Tick Lock beside the 3 parameters listed above." and "right-click GEN_Second Bracket and pick Delete" in steps[1], steps
+assert steps[2] == "Look at it in the 3D view. Then save it as GEN_Sample Panel.rfa", steps
+# the parameters to lock come first in the report too, and only after a full pass in Revit
+first = report.as_text(dict(r, result="PASS")).split("\n\n")[1]
+assert first.startswith("PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (3)") and "Dimensions: Panel Height, " in first, first
+for result in ("FAIL", "INCOMPLETE", "BROKE"):
+    text = report.as_text(dict(r, result=result, where="revit"))
+    assert "PARAMETERS TO LOCK" not in text and "Don't tick Lock beside any parameter yet" in text, text
 r, rows, off = swap_run(both[:1])
 assert fine(r) and not rows and not r["unused"]
 assert "Not run. No second family is loaded that could take the place of GEN_Sample Bracket." in report.as_text(r), report.as_text(r)

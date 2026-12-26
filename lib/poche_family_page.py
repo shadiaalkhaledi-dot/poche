@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The page Build Family shows after a build.
 
-Open at the top: did it pass, what went wrong, and what to do now, with the sizes to lock. The rest of the report is
+Open at the top: did it pass, what went wrong, which parameters to lock, and what to do now. The rest of the report is
 below it in closed sections. The saved report always holds everything."""
 import poche_family_report as report
 import poche_ui as ui
@@ -10,7 +10,7 @@ SHOWN = 5                                            # how many sizes or refusal
 TEXT = u"font-size:14px;line-height:1.55;color:#1b2430;white-space:pre-wrap"
 CLICK = (u"var n=document.getElementById('%s'),c=document.getElementById('%s-c'),o=n.style.display=='none';"
          u"n.style.display=o?'block':'none';c.innerHTML=o?'&#9662;':'&#9656;';")
-ALREADY = (u"SIZES TO LOCK", u"WHERE IT BROKE")      # sections that stand open at the top
+ALREADY = (u"PARAMETERS TO LOCK", u"WHERE IT BROKE") # sections that stand open at the top
 
 
 def card(title, inner):
@@ -20,6 +20,19 @@ def card(title, inner):
 def row(left, inner):
     return (u'<div style="display:flex;padding:6px 0;%s"><div style="width:26px;flex-shrink:0;color:#8a8e95">%s</div>'
             u'<div style="flex:1;min-width:0">%s</div></div>' % (TEXT, left, inner))
+
+
+def tick_list(r):
+    """the parameters whose Lock box in Family Types is to be ticked, one on a line, or a line that says not yet."""
+    groups = report.to_tick(r)
+    if not groups:
+        return card(u"Parameters to lock", row(u"&bull;", ui.esc(report.NOT_YET))) if r["result"] != report.PASSED else u""
+    box = u'<span style="display:inline-block;width:11px;height:11px;border:1px solid #1b2430;margin-top:5px"></span>'
+    inner = u'<div style="%s;padding-bottom:6px">%s</div>' % (TEXT, ui.esc(report.LOCK_HOW))
+    for group, names in groups:
+        inner += u'<div style="%s;color:#8a8e95;padding-top:8px">%s</div>' % (TEXT, ui.esc(group))
+        inner += u"".join(row(box, u"<b>%s</b>" % ui.esc(n)) for n in names)
+    return card(u"Tick Lock beside these parameters (%d)" % sum(len(names) for _, names in groups), inner)
 
 
 def fold(n, title, lines):
@@ -49,15 +62,14 @@ def wrong(r):
 def page(r, name, headline, steps, problems=()):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
-    held = [l for l in r["locks"] if l["tests"] and l["held"] == l["tests"]]
     out = [ui.header(u"Families", name, headline),
            ui.stats([(r["result"], u"Result", None),
-                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None),
-                     (u"%d of %d" % (len(held), len(r["locks"])), u"Locks held", None)])]
+                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None)])]
     faults = wrong(r) + list(problems)
-    if faults:
-        out.append(card(u"What went wrong" if r["break"] or [c for c in r["cases"] if c.get("faults")] else u"Look at this",
-                        u"".join(row(u"&bull;", ui.esc(f)) for f in faults)))
+    broke = r["break"] or [c for c in r["cases"] if c.get("faults")]
+    told = card(u"What went wrong" if broke else u"Look at this",
+                u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u""
+    out += [told, tick_list(r)] if r["result"] != report.PASSED else [tick_list(r), told]
     out.append(card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))))
     parts = [(t, lines) for t, lines in report.sections(r) if lines and not t.upper().startswith(ALREADY)]
     out.append(u'<div class="dt-label">Details of %s &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (

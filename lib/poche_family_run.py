@@ -214,14 +214,13 @@ def summary(done, recipe, name):
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
     look = u"Look at it%s." % (u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"")
-    if report.lock_lines(r):
-        steps[:0] = [look, report.LOCK_HOW + u" Then nobody can change them by dragging.\n%s" % u"\n".join(
-            u"     " + line for line in report.lock_lines(r)), u"Save it as %s.rfa" % name]
-    else:
-        steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
+    steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
                         u"Delete." % u" and ".join(r["unused"]))
+    ticks = sum(len(names) for _, names in report.to_tick(r))
+    if ticks:
+        steps.insert(0, u"Tick Lock beside the %s listed above." % (u"parameter" if ticks == 1 else u"%d parameters" % ticks))
     if done["catalog"]:
         steps.insert(len(steps) - 1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
     for f in after(recipe, name):
@@ -238,5 +237,5 @@ def left_open(r):
         out.append(u"the formulas could not be checked at %d sizes" % len(bare))
     loose = [l for l in r["locks"] if l["held"] < l["tests"] or not l["tests"]]
     if loose:
-        out.append(u"%d locks could not be checked" % len(loose))
+        out.append(u"%d parts held to planes could not be checked" % len(loose))
     return out

@@ -87,13 +87,13 @@ if missing:
 
 # ---- 3. show it, then build ------------------------------------------------------
 try:
-    sizes, held = R.cases(recipe, family), R.locks(family)
+    sizes, _ = R.cases(recipe, family), R.locks(family)
 except (KeyError, R.RecipeError) as ex:
     stop(u"This file can't be built", u"Something in the recipe doesn't add up. Tell the family page.", u"%s" % ex)
 detail = u"\n".join([u"Recipe     %s, version %s" % (recipe["id"], recipe["version"]), u"Open now   %s" % doc.Title,
                      u"Parameters %d" % len(family["parameters"]),
                      u"Parts      %d" % sum(len(family.get(k, [])) for k in ("solids", "lines", "nested")),
-                     u"Locks      %d" % len(held), u"Test sizes %d" % len(sizes)])
+                     u"Test sizes %d" % len(sizes)])
 if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then tries every test size. Revit is busy until it is "
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):
     script.exit()
