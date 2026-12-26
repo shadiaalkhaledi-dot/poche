@@ -189,7 +189,23 @@ sw = types.ModuleType("System.Windows")
 sw.Visibility = Vis
 swi = types.ModuleType("System.Windows.Input")
 swi.Key = Key
-sys.modules.update({"System": system, "System.Windows": sw, "System.Windows.Input": swi})
+swt = types.ModuleType("System.Windows.Threading")
+
+
+class Timer(object):
+    def __init__(self):
+        self.Tick, self.on = Event(), False
+
+    def Start(self):
+        self.on = True
+
+    def Stop(self):
+        self.on = False
+
+
+swt.DispatcherTimer = Timer
+system.TimeSpan = types.SimpleNamespace(FromSeconds=lambda s: s)
+sys.modules.update({"System": system, "System.Windows": sw, "System.Windows.Input": swi, "System.Windows.Threading": swt})
 
 import poche_dialogs as D   # noqa: E402
 
@@ -221,6 +237,20 @@ assert D.confirm(u"Remove?", u"m", danger=True) is False
 SCRIPT.append(lambda w: press(w, Key.Enter))
 assert D.confirm(u"Remove?", u"m") is True
 print("NOTICE/CONFIRM PASSED")
+
+# ---- wait: ends by itself, by the limit, by hand, by an error. The timer is off after each ----
+answers = [False, False, True]
+SCRIPT.append(lambda w: [w.timer.Tick.fire() for _ in range(3)])
+assert D.wait(u"T", lambda: answers.pop(0), every=0.5) == u"finished" and SHOWN[-1].time_tb.Text == u"1 seconds"
+assert SHOWN[-1].closed and not SHOWN[-1].timer.on
+SCRIPT.append(lambda w: [w.timer.Tick.fire() for _ in range(9)])
+assert D.wait(u"T", lambda: False, limit=4, every=0.5) == u"too long" and SHOWN[-1].closed and SHOWN[-1].looks == 8
+for stop in (lambda w: click(w.no_b), lambda w: click(w.close_b), lambda w: press(w, Key.Escape)):
+    SCRIPT.append(lambda w: (w.timer.Tick.fire(), stop(w)))
+    assert D.wait(u"T", lambda: False) is None and SHOWN[-1].closed and not SHOWN[-1].timer.on
+SCRIPT.append(lambda w: w.timer.Tick.fire())
+assert "division" in D.wait(u"T", lambda: 1 / 0) and SHOWN[-1].closed
+print("WAIT PASSED")
 
 # ---- ask_text with naming chips -----------------------------------------------------
 sysd = {u"codes": [{u"code": u"AAA"}, {u"code": u"BBB"}], u"kinds": [{u"kind": u"PCN"}, {u"kind": u"SI"}],
