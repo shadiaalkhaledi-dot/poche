@@ -17,8 +17,8 @@ from pyrevit import DB, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
 import poche_family_listen as listen
+import poche_family_page as page
 import poche_family_recipe as R
-import poche_family_report as report
 import poche_family_run as run
 import poche_ui as ui
 
@@ -87,13 +87,13 @@ if missing:
 
 # ---- 3. show it, then build ------------------------------------------------------
 try:
-    sizes, held = R.cases(recipe, family), R.locks(family)
+    sizes, _ = R.cases(recipe, family), R.locks(family)
 except (KeyError, R.RecipeError) as ex:
     stop(u"This file can't be built", u"Something in the recipe doesn't add up. Tell the family page.", u"%s" % ex)
 detail = u"\n".join([u"Recipe     %s, version %s" % (recipe["id"], recipe["version"]), u"Open now   %s" % doc.Title,
                      u"Parameters %d" % len(family["parameters"]),
                      u"Parts      %d" % sum(len(family.get(k, [])) for k in ("solids", "lines", "nested")),
-                     u"Locks      %d" % len(held), u"Test sizes %d" % len(sizes)])
+                     u"Test sizes %d" % len(sizes)])
 if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then tries every test size. Revit is busy until it is "
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):
     script.exit()
@@ -105,20 +105,9 @@ out = script.get_output()
 ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
 r = done["report"]
 headline, steps = run.summary(done, recipe, name)
-tested = [c for c in r["cases"] if not c.get("skipped")]
-held = [l for l in r["locks"] if l["tests"] and l["held"] == l["tests"]]
-esc = ui.esc
-html = [ui.header(u"Families", name, headline),
-        ui.stats([(r["result"], u"Result", None),
-                  (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None),
-                  (u"%d of %d" % (len(held), len(r["locks"])), u"Locks held", None),
-                  (u"v%s" % r["recipe"]["version"], u"Recipe version", None)]),
-        u'<div class="dt-card dt-pre">%s</div>' % u"\n".join(
-            u"%d. %s" % (i + 1, esc(s)) for i, s in enumerate(steps + done["problems"])),
-        u'<div class="dt-card dt-pre">%s</div>' % esc(report.as_text(r))]
-out.print_html(u'<div class="dt-page">%s</div>' % u"".join(html))
-if done["file"] and D.confirm(u"The report is saved", headline, yes=u"Open its folder", no=u"Close",
-                              detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
+out.print_html(page.page(r, name, headline, steps, done["problems"]))
+if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
+                              yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
                               eyebrow=u"Families", section=SEC):
     try:
         os.startfile(os.path.dirname(done["file"]))

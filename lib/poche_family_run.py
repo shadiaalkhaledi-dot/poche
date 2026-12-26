@@ -135,7 +135,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     import poche_family_swap as swapping
     app, problems, family = doc.Application, [], R.family_of(recipe, name)
     versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
-    when, tried, stop = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None
+    when, tried, stop, not_tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None, None
     say = Progress(folder, u"%s v%s in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
     say(u"%s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
     learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
@@ -159,6 +159,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     if try_swap and solid and needs(family) and not stop:
         try:                                         # only when a second family is loaded that could take the place
             rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
+            not_tried = None if rows else swapping.why_not_tried(doc, family)
         except Exception as ex:                      # it must not cost the real build
             rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
                              "answer": u"%s" % ex}], not doc.IsModifiable
@@ -167,7 +168,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
             stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
-    r["learned"], r["tried"] = learned, tried
+    r["learned"], r["tried"], r["swap_not_tried"] = learned, tried, not_tried
     r["utc"] = u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime())           # "when" is the time on this computer
     try:
         r["unused"] = swapping.unused(doc, recipe, family)
@@ -211,11 +212,14 @@ def summary(done, recipe, name):
         steps.insert(0, u"Don't use it in a project yet.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
-    steps.insert(0, u"Look at it%s. Then save it as %s.rfa" % (
-        u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"", name))
+    look = u"Look at it%s." % (u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"")
+    steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
                         u"Delete." % u" and ".join(r["unused"]))
+    ticks = sum(len(names) for _, names in report.to_tick(r))
+    if ticks:
+        steps.insert(0, u"Tick Lock beside the %s listed above." % (u"parameter" if ticks == 1 else u"%d parameters" % ticks))
     if done["catalog"]:
         steps.insert(len(steps) - 1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
     for f in after(recipe, name):
@@ -232,5 +236,5 @@ def left_open(r):
         out.append(u"the formulas could not be checked at %d sizes" % len(bare))
     loose = [l for l in r["locks"] if l["held"] < l["tests"] or not l["tests"]]
     if loose:
-        out.append(u"%d locks could not be checked" % len(loose))
+        out.append(u"%d parts held to planes could not be checked" % len(loose))
     return out

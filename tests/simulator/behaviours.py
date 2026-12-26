@@ -974,8 +974,11 @@ def _(sim, o, solid, profile, plane, end):
     p = sim.rec(plane)
     if end < 0:
         raise NotKnown("an extrusion with a negative depth")
-    return sim.create(Rec("Extrusion", loops=loops_of(sim, profile, p.n, p.at), n=list(p.n), start=0.0, end=end,
-                          settings={}, solid=solid, visibility=None))
+    rec = Rec("Extrusion", loops=loops_of(sim, profile, p.n, p.at), n=list(p.n), start=0.0, end=end, settings={}, solid=solid,
+              visibility=None)
+    made = sim.create(rec)
+    M.ties(sim.state, rec)                           # now, while the planes stand where the part was drawn
+    return made
 
 
 @rule("get", "Extrusion.Sketch", label="reference")
