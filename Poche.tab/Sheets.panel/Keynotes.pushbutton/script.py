@@ -142,6 +142,8 @@ def finish(project, linked, out, publish):
                 said.append(u"Revit also said: " + u"; ".join(told[:5]))
         except Exception as ex:
             problem = u"Revit could not reload the keynotes: %s" % ex
+    if out.kept:
+        said += [u"", u"Copies from before this save, in case you need them:"] + out.kept
     D.notice(u"Saved, with one problem" if problem else u"Saved", problem, detail=u"\n".join(said), eyebrow=EYE)
 
 
