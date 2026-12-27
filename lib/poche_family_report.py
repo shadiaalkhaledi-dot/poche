@@ -49,24 +49,40 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=(), locks=(), unproven=()):
+                recipe=None, output=(), locks=(), unproven=(), by_hand=()):
     """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
     case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
-    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. The result is worked out here, so neither side can call a run better than it was."""
+    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. by_hand = parts that a person
+    still has to tie to a family type parameter, see hand_step. The result is worked out here, so neither side can call a
+    run better than it was."""
     faults = [c for c in cases if c.get("faults")]
     if broke:
         result = BROKE
     elif faults:
         result = FAILED
     elif where != "revit":
-        result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
+        result = INCOMPLETE if not_known or by_hand else CLEAN      # the simulator never says PASS
     else:
-        whole = cases and not refused and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        whole = cases and not refused and not by_hand and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
         result = PASSED if whole else INCOMPLETE
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
             "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
-            "output": [text_of(o) for o in output]}
+            "output": [text_of(o) for o in output], "by_hand": list(by_hand)}
+
+
+def hand_step(r):
+    """[(title, lines)] of what only a person can do: tie the placed parts to the parameter that swaps them."""
+    out = []
+    for h in r.get("by_hand") or []:
+        n = len(h["parts"])
+        them, these = (u"it", u"the") if n == 1 else (u"them", u"these %d together: the" % n)
+        out.append((u"Tie the %s to %s (1 step)" % (u"part" if n == 1 else u"%d parts" % n, h["parameter"]), [
+            u"Select %s placed %s (%s)." % (these, u" and ".join(h["families"]), u", ".join(h["parts"])),
+            u"On the Options Bar, just under the ribbon, open the Label list and pick %s. Some versions of Revit have Label on the "
+            u"ribbon instead.%s" % (h["parameter"], u"" if n == 1 else u" If it is grey, select one part and do them one at a time."),
+            u"Click Build Family again and pick Check. Poch\u00e9 then checks %s before you save." % them]))
+    return out
 
 
 def template_lines(r):
@@ -121,12 +137,16 @@ def sections(r):
 
 def all_lines(r):
     """every line of the report. An empty one stands before each title."""
-    out = [u"%s: %s" % (r["job"], r["result"]),
+    out = [u"%s: %s%s" % (r["job"], r["result"], u" (the open family was checked, nothing was built)" if r.get("checked") else u""),
            u"%s, %s" % (u"Revit simulator" if r["where"] == "simulator" else u"Revit", r["when"]),
            u"Versions: " + u", ".join(u"%s %s" % (k, v) for k, v in sorted(r["versions"].items()))]
     if r["recipe"]:
         out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
                                                            r["recipe"].get("family")))
+    if r.get("standards") and r["standards"]["written"] != r["standards"]["built"]:
+        out.append(u"Written for standards version %(written)s, built with version %(built)s" % r["standards"])
+    for title, lines in hand_step(r):
+        out += [u"", title.upper()] + [u"%d. %s" % (i + 1, line) for i, line in enumerate(lines)]
     b = r["break"]
     if to_tick(r):
         out += [u"", u"PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (%d)" % sum(len(names) for _, names in to_tick(r)),
@@ -150,6 +170,10 @@ def all_lines(r):
         out += template_lines(r)
         out.append(u"Everything was undone. The family was not changed." if b["undone"] else
                    u"NOT undone. Close the family without saving.")
+    if r.get("choices"):
+        out += [u"", u"FAMILY TYPE PARAMETERS, READ BACK FROM EVERY TYPE"]
+        out += [u"- %s in %s: %s%s" % (c["parameter"], c["type"], c["now"] or u"nothing", u"" if c["now"] == c["wanted"] else
+                                       u". It should be %s" % c["wanted"]) for c in r["choices"]]
     if r["refused"]:
         out += [u"", u"REFUSED, BUT THE SCRIPT CARRIED ON (%d)" % len(r["refused"])]
         for x in r["refused"]:

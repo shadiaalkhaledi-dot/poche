@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The page Build Family shows after a build.
 
-Open at the top: did it pass, what went wrong, which parameters to lock, and what to do now. The rest of the report is
+Open at the top: did it pass, a step that only a person can do, what went wrong, which parameters to lock, and what to do now. The rest of the report is
 below it in closed sections. The saved report always holds everything."""
 import poche_family_report as report
 import poche_ui as ui
@@ -10,7 +10,7 @@ SHOWN = 5                                            # how many sizes or refusal
 TEXT = u"font-size:14px;line-height:1.55;color:#1b2430;white-space:pre-wrap"
 CLICK = (u"var n=document.getElementById('%s'),c=document.getElementById('%s-c'),o=n.style.display=='none';"
          u"n.style.display=o?'block':'none';c.innerHTML=o?'&#9662;':'&#9656;';")
-LEFT_OUT = (u"PARAMETERS TO LOCK", u"REVIT CALLS USED")      # open at the top already, and a line only the saved report needs
+LEFT_OUT = (u"PARAMETERS TO LOCK", u"TIE THE", u"REVIT CALLS USED")      # open at the top already, and a line only the saved report needs
 
 
 def card(title, inner):
@@ -20,6 +20,16 @@ def card(title, inner):
 def row(left, inner):
     return (u'<div style="display:flex;padding:6px 0;%s"><div style="width:26px;flex-shrink:0;color:#8a8e95">%s</div>'
             u'<div style="flex:1;min-width:0">%s</div></div>' % (TEXT, left, inner))
+
+
+def hand_step(r, selected):
+    """the step that ties the swapped parts, in numbered lines. selected = Poch\u00e9 has selected them already."""
+    out = u""
+    for title, lines in report.hand_step(r):
+        if selected:
+            lines = [lines[0] + u" Poch\u00e9 did that for you. If nothing is blue, do it yourself."] + lines[1:]
+        out += card(title, u"".join(row(u"%d." % (i + 1), ui.esc(line)) for i, line in enumerate(lines)))
+    return out
 
 
 def tick_list(r):
@@ -71,12 +81,12 @@ def wrong(r):
     return out
 
 
-def page(r, name, headline, steps, problems=()):
+def page(r, name, headline, steps, problems=(), selected=False):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
     out = [ui.header(u"Families", name, headline),
-           ui.stats([(r["result"], u"Result", None),
-                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None)])]
+           ui.stats([(u"1 step left" if r.get("by_hand") else r["result"], u"Result", None),
+                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)) if tested else u"None yet", u"Test sizes passed", None)]), hand_step(r, selected)]
     faults = wrong(r) + list(problems)
     broke = r["break"] or [c for c in r["cases"] if c.get("faults")]
     told = card(u"What went wrong" if broke else u"Look at this",

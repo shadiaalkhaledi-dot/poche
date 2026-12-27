@@ -147,6 +147,24 @@ def bolted():
     return r
 
 
+def swapping():
+    """the panel with two kinds of bracket. Its types pick one, and both places swap together."""
+    r = recipe()
+    bracket, panel = r["families"]
+    other = json.loads(json.dumps(bracket).replace(bracket["name"], "GEN_Sample Bracket-Long").replace('"Arm Length"', '"Long Arm Length"'))
+    other["parameters"].insert(0, param("Plate Extra", instance=True, size="Plate Width"))      # so the two number theirs differently
+    r["sizes"]["Long Arm Length"] = size(90, 80, 110)
+    choice = lambda f: {"family": f["name"], "type": "Standard"}
+    panel["parameters"].append({"name": "Bracket Type", "kind": "family_type", "instance": False, "group": "Construction",
+                                "choices": [choice(bracket), choice(other)], "value": choice(bracket), "tooltip": "Bracket Type"})
+    for n in panel["nested"]:
+        n["swap"] = "Bracket Type"
+    panel["types"].append({"name": "Thick Long", "set": {"Bracket Type": choice(other)}})
+    panel["tests"].append({"name": "Long at once", "set": {"Bracket Type": choice(other), "Panel Height": 1100}})
+    r["families"] = [bracket, other, panel]
+    return r
+
+
 def drawing():
     """two 2D families: a square, and a section that holds it. It has a sloped line, a line that a tick hides, and parts
     that show only in finer views."""
@@ -311,6 +329,7 @@ def standards():
     style = lambda seen, cut: {"seen": seen, "cut": cut, "pattern": "Solid", "colour": [0, 0, 0]}
     kinds = {"length": "SpecTypeId.Length", "yesno": "SpecTypeId.Boolean.YesNo", "material": "SpecTypeId.Reference.Material"}
     groups = {"Dimensions": "GroupTypeId.Geometry", "Other": "ForgeTypeId()", "Visibility": "GroupTypeId.Visibility",
+              "Construction": "GroupTypeId.Construction",
               "Materials and Finishes": "GroupTypeId.Materials"}
     return {"version": 1,
             "templates": {"Sample Door.rft": {

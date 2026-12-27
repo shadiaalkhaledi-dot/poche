@@ -321,8 +321,10 @@ def _(sim, d):
 
 @rule("call", "Document.GetElement", label="reference")
 def _(sim, d, key):
+    if isinstance(key, (str, type(u""))):            # by its UniqueId
+        return sim.proxy(sim.state.elements.get(int(key.split("-")[-1], 16) if key.startswith("sim-") else None))
     if not hasattr(key, "_id"):
-        raise NotKnown("GetElement from a text or a reference")
+        raise NotKnown("GetElement from a reference")
     return sim.proxy(sim.state.elements.get(key._id))
 
 
@@ -542,6 +544,7 @@ rule("call", "FilteredElementCollector.FirstElementId", label="reference")(
 
 # ================================================================== every element
 rule("get", "Element.Id", label="reference")(lambda sim, e: sim.eid(e._id))
+rule("get", "Element.UniqueId", label="reference")(lambda sim, e: "sim-%08x" % e._id)
 rule("get", "Element.IsValidObject", label="reference")(lambda sim, e: e._id in sim.state.elements)
 rule("get", "Element.Pinned", label="reference")(lambda sim, e: getattr(sim.rec(e), "pinned", False))
 rule("set", "Element.Pinned", label="reference", edits=True)(lambda sim, e, v: setattr(sim.rec(e), "pinned", v))
@@ -1779,7 +1782,7 @@ def _(sim, o, g):
 
 # ------------------------------------------------------------------ links
 LINKABLE = {"IS_VISIBLE_PARAM": "yesno", "MATERIAL_ID_PARAM": "material", "EXTRUSION_START_PARAM": "length",
-            "EXTRUSION_END_PARAM": "length", "ELEM_TYPE_PARAM": "family type"}
+            "EXTRUSION_END_PARAM": "length"}
 
 
 @rule("call", "FamilyManager.CanElementParameterBeAssociated", label="revit")
@@ -1794,6 +1797,8 @@ def _(sim, fm, p):
 def _(sim, fm, p, f):
     if p is None:
         sim.fail("ArgumentNullException", "The setting to link doesn't exist on this part.")
+    if p._key[1] in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):      # Revit's own words, 2026-12-26: a person ties it with Label
+        sim.fail("ArgumentException", "This parameter cannot be associated.")
     if f is None:
         sim.state.assoc.pop((p._eid, p._key), None)
         return
@@ -1828,7 +1833,7 @@ rule("get", "FamilyInstance.Symbol", label="reference")(lambda sim, i: sim.proxy
 
 @rule("set", "FamilyInstance.Symbol", label="reference", edits=True)
 def _(sim, i, symbol):
-    M.exchange(sim.state, sim.rec(i), sim.rec(symbol), sim.note)
+    M.exchange(sim.state, sim.rec(i), sim.rec(symbol))
     sim.state.stale = True
 
 
@@ -2035,6 +2040,14 @@ def add_wall(s, wall):
         line.settings["FAMILY_ELEM_SUBCATEGORY"] = next(c.id for c in s.categories.values() if c.name == sub)
     for rec in s.all("Wall", "ReferencePlane", "Dimension", "Opening", "SymbolicCurve"):
         rec.template = True
+
+
+def tie_by_hand(state, parameter, parts=None):
+    """what a person does with the Label list: placed parts follow a family type parameter. parts = which of them, from 0."""
+    placed = state.all("FamilyInstance")
+    for i in range(len(placed)) if parts is None else parts:
+        state.assoc[(placed[i].id, ("setting", "ELEM_TYPE_PARAM"))] = state.param_named(parameter).id
+    state.stale = True
 
 
 def load_family(state, name, nested):

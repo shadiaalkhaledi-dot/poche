@@ -695,10 +695,9 @@ def put(rec, p):
     rec.point = list(p)
 
 
-def exchange(state, rec, symbol, note):
-    """put another family in the place of a nested part. What stays is a guess: links by name, locks by kind of reference.
-    A test can make it lose either: state.swap_loses."""
-    note("whether a nested part's locks and links stay when another family takes its place", "The swap trial's report shows it")
+def exchange(state, rec, symbol):
+    """put another family in the place of a nested part. Links stay by name and locks by kind of reference, as in Revit on
+    2026-12-26. A test can make it lose either: state.swap_loses."""
     old, new = rec.nested, state.elements[symbol.family].nested.copy()
     new.current = symbol.type_id
     lose = getattr(state, "swap_loses", None)
@@ -719,7 +718,7 @@ def drive(state, note):
     for (eid, key), pid in list(state.assoc.items()):
         rec, symbol = state.elements.get(eid), state.elements.get(state.value(pid)) if key[1] == "ELEM_TYPE_PARAM" else None
         if rec is not None and symbol is not None and rec.type != symbol.id:
-            exchange(state, rec, symbol, note)
+            exchange(state, rec, symbol)
     for (eid, key), pid in state.assoc.items():
         rec = state.elements.get(eid)
         if rec is None:

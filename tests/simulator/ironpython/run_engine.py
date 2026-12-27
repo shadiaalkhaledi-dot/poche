@@ -41,7 +41,7 @@ class Sim(standin.Sim):
 call_list = calls.CallList(job["calls"])
 with open(job["button"], "rb") as f:
     compile(f.read(), "button", "exec")              # its windows can't open here, but it has to be valid
-reports, finished = [], []
+reports, finished, notes = [], [], job["folder"] + "/check"
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(job["templates"][family["name"]])
     for name, nested in finished:
@@ -54,8 +54,11 @@ for family in job["recipe"]["families"]:
     sys.modules["pyrevit"] = pyrevit
     for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle", "poche_family_swap"):
         sys.modules.pop(name, None)                  # they keep the DB they were imported with
-    done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator")
+    done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator", notes=notes)
     r = done["report"]
+    if r["by_hand"]:                                 # a person ties the swapped parts, and the second click checks them
+        behaviours.tie_by_hand(sim.state, r["by_hand"][0]["parameter"])
+        r["second"] = run.check(sim.document, run.built_here(sim.document, notes), job["folder"], u"IronPython", u"simulator")["report"]
     r["said"] = [done["problems"], list(run.summary(done, job["recipe"], family["name"]))]
     reports.append(r)
     if r["break"]:

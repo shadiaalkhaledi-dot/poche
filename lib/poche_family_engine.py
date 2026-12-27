@@ -9,6 +9,10 @@ one dimension, lock, link or nested part, the build carries on to the end to lea
 is undone then. A part or a formula that doesn't follow a size is a FAIL. The same file runs in Revit (IronPython
 2.7) and in the Revit simulator (tests/simulator), so it has no special case for either.
 
+A nested part that a family type parameter swaps can't be tied to it by a script. So the build makes the parameter, sets
+it in every type and swaps the parts itself in the tests. A person ties them, and then check() tests the same family
+without building or keeping anything: now the parameter has to do the swapping.
+
 NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Family.FamilyCategory  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
   FamilyManager: NewType RenameCurrentType CurrentType Types AddParameter SetDescription Set SetFormula
@@ -19,7 +23,9 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
-  View.ViewDirection  Element.IsValidObject  Reference(element)
+  View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
+  A swap: FamilyManager.AddParameter(name, group, category, instance)  FamilyType.AsElementId  FamilyInstance.Symbol
+    FamilyManager.GetAssociatedFamilyParameter
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
@@ -47,7 +53,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"10"
+VERSION = u"11"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -59,6 +65,7 @@ NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right
 SWITCHES = ((u"work_plane_based", "FAMILY_WORK_PLANE_BASED", False), (u"always_vertical", "FAMILY_ALWAYS_VERTICAL", True),
             (u"shared", "FAMILY_SHARED", False))
 LEVELS = {u"coarse": 1 << 13, u"medium": 1 << 14, u"fine": 1 << 15}      # Autodesk's own answer for lines in a detail family
+NO_NUMBER = (u"material", u"text", u"family_type")    # kinds of parameter whose value isn't a number
 STEPS = report.STEPS
 TEMPLATE = report.TEMPLATE
 
@@ -170,6 +177,10 @@ class Build(object):
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
+        self.choices = {}                            # {family type parameter: [(choice, loaded type)]}
+        self.choices_read = []                       # what each type has picked, read back: {"parameter", "type", "now", "wanted"}
+        self.by_hand = False                         # True once a person has tied the parts, so Revit has to do the swapping
+        self.learned = []                            # answers from Revit worth keeping, as in poche_family_settle
         self.outlines = []                           # what Revit says of each fill's own outline
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
         self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
@@ -320,6 +331,7 @@ class Build(object):
         if used or self.all(DB.Extrusion) or self.all(DB.FamilyInstance):
             raise BuildError(u"This family already has parts or planes in it. Start from a new, empty template.")
         self.symbols = dict((n["name"], self.symbol(n)) for n in f.get("nested", []))
+        self.find_choices()
         for name in sorted(R.origin_planes(f, self.standards).values()):
             self.plane[name].Pinned = True
             self.note(u"Origin plane pinned", name)
@@ -433,6 +445,21 @@ class Build(object):
                 return s
         raise BuildError(u"'%s' is loaded, but has no type called '%s'." % (nested["family"], nested["type"]))
 
+    def find_choices(self):
+        self.choices = dict((p["name"], [(c, self.symbol(c)) for c in p["choices"]]) for p in R.swaps(self.family))
+
+    def chosen(self, name, what):
+        """which of a family type parameter's choices has this id, from 1. 0 when it is none of them."""
+        return ([i + 1 for i, (_, s) in enumerate(self.choices[name]) if s.Id == what] + [0])[0]
+
+    def wanted(self, name, type_name, change=None):
+        """the choice that the recipe wants in a type, from 1. change = what a test sets on top of it."""
+        value = (change or {}).get(name) or R.values(self.recipe, self.family, type_name)[name]
+        return [c for c, _ in self.choices[name]].index(value) + 1
+
+    def choice_text(self, name, position):
+        return R.short(self.choices[name][position - 1][0]) if position else u""
+
     # -------------------------------------------------------------- 2 and 3. type and parameters
     def make_type(self):
         name = self.family["types"][0]["name"]
@@ -455,7 +482,12 @@ class Build(object):
                 ready = book.open([(p["name"], p["guid"], kind(p), p["tooltip"]) for p in shared])
             for p in self.family["parameters"]:
                 self.start(3, p["name"])
-                if p.get("shared"):
+                if p["kind"] == u"family_type":      # its values are loaded types of one category
+                    for symbol in [s for _, s in self.choices[p["name"]] if not s.IsActive]:
+                        symbol.Activate()
+                    new = self.fm.AddParameter(p["name"], group(p), self.choices[p["name"]][0][1].Category, False)
+                    self.fm.SetDescription(new, p["tooltip"])
+                elif p.get("shared"):
                     new = self.fm.AddParameter(ready[p["name"]][0], group(p), bool(p["instance"]))
                 else:
                     new = self.fm.AddParameter(p["name"], group(p), kind(p), bool(p["instance"]))
@@ -475,7 +507,7 @@ class Build(object):
                 self.set(p["name"], self.values[p["name"]])
         self.try_formulas()
         for p in self.family["parameters"]:
-            if p["kind"] != u"material" and p["kind"] != u"text":
+            if p["kind"] not in NO_NUMBER:
                 self.note(u"Parameter", p["name"], value=self.values[p["name"]])
             else:
                 self.note(u"Parameter", p["name"])
@@ -501,6 +533,8 @@ class Build(object):
             self.fm.Set(p, float(value))
         elif kind == u"text":
             self.fm.Set(p, value)
+        elif kind == u"family_type":
+            self.fm.Set(p, [s for c, s in self.choices[name] if c == value][0].Id)
         else:
             self.fm.Set(p, int(value))
 
@@ -514,7 +548,7 @@ class Build(object):
         return now.AsDouble(self.params[name]) if kind == u"number" else now.AsInteger(self.params[name])
 
     def read_all(self):
-        return dict((n, self.read(n)) for n, kind in self.kinds.items() if kind not in (u"material", u"text"))
+        return dict((n, self.read(n)) for n, kind in self.kinds.items() if kind not in NO_NUMBER)
 
     def try_formulas(self):
         """Formulas go in last, but the planes need their answers now. So Revit works them out once,
@@ -549,7 +583,7 @@ class Build(object):
             sizes = R.values(self.recipe, self.family, case["type"])
             sizes.update(case["set"])
             try:
-                for name in [p["name"] for p in self.family["parameters"] if p["name"] in sizes and p["kind"] != u"text"]:
+                for name in [p["name"] for p in self.family["parameters"] if p["name"] in sizes and p["kind"] not in NO_NUMBER]:
                     self.set(name, sizes[name])
                 self.doc.Regenerate()
                 got = dict((p["name"], self.read(p["name"])) for p in todo)
@@ -1468,6 +1502,9 @@ class Build(object):
             self.doc.Regenerate()
             self.item = n["name"]
             self.check_loaded(n, part)
+            if n.get("swap") and n is R.swapped(self.family, n["swap"])[0]:
+                self.try_choices(n, part)
+                self.item = n["name"]
             for l in n.get("links", []):
                 self.attempt(u"%s, %s" % (n["name"], l["nested"]), lambda: self.link(
                     part.LookupParameter(l["nested"]), l["host"], u"'%s' inside it" % l["nested"]))
@@ -1507,11 +1544,36 @@ class Build(object):
             DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
             self.doc.Regenerate()
 
-    def lock_part(self, n, part, h, key):
+    def try_choices(self, n, part):
+        """every family that the swap can put here goes in for a moment: is it the one the recipe describes, and does it
+        have what holds and links the part? Undone before the part gets its links and locks."""
+        trial = DB.SubTransaction(self.doc)
+        trial.Start()
+        try:
+            for choice, symbol in self.choices[n["swap"]]:
+                self.item = R.short(choice)
+                if not symbol.Id == part.Symbol.Id:
+                    part.Symbol = symbol
+                    self.doc.Regenerate()
+                self.check_loaded(n, part)
+                for h in n["holds"]:
+                    self.part_reference(n, part, h)
+                for l in n.get("links", []):
+                    if part.LookupParameter(l["nested"]) is None:
+                        raise BuildError(u"'%s' has no instance parameter '%s', so it can't take the place of '%s'." % (
+                            choice["family"], l["nested"], n["family"]))
+        finally:
+            trial.RollBack()
+        self.doc.Regenerate()
+
+    def part_reference(self, n, part, h):
         refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, NESTED_REF[h["ref"]])))
         if len(refs) != 1:
-            raise BuildError(u"'%s' gives %d references for %s. It should give one." % (n["family"], len(refs), h["ref"]))
-        self.lock_ways(h["axis"], h["plane"], refs[0], key)
+            raise BuildError(u"'%s' gives %d references for %s. It should give one." % (self.inside(n, part), len(refs), h["ref"]))
+        return refs[0]
+
+    def lock_part(self, n, part, h, key):
+        self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key)
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -1522,45 +1584,50 @@ class Build(object):
             raise BuildError(u"Revit says %s can't be linked to '%s'." % (what, name))
         self.fm.AssociateElementParameterToFamilyParameter(setting, self.params[name])
 
+    def inside(self, n, part):
+        """the name of the family that is in a placement now. Only a swap can make it another than the recipe's."""
+        return name_of(part.Symbol.Family) if n.get("swap") else n["family"]
+
     def nested_values(self, n, part):
         """{name: value} read from a placed part, for every parameter its recipe names."""
         out = {}
-        for p in R.family_of(self.recipe, n["family"])["parameters"]:
-            if p["kind"] in (u"material", u"text"):
+        for p in R.family_of(self.recipe, self.inside(n, part))["parameters"]:
+            if p["kind"] in NO_NUMBER:
                 continue
             q = part.LookupParameter(p["name"]) or part.Symbol.LookupParameter(p["name"])
             if q is None:
                 raise BuildError(u"The loaded '%s' has no parameter '%s'. Build and load its latest version." % (
-                    n["family"], p["name"]))
+                    self.inside(n, part), p["name"]))
             out[p["name"]] = value_of(q, p["kind"])
         return out
 
-    def known(self, n):
-        return [f for f in self.recipe["families"] if f["name"] == n["family"]]
+    def known(self, n, part):
+        return [f for f in self.recipe["families"] if f["name"] == self.inside(n, part)]
 
     def check_loaded(self, n, part):
         """the loaded family must be the one this recipe describes, not an older build."""
-        if not self.known(n):
+        inner = self.known(n, part)
+        if not inner:
             return
         now = self.nested_values(n, part)
-        want = R.values(self.recipe, self.known(n)[0], n["type"])
+        want = R.values(self.recipe, inner[0], name_of(part.Symbol) if n.get("swap") else n["type"])
         for name in sorted(want):
             if name in now and abs(now[name] - want[name]) > NEAR:
                 raise BuildError(u"The loaded '%s' has %s at %s. The recipe says %s. Build and load its latest version." % (
-                    n["family"], name, flat(now[name]), flat(want[name])))
+                    self.inside(n, part), name, flat(now[name]), flat(want[name])))
 
     def nested_at(self, n, part):
         """[x, y, z] in mm of the three references that hold a nested part."""
         p = part.Location.Point
         out = [p.X * MM, p.Y * MM, p.Z * MM]
-        inner = self.known(n)
+        inner = self.known(n, part)
         at = R.planes(inner[0], self.standards, self.nested_values(n, part)) if inner else {}
         for h in n["holds"]:
             if inner:
                 out[R.AXES.index(h["axis"])] += at[R.reference_plane(inner[0], self.standards, h["ref"])][1]
             elif h["ref"] not in (u"centre_lr", u"centre_fb"):
                 raise BuildError(u"'%s' is not in this recipe, so only its two centre planes can hold it, not %s." % (
-                    n["family"], h["ref"]))
+                    self.inside(n, part), h["ref"]))
         return out
 
     # -------------------------------------------------------------- 10. visibility and detail levels
@@ -1646,12 +1713,14 @@ class Build(object):
 
     def make_types(self):
         self.tidy()
-        first = self.fm.CurrentType
+        first, own = self.fm.CurrentType, self.family["types"][0]["set"]
         for t in self.family["types"][1:]:
             self.start(12, t["name"])
+            self.fm.CurrentType = first              # a new type starts as a copy of the current one
             self.fm.NewType(t["name"])
-            for name in sorted(t["set"]):
-                self.attempt(u"%s, %s" % (t["name"], name), lambda name=name: self.set(name, R.plain(t["set"][name])))
+            values = R.values(self.recipe, self.family, t["name"])
+            for name in sorted(set(own) | set(t["set"])):
+                self.attempt(u"%s, %s" % (t["name"], name), lambda name=name: self.set(name, values[name]))
             self.note(u"Type", t["name"])
         self.fm.CurrentType = first
         self.item = u"checking the list of types"
@@ -1659,14 +1728,40 @@ class Build(object):
         if have != want:
             raise BuildError(u"The family has the types %s. It should have %s." % (u", ".join(have), u", ".join(want)))
         self.doc.Regenerate()
+        wrong = self.read_choices() + self.wrong_sizes(u"")
+        if wrong and not self.stopped:               # after a refusal it is only what follows from that
+            raise BuildError(u" ".join(wrong))
+
+    def wrong_sizes(self, advice):
+        """what is typed in a type and isn't what the recipe says."""
+        types, now, wrong = dict((name_of(t), t) for t in self.fm.Types), self.fm.CurrentType, []
+        for t in [t["name"] for t in self.family["types"]]:
+            self.fm.CurrentType = types[t]
+            for name, v in sorted(R.values(self.recipe, self.family, t).items()):
+                if self.kinds[name] not in NO_NUMBER and abs(self.read(name) - v) > NEAR:
+                    wrong.append(u"%s is %s in the type %s. The recipe says %s.%s" % (name, flat(self.read(name)), t, flat(v), advice))
+        self.fm.CurrentType = now
+        return wrong
+
+    def read_choices(self):
+        """what every type has picked in each family type parameter, for the report. Gives what is off."""
+        types, wrong = dict((name_of(t), t) for t in self.fm.Types), []
+        for name in [p["name"] for p in R.swaps(self.family)]:
+            for t in [t["name"] for t in self.family["types"]]:
+                want, now = self.wanted(name, t), self.chosen(name, types[t].AsElementId(self.params[name]))
+                self.choices_read.append({"parameter": name, "type": t, "now": self.choice_text(name, now), "wanted": self.choice_text(name, want)})
+                if now != want:
+                    wrong.append(u"%s is %s in the type %s. It should be %s." % (
+                        name, self.choice_text(name, now) or u"something else", t, self.choice_text(name, want)))
+        return wrong
 
     # -------------------------------------------------------------- 13. tests
-    def test(self):
+    def test(self, fixed=()):
         types = dict((name_of(t), t) for t in self.fm.Types)
         table = R.locks(self.family)
         self.held = dict((l["id"], {"id": l["id"], "plane": l["plane"], "held_by": l["held_by"], "tests": 0, "held": 0,
                                     "moved": 0, "worst": 0.0}) for l in table)
-        self.try_sizes(types, table, self.cases)
+        self.try_sizes(types, table, self.cases, fixed)
         self.start(13, u"putting the normal size back")
         self.doc.Regenerate()
         self.attempt(self.item, lambda: self.check_planes(self.values, u"after the tests"))
@@ -1725,6 +1820,8 @@ class Build(object):
                 self.fm.CurrentType = types[case["type"]]
                 for name in [p["name"] for p in self.family["parameters"] if p["name"] in case["set"]]:
                     self.set(name, case["set"][name])
+                if not self.by_hand:
+                    self.swap_parts()
                 self.doc.Regenerate()
                 before = copy.deepcopy(self.held)
                 self.measure(case, row, table)
@@ -1737,6 +1834,13 @@ class Build(object):
             finally:
                 trial.RollBack()
                 row["seconds"] = round(time.time() - began, 2)
+
+    def swap_parts(self):
+        """put in every swapped place what its parameter picks now, as Revit does once a person has tied them."""
+        for n, part in [x for x in self.in_order(self.nested, "nested") if x[0].get("swap")]:
+            want = self.fm.CurrentType.AsElementId(self.params[n["swap"]])
+            if not part.Symbol.Id == want:
+                part.Symbol = self.doc.GetElement(want)
 
     def look_again(self, case, row, table, before):
         """a size with faults is measured again after asking Revit twice, then after going there in two steps. On 2026-12-26 a
@@ -1774,7 +1878,7 @@ class Build(object):
         params = self.read_all()
         for name, v in params.items():
             numbers[u"param:" + name] = rounded(v)
-        for name, v in sorted(case["set"].items()):
+        for name, v in [x for x in sorted(case["set"].items()) if x[0] in params]:
             if abs(params[name] - v) > NEAR:
                 faults.append(u"%s was set to %s but is %s." % (name, flat(v), flat(params[name])))
         if R.formulas(self.family) and case["name"] not in self.answers:
@@ -1834,6 +1938,12 @@ class Build(object):
         for n, part in self.in_order(self.nested, "nested"):
             shown = self.is_shown(part)
             self.check_visible(n, shown, params, numbers, faults)
+            if n.get("swap"):
+                goal, now = self.wanted(n["swap"], case["type"], case["set"]), self.chosen(n["swap"], part.Symbol.Id)
+                numbers[u"swap:" + n["name"]] = now
+                if now != goal:
+                    faults.append(u"%s holds %s. %s asks for %s." % (
+                        n["name"], self.inside(n, part), n["swap"], self.choice_text(n["swap"], goal)))
             p = part.Location.Point
             for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
                 numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v * MM)
@@ -1841,7 +1951,7 @@ class Build(object):
                 spots[u"%s/%s" % (n["name"], axis)] = v
             for l in n.get("links", []):
                 kind = self.kinds[l["host"]]
-                if kind in (u"material", u"text"):
+                if kind in NO_NUMBER:
                     continue
                 now = value_of(part.LookupParameter(l["nested"]), kind)
                 numbers[u"link:%s:%s" % (n["name"], l["nested"])] = rounded(now)
@@ -2006,6 +2116,97 @@ class Build(object):
                 self.fm.SetFormula(self.params[p["name"]], v + unit.get(p["kind"], u""))
                 self.note(u"Fixed size", p["name"], value=self.read(p["name"]))
 
+    def to_tie(self, names=None):
+        """what a person has to do for each family type parameter: {"parameter", "families", "parts", "ids"}."""
+        out = []
+        for p in R.swaps(self.family):
+            parts = [(n["name"], self.nested[n["name"]][1]) for n in R.swapped(self.family, p["name"]) if names is None or n["name"] in names]
+            if parts:
+                out.append({"parameter": p["name"], "families": sorted(set(name_of(e.Symbol.Family) for _, e in parts)),
+                            "parts": [name for name, _ in parts], "ids": [e.UniqueId for _, e in parts]})
+        return out
+
+    # -------------------------------------------------------------- the open family once more, after a person tied its parts
+    def made(self):
+        """what check() needs to know its way round this family later on, also after it was saved and opened again. A lock
+        that Revit took out, and that the tests didn't miss, isn't looked for again."""
+        ids, gone = lambda made: dict((n, e.UniqueId) for n, e in made), self.dropped["locks"] if self.dropped else []
+        return {"planes": ids(self.plane.items()), "solids": ids((n, x[2]) for n, x in self.solids.items()),
+                "nested": ids((n, x[1]) for n, x in self.nested.items()), "values": self.values, "answers": self.answers,
+                "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
+
+    def take_over(self, made):
+        """find everything again. Gives the locks and dimensions that are gone, as lost() does."""
+        self.start(1, u"the open family")
+        for p in self.family["parameters"]:
+            self.params[p["name"]], self.kinds[p["name"]] = self.fm.get_Parameter(p["name"]), p["kind"]
+        self.plane = dict((n, self.doc.GetElement(i)) for n, i in made["planes"].items())
+        for s in self.family.get("solids", []):
+            self.solids[s["name"]] = (s, R.outline(s, self.recipe["sizes"]), self.doc.GetElement(made["solids"][s["name"]]))
+        for n in self.family.get("nested", []):
+            self.nested[n["name"]] = (n, self.doc.GetElement(made["nested"][n["name"]]))
+        lose = [n for n, e in list(self.params.items()) + list(self.plane.items()) + [(n, x[2]) for n, x in self.solids.items()] + [
+            (n, x[1]) for n, x in self.nested.items()] if e is None]
+        if lose:
+            raise BuildError(u"These are gone from the open family, so it can't be checked: %s." % u", ".join(sorted(lose)))
+        self.find_choices()
+        self.values, self.answers, self.refused = made["values"], made["answers"], list(made["refused"])
+        self.at = R.planes(self.family, self.standards, self.values)
+        locks, rest = [], []
+        for what, i, how in made["kept"]:
+            e = self.doc.GetElement(i)
+            if e is not None:
+                self.kept.append((what, e, how))
+            elif how == u"lock":
+                locks.append((what, u"%s is gone." % what))
+            else:
+                rest.append(u"%s is gone." % what)
+        more = lost(self.kept)
+        return locks + more[0], rest + more[1]
+
+    def untied(self):
+        """names of the placed parts that stay as they are when their parameter picks another family."""
+        out = []
+        for name in sorted(self.choices):
+            for i, (choice, _) in enumerate(self.choices[name]):
+                self.start(13, u"%s, %s" % (name, R.short(choice)))
+                trial = DB.SubTransaction(self.doc)
+                trial.Start()
+                try:
+                    self.set(name, choice)
+                    self.doc.Regenerate()
+                    out += [n["name"] for n in R.swapped(self.family, name) if self.chosen(name, self.nested[n["name"]][1].Symbol.Id) != i + 1]
+                finally:
+                    trial.RollBack()
+        for n, part in [x for x in self.in_order(self.nested, "nested") if x[0].get("swap")]:
+            try:                                     # nice to know: the tests don't lean on it
+                p = self.fm.GetAssociatedFamilyParameter(part.get_Parameter(DB.BuiltInParameter.ELEM_TYPE_PARAM))
+                says = u"nothing" if p is None else p.Definition.Name
+            except Exception as ex:
+                says = first_line(ex)
+            self.learned.append({"settles": u"whether a script can see that a part was tied by hand", "expected": n["swap"],
+                                 "asked": u"what the type of %s is tied to, according to Revit" % n["name"], "answer": says})
+        return out
+
+    def check_open(self, gone, rest):
+        """everything the recipe says about the open family, then every test size, with Revit doing the swapping."""
+        faults, first = list(rest), self.family["types"][0]["name"]
+        types = dict((name_of(t), t) for t in self.fm.Types)
+        want = sorted(t["name"] for t in self.family["types"])
+        if sorted(types) != want:
+            raise BuildError(u"The family has the types %s. It should have %s." % (u", ".join(sorted(types)), u", ".join(want)))
+        faults += self.read_choices() + self.wrong_sizes(u" Type that in and check again.")      # it would make every test wrong
+        self.fm.CurrentType = types[first]
+        self.doc.Regenerate()
+        if not faults:
+            self.test(self.free_fixed_sizes())
+            still = [u"Lock " + l for l, row in self.held.items() if not row["moved"]]
+            if gone:
+                self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
+                                "sizes": len([c for c in self.cases if not c.get("skipped")]), "of": len(self.cases)}
+        if faults or gone and [c for c in self.cases if c["faults"]]:
+            self.cases = self.cases + [{"name": u"the open family", "numbers": {}, "faults": faults + [wrong for _, wrong in gone]}]
+
     def run(self):
         self.check_template()
         self.make_type()
@@ -2147,25 +2348,68 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             after["faults"] = after["faults"] + off if off else rest     # locks that went and are not missed are no fault
             b.cases = before + [after] if after["faults"] else before
     except Exception as ex:
-        lines = lines_of(sys.exc_info()[2])
-        if change.GetStatus() == DB.TransactionStatus.Started:
-            undo(change)
-        undone = not stop and change.GetStatus() in (DB.TransactionStatus.RolledBack, DB.TransactionStatus.Uninitialized)
-        step, item, error, kind_of_error = b.step if b else STEPS[0], b.item if b else u"", first_line(ex), origin(ex)[0]
-        first = b.stopped[0] if b and b.stopped else None
-        if first:                                    # the break is the first thing refused, not what followed from it
-            step, item, kind_of_error = first["step"], first["item"], first["error_type"]
-            if not isinstance(ex, Refusals):
-                error = u"%d things were refused. The first: %s It then stopped at: %s" % (len(b.stopped), first["error"], error)
-        kind = u"script fault" if own_mistake(ex) else None
-        broke = report.make_break(step, error, kind_of_error,
-                                  None if isinstance(ex, (BuildError, R.RecipeError)) else kind, item=item,
-                                  lines=lines, made=b.log if b else [], undone=undone,
-                                  namespace=u"Autodesk" if kind is None else u"", words=whole_text(ex))
+        broke = why_it_stopped(ex, sys.exc_info()[2], b, change, stop)
+    r = report_on(b, broke, where, name, when, versions, about, b.to_tie() if b and not trial and not broke and not failed(b) else [])
+    r["made"] = b.made() if r["by_hand"] else None
+    return r
+
+
+def check(doc, recipe, standards, name, made, where=u"revit", when=u"", versions=None, listen=None, say=None):
+    """test a family that build() made before, once a person has tied its swapped parts. Nothing is built and everything is
+    undone. made = the "made" of the first report. When a part isn't tied yet, that is all the report says."""
+    b, broke, loose = None, None, []
+    about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
+    change = DB.Transaction(doc, "Poche: check " + name)
+    try:
+        b = Build(doc, recipe, standards, name)
+        b.say, b.by_hand = say, True
+        change.Start()
+        if listen:
+            listen(change, b.said, b.names)
+        gone, rest = b.take_over(made)
+        loose = b.untied()
+        if not loose:
+            b.check_open(gone, rest)
+        if b.stopped:
+            raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
+        loose = b.to_tie(loose)
+        b.start(13, u"undoing the tests")
+        if not undo(change):
+            raise BuildError(u"The tests could not be undone.")
+    except Exception as ex:
+        broke, loose = why_it_stopped(ex, sys.exc_info()[2], b, change, None), []
+    r = report_on(b, broke, where, name, when, versions, about, loose)
+    r["checked"] = True
+    return r
+
+
+def failed(b):
+    return [c for c in b.cases if c.get("faults")]
+
+
+def why_it_stopped(ex, trace, b, change, stop):
+    """undo what is open, and give the report's "break"."""
+    lines = lines_of(trace)
+    if change.GetStatus() == DB.TransactionStatus.Started:
+        undo(change)
+    undone = not stop and change.GetStatus() in (DB.TransactionStatus.RolledBack, DB.TransactionStatus.Uninitialized)
+    step, item, error, kind_of_error = b.step if b else STEPS[0], b.item if b else u"", first_line(ex), origin(ex)[0]
+    first = b.stopped[0] if b and b.stopped else None
+    if first:                                        # the break is the first thing refused, not what followed from it
+        step, item, kind_of_error = first["step"], first["item"], first["error_type"]
+        if not isinstance(ex, Refusals):
+            error = u"%d things were refused. The first: %s It then stopped at: %s" % (len(b.stopped), first["error"], error)
+    kind = u"script fault" if own_mistake(ex) else None
+    return report.make_break(step, error, kind_of_error, None if isinstance(ex, (BuildError, R.RecipeError)) else kind, item=item,
+                             lines=lines, made=b.log if b else [], undone=undone,
+                             namespace=u"Autodesk" if kind is None else u"", words=whole_text(ex))
+
+
+def report_on(b, broke, where, name, when, versions, about, by_hand):
     versions = dict(versions or {}, engine=VERSION)
     r = report.make_report(where, name, when, versions, broke, b.refused + b.stopped if b else [], b.log if b else [],
                            b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
-                           if b and b.held else [])
+                           if b and b.held else [], by_hand=by_hand)
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
     r["late"] = b.late if b else []
@@ -2176,4 +2420,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
     r["shared"] = b.shared if b else []
     r["found_hidden"] = sorted(b.found_hidden) if b else []
     r["angles"] = angle_names(b) if b else []
+    r["choices"] = b.choices_read if b else []
+    r["learned"] = b.learned if b else []
+    r["standards"] = {"written": b.recipe["standards"], "built": b.standards["version"]} if b else None
     return r

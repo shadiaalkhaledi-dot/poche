@@ -66,8 +66,11 @@ def why_not(recipe, standards):
     out = []
     if recipe.get("example"):
         out.append(u"It is marked as an example, so it can never be built.")
-    if recipe["standards"] != standards["version"]:
+    if recipe["standards"] > standards["version"]:
         out.append(u"It was written against standards version %s. The button holds version %s." % (
+            recipe["standards"], standards["version"]))
+    elif recipe["standards"] < standards["version"] and uses_changed(recipe, standards):
+        out.append(u"It was written against standards version %s. What it uses has changed in version %s, so it has to be checked again." % (
             recipe["standards"], standards["version"]))
     now = fingerprint(recipe)
     for key, who in (("tables_approved", u"The yes to the tables"), ("check_stamp", u"The page's check stamp")):
@@ -79,12 +82,55 @@ def why_not(recipe, standards):
     return out
 
 
+def uses_changed(recipe, standards):
+    """does a recipe for an older version of the standards use a part that would now build something else? The standards list
+    those parts. No list, or a name nobody knows, counts as yes."""
+    parts = ((standards.get("next_version") or {}).get("changed_parts") or {}).get("list")
+    if not isinstance(parts, list):
+        return True
+    for part in parts:
+        m = re.match(u"^(templates|object_styles)/([^/]+)(?:/(subcategories|fill_types)/(.+))?$", part)
+        kind, of, what, name = m.groups() if m else (None, None, None, None)
+        if kind == u"templates" and not what and of in standards["templates"]:
+            if [f for f in recipe["families"] if f["template"] == of]:
+                return True
+        elif kind == u"object_styles" and what and name in (standards["object_styles"]["categories"].get(of) or {}).get(what, {}):
+            if [f for f in recipe["families"] if f["category"] == of and name in words_in([f.get(k) for k in ("solids", "fills", "lines")])]:
+                return True
+        else:                                        # "parameters" touches every recipe
+            return True
+    return False
+
+
+def words_in(v):
+    """every text somewhere inside a list or a dictionary."""
+    if isinstance(v, (TEXT, str)):
+        return [v]
+    inside = v.values() if isinstance(v, dict) else v if isinstance(v, (list, tuple)) else []
+    return [w for x in inside for w in words_in(x)]
+
+
 # ------------------------------------------------------------------ finding things in it
 def family_of(recipe, name):
     hit = [f for f in recipe["families"] if f["name"] == name]
     if not hit:
         raise RecipeError(u"The recipe has no family called '%s'." % name)
     return hit[0]
+
+
+def swaps(family):
+    """[parameter] of the family type parameters: each one picks which family sits in the placements that name it."""
+    return [p for p in family["parameters"] if p["kind"] == u"family_type"]
+
+
+def swapped(family, name):
+    """the placements that a family type parameter swaps."""
+    return [n for n in family.get("nested", []) if n.get("swap") == name]
+
+
+def needs(family):
+    """names of the families that must be loaded before this one is built, with every one that a swap can put in place."""
+    return sorted(set([n["family"] for n in family.get("nested", [])] + [c["family"] for p in swaps(family) for c in p["choices"]]))
 
 
 def not_built_yet(family):
@@ -104,8 +150,8 @@ def not_built_yet(family):
         out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
-    if [p for p in family["parameters"] if p["kind"] == u"family_type"]:
-        out.append(u"a part that swaps for another family")
+    if swaps(family) and family["kind"] != "3d":
+        out.append(u"a swapped part in a 2D family")
     return out
 
 
@@ -451,8 +497,9 @@ def corner_id(name, hole, i):
 
 # ------------------------------------------------------------------ type catalog
 def catalog(recipe, family):
-    """the text of the type catalog, or None when the family has none. Recipe format, section 15."""
-    if not family.get("catalog", len(family["types"]) >= 6):
+    """the text of the type catalog, or None when the family has none. Recipe format, section 15. A family with a swapped part
+    has none: how a catalog writes a family type hasn't been tried, and without it every type would get the first family."""
+    if swaps(family) or not family.get("catalog", len(family["types"]) >= 6):
         return None
     unit = {u"length": u"##LENGTH##MILLIMETERS", u"angle": u"##ANGLE##DEGREES"}
     columns = [p for p in family["parameters"] if not p["instance"] and not p.get("locked") and not p.get("from_host")
@@ -470,7 +517,9 @@ def catalog(recipe, family):
 
 
 def short(v):
-    """a number with at most 4 decimals and no trailing zeros. Text stays as it is."""
+    """a number with at most 4 decimals and no trailing zeros. Text stays as it is. A family and its type as Revit writes them."""
+    if isinstance(v, dict):
+        return u"%s : %s" % (v["family"], v["type"])
     if isinstance(v, (TEXT, str)):
         return u"" + v
     v = (u"%.4f" % v).rstrip(u"0").rstrip(u".")
