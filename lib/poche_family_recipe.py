@@ -104,6 +104,8 @@ def not_built_yet(family):
         out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
+    if [p for p in family["parameters"] if p["kind"] == u"family_type"]:
+        out.append(u"a part that swaps for another family")
     return out
 
 
@@ -395,6 +397,12 @@ def locks(family):
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
             add(u"%s/%s" % (n["name"], h["axis"]), h.get("plane"), how, h["axis"])
     return out
+
+
+def is_open(family, key):
+    """does the recipe say that the build may do without this lock? It names one, or every lock of a part, such as "Bolt/*"."""
+    names = [l["id"] for l in family.get("locks") or [] if l.get("open")]
+    return bool([n for n in names if n == key or n.endswith(u"*") and key.startswith(n[:-1])])
 
 
 def line_holds(line):

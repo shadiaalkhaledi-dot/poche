@@ -363,14 +363,37 @@ def first_view(member, args):
         return "Not in this view."
 r = bolts(first_view)
 assert fine(r) and len([m for m in r["log"] if m["what"].startswith("Locked in the usual view")]) == 2, report.as_text(r)
-# no centre can be locked at all: every one is named, and the hole and the bolt are seen to stay behind
-r = bolts(lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" else None)
+# no centre can be locked at all, and the recipe needs them: every one is named, and the hole and the bolt are seen to stay behind
+no_centre = lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and args[2]._ref[0] == "centre" else None
+
+
+def leaves_open(*names):
+    r = copy.deepcopy(bolted)
+    r["families"][0]["locks"] = [{"id": n, "open": True, "reason": "made up"} for n in names]
+    return build_family.build(r, standards, bracket["name"], prepare=lambda sim: setattr(sim, "deny", no_centre))[0]
+r = leaves_open()
 assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == [
     "Plate/hole 1 centre X to Bolt_Centre", "Plate/hole 1 centre Z to Bolt_Level",
     "Bolt/centre X to Bolt_Centre", "Bolt/centre Z to Bolt_Level"], report.as_text(r)
 assert [l["held"] < l["tests"] for l in r["locks"]] == [" centre " in l["id"] or "/centre " in l["id"] for l in r["locks"]]
+assert "In the usual view: Invalid reference. In the view of the circle: Invalid" in r["refused"][0]["words"], r["refused"]
+# the recipe leaves some or all of them open: a refusal is named and costs nothing, but a part that stays behind is still a FAIL
+r = leaves_open("Bolt/*", "Plate/hole 1 centre Z")
+assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == ["Plate/hole 1 centre X to Bolt_Centre"], report.as_text(r)
+assert [l["id"] for l in r["without"]] == ["Plate/hole 1 centre Z", "Bolt/centre X", "Bolt/centre Z"]
+r = leaves_open("Bolt/*", "Plate/*")
+assert r["result"] == "FAIL" and not r["refused"] and len(r["without"]) == 4 and "NOT HELD" in str(r["cases"]), report.as_text(r)
+assert "CAN DO WITHOUT (4)" in report.as_text(r)
+# Revit lists two arcs for one circle, and may take the centre of only one
+once = []
+def second_arc(member, args):
+    if member.endswith("NewAlignment") and args[2]._ref[0] == "centre":
+        once.append(1)
+        return "Overconstrained." if len(once) % 3 else None
+r = bolts(second_arc)
+assert fine(r) and [m for m in r["log"] if m["what"].startswith("One of the circle's 2 arcs was refused")] and not r["without"], report.as_text(r)
 r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else None)
-assert [x["item"] for x in r["refused"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
+assert [x["id"] for x in r["without"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
 # ---- 5b3. 2D: lines between planes, a sloped one, a nested part, a tick and detail levels

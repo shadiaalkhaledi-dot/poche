@@ -188,6 +188,10 @@ def all_lines(r):
                 u", the rest could not be measured"))
     if r.get("outlines"):
         out += [u"", u"OUTLINES OF THE FILLS, AS REVIT NAMES THEM"] + [u"- " + line for line in r["outlines"]]
+    if r.get("without"):
+        out += [u"", u"LOCKS REVIT DIDN'T TAKE, AND THE RECIPE CAN DO WITHOUT (%d)" % len(r["without"]),
+                u"The tests still measured where these parts are."]
+        out += [u"- %s: %s" % (l["id"], l["why"]) for l in r["without"]]
     if r.get("late"):
         out += [u"", u"CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE (%d)" % len(r["late"])]
         out += [u"- %s. First: %s" % (l["name"], l["first"]) for l in r["late"]]

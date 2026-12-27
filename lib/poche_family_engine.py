@@ -172,6 +172,7 @@ class Build(object):
         self.fill_types = {}
         self.outlines = []                           # what Revit says of each fill's own outline
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
+        self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
         self.late = []                               # sizes that came right only when Revit was asked twice: {"name", "first"}
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
@@ -266,6 +267,19 @@ class Build(object):
             return e.Elevation * MM
         p = e.BubbleEnd
         return (p.X, p.Y, p.Z)[R.AXES.index(self.at[name][0])] * MM
+
+    def allow(self, key, item, work):
+        """the same for a lock. Where the recipe leaves it open, a refusal is only written down: the tests still measure
+        whether the part is where it should be."""
+        if not R.is_open(self.family, key):
+            return self.attempt(item, work)
+        self.item = item
+        try:
+            return work()
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            self.without.append({"id": key, "why": whole_text(ex)})
 
     # -------------------------------------------------------------- 1. template and category
     def check_template(self):
@@ -1226,9 +1240,9 @@ class Build(object):
                 self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_face(faces, key, axis, way, plane))
             _, shape, solid = self.solids[s["name"]]
             for loop in [l for l in shape["loops"] if l["circle"] is not None]:
-                spot = self.attempt(loop["sides"][0]["id"], lambda: self.centre_of(loop, shape, solid))
-                for side in loop["sides"] if spot is not None else []:
-                    self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spot))
+                spots = self.allow(loop["sides"][0]["id"], loop["sides"][0]["id"], lambda: self.centres_of(loop, shape, solid))
+                for side in loop["sides"] if spots else []:
+                    self.allow(side["id"], u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spots))
         for f, shape, region in self.in_layer(self.fills, "fills"):
             self.start(8, f["name"])
             self.doc.Regenerate()
@@ -1365,8 +1379,9 @@ class Build(object):
                 first = first or first_line(ex)
         raise BuildError(u"All four ways were refused. The first: " + first)
 
-    def centre_of(self, loop, shape, solid):
-        """the reference of a circle's centre, found through the circle in the solid's sketch."""
+    def centres_of(self, loop, shape, solid):
+        """the references of a circle's centre, found through the circle in the solid's sketch. On 2026-12-25 Revit listed two
+        arcs for one circle, and the hole followed its plane with both of them locked."""
         flat_axes, want = [R.AXES.index(a) for a in shape["flat"]], R.centre(loop, self.at)
         hit = []
         for e in [self.doc.GetElement(i) for i in solid.Sketch.GetAllElements()]:
@@ -1377,7 +1392,7 @@ class Build(object):
                     hit.append(e)
         if not hit:
             raise BuildError(u"The circle was not found in the sketch, so its centre can't be locked.")
-        return self.centre_mark(hit[0], loop["sides"][0]["id"])
+        return [self.centre_mark(e, loop["sides"][0]["id"]) for e in hit]
 
     def centre_mark(self, circle, key):
         """the reference of the centre of a circle, drawn as a line or in a sketch."""
@@ -1392,7 +1407,22 @@ class Build(object):
             raise BuildError(u"Revit gives no reference for the centre of the circle.")
         return spot
 
-    def lock_centre(self, shape, side, spot):
+    def lock_centre(self, shape, side, spots):
+        """every reference of one centre. The hold counts when Revit takes one of them."""
+        refused = []
+        for spot in spots:
+            try:
+                self.lock_in_view(shape, side, spot)
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                refused.append(whole_text(ex))
+        if len(refused) == len(spots):
+            raise BuildError(refused[0])
+        for why in refused:
+            self.note(u"One of the circle's %d arcs was refused: %s" % (len(spots), why), side["id"])
+
+    def lock_in_view(self, shape, side, spot):
         """in the view that looks at the circle, as a person would. Where Revit refuses, in the usual view."""
         axis = shape["flat"][side["k"]]
         facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[shape["along"]]
@@ -1403,7 +1433,12 @@ class Build(object):
                 if own_mistake(ex):
                     raise
                 first = first_line(ex)
-        self.lock(axis, side["plane"], spot, side["id"])
+        try:
+            self.lock(axis, side["plane"], spot, side["id"])
+        except Exception as ex:
+            if own_mistake(ex) or facing is None:
+                raise
+            raise BuildError(u"In the usual view: %s In the view of the circle: %s" % (first_line(ex), first))
         self.note(u"Locked in the usual view. " + (u"The view of the circle was refused: " + first if facing is not None
                                                    else u"The template has no side view"), side["id"])
 
@@ -2134,6 +2169,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
     r["late"] = b.late if b else []
+    r["without"] = b.without if b else []
     r["to_lock"] = [{"group": g, "names": names} for g, names in R.to_lock(b.family)] if b else []
     r["outlines"] = b.outlines if b else []
     r["formulas"] = b.formulas if b else []

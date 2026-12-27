@@ -987,7 +987,7 @@ def _(sim, e):
     if not getattr(rec, "sketch", None):
         rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
         for k, loop in enumerate(rec.loops):
-            for i in range(1 if loop.get("circle") else len(loop["mid"])):
+            for i in [0, 0] if loop.get("circle") else range(len(loop["mid"])):       # Revit listed two arcs for one circle, 2026-12-25
                 if loop["mid"][i] is not None:
                     arc = sim.state.add(Rec("ModelArc", owner=rec.id, loop=k, side=i, settings={}))
                     sim.state.elements[rec.sketch].arcs.append(arc.id)
