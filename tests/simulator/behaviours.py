@@ -1938,8 +1938,8 @@ def _(sim, o, point, symbol, where, *more):
     if fam.nested.flat and not sim.state.flat:       # it lies flat in the view, its own Y up
         sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "The trial with a 2D part in a 3D family shows it")
         rec.settings["FOREGROUND"] = 1
-        if getattr(sim, "no_depth", False):          # it goes in the plane of the view, whatever the point says
-            rec.point[M.main_axis(sim.rec(where).n)] = 0.0
+        if sim.own_depth is not None:                # it goes in the plane of the view, whatever the point says
+            rec.point[M.main_axis(sim.rec(where).n)] = sim.own_depth / 304.8
         n, up = M.main_axis(sim.rec(where).n), M.main_axis(up_in(sim.rec(where).n))
         right = M.cross(up_in(sim.rec(where).n), sim.rec(where).n)
         across = M.main_axis(right)
@@ -1983,7 +1983,7 @@ def _(sim, o, doc, eid, by):
         raise NotKnown("moving a " + rec.cls)
     if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
         raise NotKnown("moving a part that is already locked", "Move it first, then lock it")
-    if getattr(sim, "no_depth", False) and hasattr(rec, "frame") and by._v[rec.frame[2][0]]:
+    if sim.own_depth is not None and hasattr(rec, "frame") and by._v[rec.frame[2][0]]:
         sim.fail("InvalidOperationException", "The element can't leave its view.")
     rec.point = [rec.point[i] + by._v[i] for i in range(3)]
     sim.state.stale = True

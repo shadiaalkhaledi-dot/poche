@@ -443,8 +443,10 @@ assert fine(r) and [x["why"] for x in r["refused"]] == ["Select the 2D part '%s'
     "Upper Dot", "Side Dot", "Plan Dot")], report.as_text(r)
 r = with_part(deny=lambda member, args: "Not in a view of this type." if member.endswith("NewFamilyInstance") else None)[0]
 assert r["result"] == "BROKE" and r["break"]["undone"] and "Not in a view of this type." in report.as_text(r)
-r = with_part(no_depth=True)[0]                       # the view decides the depth, and its own plane is where it should be
-assert fine(r), report.as_text(r)
+r = with_part(own_depth=500.0)[0]                     # Revit decides how deep a part lies in its view: written down, not judged, and no 0 in its place
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if "another depth" in m["what"] and m["numbers"]["at"] == 500]) == 3, report.as_text(r)
+assert not [l for l in r["locks"] if l["id"].endswith("Dot/on")] and [k for k in sorted(r["cases"][0]["numbers"]) if k.startswith("nested:")] == [
+    "nested:Plan Dot:x", "nested:Plan Dot:y", "nested:Side Dot:y", "nested:Side Dot:z", "nested:Upper Dot:y", "nested:Upper Dot:z"], sorted(r["cases"][0]["numbers"])
 for change, words in (
         (lambda f: f["nested"][0]["holds"][0].update(ref="centre_fb"), "can't be held along Y by centre_fb"),
         (lambda f: f["nested"][0].pop("on"), "is a 2D family, and the recipe doesn't say which plane it lies on"),
@@ -1342,10 +1344,9 @@ if in_ironpython.console():
             assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
             assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
             assert not theirs["said"][0], theirs["said"]
-            if name == r["families"][0]["name"]:
-                flat = theirs["flat"]
-                assert len(flat["learned"]) == 37 and flat["undone"] and not flat["problems"], flat
-                assert all(q["answer"] == q["expected"] for q in flat["learned"]), flat["learned"]
+            if name == holder:
+                asked = [q for q in theirs["learned"] if q["asked"].startswith(dot)]
+                assert len(asked) == 32 and all(q["answer"] == q["expected"] for q in asked), asked
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

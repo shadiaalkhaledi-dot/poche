@@ -191,6 +191,7 @@ class Build(object):
         self.outlines = []                           # what Revit says of each fill's own outline
         self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
+        self.adrift = set()                          # 2D parts that Revit keeps at another depth in their view
         self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
         self.late = []                               # sizes that came right only when Revit was asked twice, see came_late()
         self.after_commit = False                    # True while an open family is tested that Revit has kept already
@@ -1580,6 +1581,8 @@ class Build(object):
                     part.LookupParameter(l["nested"]), l["host"], u"'%s' inside it" % l["nested"]))
             self.doc.Regenerate()
             self.attempt(u"%s, moved to its planes" % n["name"], lambda: self.move_to(n, part, goal))
+            if n.get("on"):
+                self.depth_of(n, part, goal)
             for h in n["holds"]:
                 key = u"%s/%s" % (n["name"], h["axis"])
                 self.attempt(u"%s to %s" % (key, h["plane"]), lambda: self.lock_part(n, part, h, key))
@@ -1614,6 +1617,15 @@ class Build(object):
         self.note(u"Nested part, placed " + how, n["name"])
         return part
 
+    def depth_of(self, n, part, goal):
+        """how far along its view a 2D part lies. Where Revit gives it another place there than the recipe, it is written down and
+        not judged: in the only view that shows the part, it makes no difference."""
+        k = R.AXES.index(self.at[n["on"]][0])
+        now = self.nested_at(n, part)[k]
+        if abs(now - goal[k]) > NEAR:
+            self.adrift.add(n["name"])
+            self.note(u"Revit keeps it at another depth in its view", n["name"], at=now, asked=goal[k])
+
     def facing_view(self, plane):
         """the view that looks straight at a plane."""
         view = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[self.at[plane][0]]
@@ -1634,6 +1646,8 @@ class Build(object):
     def move_to(self, n, part, goal):
         now = self.nested_at(n, part)
         move = [goal[i] - now[i] for i in (0, 1, 2)]
+        if n.get("on"):                              # it was asked for the right depth, and may not leave its view
+            move[R.AXES.index(self.at[n["on"]][0])] = 0.0
         if max(abs(m) for m in move) > 1e-6:
             DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
             self.doc.Regenerate()
@@ -1668,7 +1682,7 @@ class Build(object):
 
     def lock_part(self, n, part, h, key):
         if n.get("on"):                              # it shows in no other view
-            return self.lock(h["axis"], h["plane"], self.part_reference(n, part, h), key, self.facing_view(n["on"]))
+            return self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key, self.facing_view(n["on"]))
         self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key)
 
     def link(self, setting, name, what):
@@ -1774,13 +1788,14 @@ class Build(object):
 
     def part_in_front(self, part, entry):
         """the same for a placed 2D part. Revit's reference has no call for it, only the setting in its Properties."""
-        name, why = u"Draw in Foreground", u""
+        name, why, before = u"Draw in Foreground", u"", None
         try:
             p = part.LookupParameter(name)
             if p is None:
                 why = u"It has no setting with that name."
             else:
-                if p.AsInteger() != 1:
+                before = p.AsInteger()
+                if before != 1:
                     p.Set(1)
                     self.doc.Regenerate()
                 if p.AsInteger() != 1:
@@ -1793,7 +1808,7 @@ class Build(object):
             self.refused.append({"call": u"%s of %s" % (name, entry["name"]), "error": why, "line": None, "step": self.step,
                                  "why": u"Select the 2D part '%s' and tick Draw in Foreground in its Properties" % entry["name"]})
         else:
-            self.note(u"Drawn in the foreground", entry["name"])
+            self.note(u"Drawn in the foreground" + (u". It was already" if before == 1 else u""), entry["name"], before=before)
 
     def set_levels(self, line, entry):
         """detail levels of a symbolic line, by the call Revit's reference has for it. True when it reads back as set."""
@@ -1831,7 +1846,7 @@ class Build(object):
             self.refused.append({"call": u"Visibility Settings of " + entry["name"], "error": why, "line": None, "step": self.step,
                                  "why": u"Select '%s', click Visibility Settings and tick only %s" % (entry["name"], levels)})
         else:
-            self.note(u"Detail levels: " + levels, entry["name"], before=before)
+            self.note(u"Detail levels: " + levels, entry["name"], before=before, reads=tries[-1][1])
 
     def link_visible(self, element, entry):
         if entry.get("visible"):
@@ -1920,7 +1935,7 @@ class Build(object):
     # -------------------------------------------------------------- 13. tests
     def test(self, fixed=()):
         types = dict((name_of(t), t) for t in self.fm.Types)
-        table = R.locks(self.family)
+        table = self.lock_table()
         self.held = dict((l["id"], {"id": l["id"], "plane": l["plane"], "held_by": l["held_by"], "tests": 0, "held": 0,
                                     "moved": 0, "worst": 0.0}) for l in table)
         self.try_sizes(types, table, self.cases, fixed)
@@ -1938,7 +1953,7 @@ class Build(object):
         change.Start()
         try:
             types = dict((name_of(t), t) for t in self.fm.Types)
-            table = R.locks(self.family)
+            table = self.lock_table()
             self.held = dict((l["id"], dict(first[l["id"]], tests=0, held=0, moved=0, worst=0.0)) for l in table)
             self.try_sizes(types, table, rows, self.free_fixed_sizes())
             still = [u"Lock " + l for l, row in self.held.items() if not row["moved"]]
@@ -2134,6 +2149,8 @@ class Build(object):
                         n["name"], self.inside(n, part), n["swap"], self.choice_text(n["swap"], goal)))
             p = part.Location.Point
             for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
+                if n["name"] in self.adrift and self.at[n["on"]][0].lower() == axis:
+                    continue
                 numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v * MM)
             for axis, v in zip(self.axes, self.nested_at(n, part)):
                 spots[u"%s/%s" % (n["name"], axis)] = v
@@ -2256,6 +2273,10 @@ class Build(object):
                 goal = want[side["plane"]][1]
                 spots[side["id"]] = max((c[0][side["k"]] for c in ends), key=lambda v: abs(v - goal))
         return spots
+
+    def lock_table(self):
+        """what is judged at every size. The depth of a 2D part is left out where Revit has its own."""
+        return [l for l in R.locks(self.family) if l["id"] not in [name + u"/on" for name in self.adrift]]
 
     def goals(self, at):
         """{lock id: where the thing it holds should be}, to tell the tests that moved it from those that didn't."""
@@ -2693,7 +2714,7 @@ def why_it_stopped(ex, trace, b, change, stop):
 def report_on(b, broke, where, name, when, versions, about, by_hand):
     versions = dict(versions or {}, engine=VERSION)
     r = report.make_report(where, name, when, versions, broke, b.refused + b.stopped if b else [], b.log if b else [],
-                           b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
+                           b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in b.lock_table()]
                            if b and b.held else [], by_hand=by_hand, late=b.late if b else [])
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
