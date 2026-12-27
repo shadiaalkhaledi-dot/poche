@@ -945,6 +945,48 @@ r, rows, off = swap_run(both, lambda sim: setattr(sim, "deny", lambda m, args: "
 assert fine(r) and list(off.values()) == ["no. making a family type parameter: No."] and len(rows) == 19, off
 print("SWAP TRIAL PASSED")
 
+# ---- 6e. a nested part that stays behind when only one plane moves, as in Revit on 2026-12-26. Asked again it comes, or it comes
+# only in two steps, or never. The locks are counted once whatever happens
+def stubborn(mode):
+    """a simulated Revit whose nested parts stay behind when they move along Z alone."""
+    def prepare(sim):
+        real, seen = M.regenerate, {}
+
+        def regenerate(state, note):
+            was = dict((e.id, list(e.point)) for e in state.all("FamilyInstance")) if state is sim.state else {}
+            real(state, note)
+            for i, old in was.items():
+                e = state.elements[i]
+                far = abs(e.point[2] - old[2]) * 304.8
+                if far > 1 and testing[0] > 1 and (mode == "never" or mode == "asked twice" and not seen.get(i) or mode == "two steps" and far > 60):
+                    e.point, seen[i] = old, True
+                else:
+                    seen[i] = False
+        M.regenerate = regenerate
+        undo.append(lambda: setattr(M, "regenerate", real))
+        sim.deny = lambda member, args: testing.__setitem__(0, testing[0] + (member == "FamilyManager.NewType"))
+    testing, undo = [0], []                          # the second type is made last, so the tests start after it
+    try:
+        return build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)], prepare=prepare)[0]
+    finally:
+        for back in undo:
+            back()
+
+
+usual = build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)])[0]
+r = stubborn("asked twice")
+assert fine(r) and r["late"] and "NOT HELD" in r["late"][0]["first"], report.as_text(r)
+assert [l["tests"] for l in r["locks"]] == [l["tests"] for l in usual["locks"]] and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual["cases"]]
+assert "CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE" in report.as_text(r)
+assert "Type one of them in Family Types" in poche_family_page.page(dict(r, result="PASS"), "GEN", "", [])
+for mode, words in (("two steps", True), ("never", False)):
+    r = stubborn(mode)
+    bad = [c for c in r["cases"] if c["faults"]]
+    assert r["result"] == "FAIL" and not r["late"] and bad, report.as_text(r)
+    assert bool([c for c in bad if "It came right when the size was reached in two steps." in c["faults"]]) == words, (mode, bad)
+    assert [l["tests"] for l in r["locks"]] == [l["tests"] for l in usual["locks"]]
+print("PARTS THAT STAY BEHIND PASSED")
+
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed
 import in_ironpython
 if in_ironpython.console():

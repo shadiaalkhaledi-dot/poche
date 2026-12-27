@@ -35,6 +35,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
     Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
     SymbolicCurve.Subcategory  GraphicsStyle.GraphicsStyleCategory
 """
+import copy
 import math
 import sys
 import time
@@ -46,9 +47,10 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"9"
+VERSION = u"10"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
+LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
 IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_fb": 4, u"back": 5, u"bottom": 6,
                 u"centre_elev": 7, u"top": 8, u"none": 12, u"strong": 13}      # weak is what a new plane already is
 NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right", u"front": "Front",
@@ -170,6 +172,7 @@ class Build(object):
         self.fill_types = {}
         self.outlines = []                           # what Revit says of each fill's own outline
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
+        self.late = []                               # sizes that came right only when Revit was asked twice: {"name", "first"}
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
@@ -1688,7 +1691,10 @@ class Build(object):
                 for name in [p["name"] for p in self.family["parameters"] if p["name"] in case["set"]]:
                     self.set(name, case["set"][name])
                 self.doc.Regenerate()
+                before = copy.deepcopy(self.held)
                 self.measure(case, row, table)
+                if row["faults"] and len([c for c in rows if c["faults"]]) <= LOOK_AGAIN:
+                    self.look_again(case, row, table, before)
             except Exception as ex:
                 if own_mistake(ex):
                     raise
@@ -1696,6 +1702,36 @@ class Build(object):
             finally:
                 trial.RollBack()
                 row["seconds"] = round(time.time() - began, 2)
+
+    def look_again(self, case, row, table, before):
+        """a size with faults is measured again after asking Revit twice, then after going there in two steps. On 2026-12-26 a
+        nested part stayed behind when its Y plane moved alone, and followed when X, Y and Z moved together. Right after asking
+        twice counts as right, and is named. Right only in two steps stays a fault, because a person types a size in one step."""
+        def try_now():
+            self.doc.Regenerate()
+            now, first = {"name": case["name"], "numbers": {}, "faults": []}, self.held
+            self.held = after = copy.deepcopy(before)
+            try:
+                self.measure(case, now, table)
+            finally:
+                self.held = first
+            return now, after
+        now, after = try_now()
+        if not now["faults"]:
+            if case["name"] not in [l["name"] for l in self.late]:      # the sizes are tested twice
+                self.late.append({"name": case["name"], "first": row["faults"][0]})
+            row.update(now)
+            self.held = after
+            return
+        usual = R.values(self.recipe, self.family, case["type"])
+        moved = [n for n in sorted(case["set"]) if self.kinds[n] == u"length" and n in usual]
+        for part in (0.5, 1.0):
+            for name in moved:
+                self.set(name, usual[name] + (case["set"][name] - usual[name]) * part)
+            if part < 1:
+                self.doc.Regenerate()
+        if moved and not try_now()[0]["faults"]:
+            row["faults"].append(u"It came right when the size was reached in two steps.")
 
     def measure(self, case, row, table):
         """every number the format names for one case, and a fault for each that is off."""
@@ -2097,6 +2133,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
                            if b and b.held else [])
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
+    r["late"] = b.late if b else []
     r["to_lock"] = [{"group": g, "names": names} for g, names in R.to_lock(b.family)] if b else []
     r["outlines"] = b.outlines if b else []
     r["formulas"] = b.formulas if b else []

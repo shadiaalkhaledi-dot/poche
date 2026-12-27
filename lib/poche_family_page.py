@@ -61,6 +61,10 @@ def wrong(r):
     said, d = r.get("revit_said") or [], r.get("dropped") or {}
     if said and not b:                               # after a break these words are the error itself
         out.append(u"Revit said this when it kept the family: %s%s" % (said[0]["text"], u" And %d more, below." % (len(said) - 1) if said[1:] else u""))
+    late = r.get("late") or []
+    if late:
+        out.append(u"A part was in place only when Revit was asked twice, at %d of the sizes. Type one of them in Family Types and look "
+                   u"whether the part follows: %s" % (len(late), u", ".join(l["name"] for l in late[:SHOWN])))
     if d.get("not judged"):
         out.append(u"Revit took out %d of the locks that hold parts to planes. %d of them could not be judged, because their planes "
                    u"never move in the tests: %s" % (len(d["locks"]), len(d["not judged"]), u", ".join(d["not judged"])))

@@ -188,6 +188,9 @@ def all_lines(r):
                 u", the rest could not be measured"))
     if r.get("outlines"):
         out += [u"", u"OUTLINES OF THE FILLS, AS REVIT NAMES THEM"] + [u"- " + line for line in r["outlines"]]
+    if r.get("late"):
+        out += [u"", u"CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE (%d)" % len(r["late"])]
+        out += [u"- %s. First: %s" % (l["name"], l["first"]) for l in r["late"]]
     if r.get("dropped"):
         d = dict({"of": r["dropped"]["sizes"]}, **r["dropped"])      # engine 8 didn't write "of"
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
