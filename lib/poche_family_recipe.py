@@ -150,6 +150,15 @@ def not_built_yet(family):
         out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
+    flat = [n for n in family.get("nested", []) if n.get("on")]
+    if flat and family["kind"] != "3d":
+        out.append(u"a nested part on a plane of its own in a 2D family")
+    if [n for n in flat if n["on"] in [name for name, _ in references(family)]]:
+        out.append(u"a 2D part on a plane that the recipe makes")        # nothing but its view holds it there
+    if [n for n in flat if n.get("links") or n.get("swap")]:
+        out.append(u"links or a swap on a 2D part in a 3D family")
+    if [n for n in flat if len(set(h["axis"] for h in n["holds"])) != 2 or len(n["holds"]) != 2]:
+        out.append(u"a 2D part in a 3D family that isn't held to two planes")
     if swaps(family) and family["kind"] != "3d":
         out.append(u"a swapped part in a 2D family")
     if swaps(family) and given(family):
@@ -443,6 +452,8 @@ def locks(family):
             for side in loop["sides"]:
                 add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
     for n in family.get("nested", []):
+        if n.get("on"):                              # a 2D part lies in a view of its 3D family. The view holds it there, not a lock
+            add(n["name"] + u"/on", n["on"], u"sketch_plane", [a for a in AXES if a not in [h["axis"] for h in n["holds"]]][0])
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
             add(u"%s/%s" % (n["name"], h["axis"]), h.get("plane"), how, h["axis"])

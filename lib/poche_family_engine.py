@@ -449,6 +449,10 @@ class Build(object):
         types = [s for s in self.all(DB.FamilySymbol) if name_of(s.Family) == nested["family"]]
         if not types:
             raise BuildError(u"'%s' is not loaded. Use Insert, Load Family, then run again." % nested["family"])
+        flat = types[0].Family.FamilyPlacementType == DB.FamilyPlacementType.ViewBased
+        if self.family["kind"] == "3d" and flat != bool(nested.get("on")):
+            raise BuildError(u"'%s' is a 2D family, and the recipe doesn't say which plane it lies on." % nested["family"] if flat else
+                             u"'%s' is not a 2D family, so it can't be placed in a view." % nested["family"])
         for s in types:
             if name_of(s) == nested["type"]:
                 return s
@@ -1446,10 +1450,7 @@ class Build(object):
             raise BuildError(u"Revit gives no reference for it.")
         if not l.get("on"):
             return self.lock_ways(axis, plane, spot, key)
-        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[self.at[l["on"]][0]]      # it shows in no other view
-        if facing is None:
-            raise BuildError(u"The template has no view that looks at '%s'." % l["on"])
-        self.lock_ways(axis, plane, spot, key, facing)
+        self.lock_ways(axis, plane, spot, key, self.facing_view(l["on"]))      # it shows in no other view
 
     def leave_out(self, l, line, before):
         """a circle in a 3D family whose centre Revit won't lock would stay behind and spoil every size. The family can do
@@ -1561,7 +1562,9 @@ class Build(object):
         for n in self.here("nested"):
             self.start(9, n["name"])
             held = dict((h["axis"], self.at[h["plane"]][1]) for h in n["holds"])
-            goal = [held.get(a, 0.0) for a in R.AXES]                  # a 2D part has no height
+            if n.get("on"):
+                held[self.at[n["on"]][0]] = self.at[n["on"]][1]
+            goal = [held.get(a, 0.0) for a in R.AXES]                  # a part in a 2D family has no height
             part = self.attempt(n["name"], lambda: self.place(n, goal))
             if part is None:
                 continue
@@ -1594,6 +1597,13 @@ class Build(object):
         if self.family["kind"] == "2d":
             self.note(u"Nested part, placed in the view", n["name"])
             return self.make.NewFamilyInstance(self.xyz(goal), symbol, self.plan)
+        if n.get("on"):
+            view = self.facing_view(n["on"])
+            part = self.make.NewFamilyInstance(self.xyz(goal), symbol, view)
+            self.doc.Regenerate()
+            for h in n["holds"]:
+                self.own_way(n, part, h)             # it says so when the recipe has the two the other way round
+            return part
         try:
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
         except Exception as ex:
@@ -1603,6 +1613,23 @@ class Build(object):
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, level, flat_type), u"on the level"
         self.note(u"Nested part, placed " + how, n["name"])
         return part
+
+    def facing_view(self, plane):
+        """the view that looks straight at a plane."""
+        view = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[self.at[plane][0]]
+        if view is None:
+            raise BuildError(u"The template has no view that looks at '%s'." % plane)
+        return view
+
+    def own_way(self, n, part, h):
+        """1 or -1: which way the 2D part's own X or Y, the one its reference sits across, runs along the hold's axis."""
+        ways = part.GetTransform()
+        v = ways.BasisX if h["ref"] in (u"left", u"right", u"centre_lr") else ways.BasisY
+        along = (v.X, v.Y, v.Z)[R.AXES.index(h["axis"])]
+        if abs(abs(along) - 1) > 1e-6:
+            raise BuildError(u"'%s' can't be held along %s by %s: in this view that reference runs the other way." % (
+                n["family"], h["axis"], h["ref"]))
+        return 1 if along > 0 else -1
 
     def move_to(self, n, part, goal):
         now = self.nested_at(n, part)
@@ -1640,6 +1667,8 @@ class Build(object):
         return refs[0]
 
     def lock_part(self, n, part, h, key):
+        if n.get("on"):                              # it shows in no other view
+            return self.lock(h["axis"], h["plane"], self.part_reference(n, part, h), key, self.facing_view(n["on"]))
         self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key)
 
     def link(self, setting, name, what):
@@ -1692,7 +1721,8 @@ class Build(object):
         at = R.planes(inner[0], self.standards, self.nested_values(n, part)) if inner else {}
         for h in n["holds"]:
             if inner:
-                out[R.AXES.index(h["axis"])] += at[R.reference_plane(inner[0], self.standards, h["ref"])][1]
+                away = at[R.reference_plane(inner[0], self.standards, h["ref"])][1]
+                out[R.AXES.index(h["axis"])] += away * (self.own_way(n, part, h) if n.get("on") else 1)
             elif h["ref"] not in (u"centre_lr", u"centre_fb"):
                 raise BuildError(u"'%s' is not in this recipe, so only its two centre planes can hold it, not %s." % (
                     self.inside(n, part), h["ref"]))
@@ -1714,9 +1744,12 @@ class Build(object):
         fills = [(f, region) for f, _, region in self.in_order(self.fills, "fills")]
         for entry, element in fills + self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
             self.start(10, entry["name"])
-            if entry.get("on"):
+            drawn = entry.get("on") and "family" not in entry         # a symbolic line. The other kind with "on" is a placed 2D part
+            if drawn:
                 self.in_front(element, entry)
-            if entry.get("detail") and len(entry["detail"]) < len(LEVELS) and not (entry.get("on") and self.set_levels(element, entry)):
+            elif entry.get("on"):
+                self.part_in_front(element, entry)
+            if entry.get("detail") and len(entry["detail"]) < len(LEVELS) and not (drawn and self.set_levels(element, entry)):
                 self.show_at(element, entry)
             self.link_visible(element, entry)
 
@@ -1738,6 +1771,29 @@ class Build(object):
                                  "why": u"Select the line '%s' and tick Draw in Foreground in its Properties" % entry["name"]})
         else:
             self.note(u"Drawn in the foreground" + (u". It was already" if before else u""), entry["name"])
+
+    def part_in_front(self, part, entry):
+        """the same for a placed 2D part. Revit's reference has no call for it, only the setting in its Properties."""
+        name, why = u"Draw in Foreground", u""
+        try:
+            p = part.LookupParameter(name)
+            if p is None:
+                why = u"It has no setting with that name."
+            else:
+                if p.AsInteger() != 1:
+                    p.Set(1)
+                    self.doc.Regenerate()
+                if p.AsInteger() != 1:
+                    why = u"It still reads off."
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            why = first_line(ex)
+        if why:
+            self.refused.append({"call": u"%s of %s" % (name, entry["name"]), "error": why, "line": None, "step": self.step,
+                                 "why": u"Select the 2D part '%s' and tick Draw in Foreground in its Properties" % entry["name"]})
+        else:
+            self.note(u"Drawn in the foreground", entry["name"])
 
     def set_levels(self, line, entry):
         """detail levels of a symbolic line, by the call Revit's reference has for it. True when it reads back as set."""
@@ -2081,6 +2137,8 @@ class Build(object):
                 numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v * MM)
             for axis, v in zip(self.axes, self.nested_at(n, part)):
                 spots[u"%s/%s" % (n["name"], axis)] = v
+                if n.get("on") and self.at[n["on"]][0] == axis:
+                    spots[n["name"] + u"/on"] = v
             for l in n.get("links", []):
                 kind = self.kinds[l["host"]]
                 if kind in NO_NUMBER:

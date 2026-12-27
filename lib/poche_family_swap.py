@@ -30,10 +30,15 @@ def loaded(doc):
     return list(DB.FilteredElementCollector(doc).OfClass(DB.FamilySymbol))
 
 
-def others(doc, family):
-    """[symbol], one for each loaded family of the same category as the first nested part that the family doesn't use."""
+def first_part(family):
+    """the nested part that the trial moves and swaps. A 2D part in a view isn't one."""
+    return ([n for n in family.get("nested") or [] if not n.get("on")] or [None])[0]
+
+
+def others(doc, family, like):
+    """[symbol], one for each loaded family of the same category as the family called like that this family doesn't use."""
     used = R.needs(family)
-    mine = [s for s in loaded(doc) if used and name_of(s.Family) == used[0]]
+    mine = [s for s in loaded(doc) if name_of(s.Family) == like]
     if not mine:
         return []
     out = {}
@@ -53,12 +58,12 @@ def unused(doc, recipe, family):
             if name not in inside:
                 inside.add(name)
                 look += [f for f in recipe["families"] if f["name"] == name]
-    return [n for n in [name_of(s.Family) for s in others(doc, family)] if n not in inside]
+    return sorted(set(name_of(s.Family) for like in R.needs(family) for s in others(doc, family, like)) - inside)
 
 
 def why_not_tried(doc, family):
     """for the report, when the trial had nothing to swap with."""
-    first, more = family["nested"][0]["family"], [name_of(s.Family) for s in others(doc, family)]
+    first, more = first_part(family)["family"], [name_of(s.Family) for s in others(doc, family, first_part(family)["family"])]
     if not more:
         return u"Not run. No second family is loaded that could take the place of %s." % first
     return u"Not run. Loaded, but without the references or links to take the place of %s: %s." % (first, u", ".join(more))
@@ -114,7 +119,7 @@ def small_recipe(recipe, family, standards, nested, links):
 
 def swap(doc, recipe, standards, family, where, when, versions, listen, say):
     """([rows for the report's "learned"], undone). Without a second family the part is only moved, not swapped."""
-    out, nested = [], (family.get("nested") or [None])[0]
+    out, nested = [], first_part(family)
     if nested is None or not [f for f in recipe["families"] if f["name"] == nested["family"]]:
         return out, True
 
@@ -123,7 +128,7 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
         out.append({"settles": SWAP, "asked": asked, "expected": expected, "answer": answer})
     other, links = None, None
     try:
-        for s in others(doc, family):
+        for s in others(doc, family, nested["family"]):
             links = in_both(doc, s, nested)
             if links:
                 other = s
