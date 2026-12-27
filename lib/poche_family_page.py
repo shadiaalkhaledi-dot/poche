@@ -89,32 +89,6 @@ def wrong(r):
     return out
 
 
-def trial_steps(r):
-    """what to do after the trial with a 2D family inside a 3D one."""
-    send, close = u"Send the report's .json file to Claude. The window in front opens its folder.", u"Close this family without saving."
-    if not r["to_look_at"]:
-        return [send, close]
-    where = (u"The upper one lies inside the box. The lower one lies just outside its left side." if r["to_look_at"] == u"yes" else
-             u"Revit didn't put both at the depth that was asked. The report says where they are.")
-    return [u"This family now holds a box with two of the 2D parts. Open a new, empty project beside it.",
-            u"Come back to this family, click Load into Project, and place it once on Level 1. Don't press Space before you click.",
-            u"Open the West elevation. Set the detail level to Fine and the visual style to Hidden Line. Zoom in close, because the 2D parts can be small.",
-            where + u" Take a picture that shows which of them you see. Do the same in the East elevation.",
-            u"Send both pictures and the report's .json file to Claude. The window in front opens the report's folder.", u"Close this family and the project without saving."]
-
-
-def trial(r, title, steps, problems=()):
-    """the html after a trial: what to do now, and every answer of Revit in one closed section."""
-    good = [q for q in r["learned"] if q["answer"] == q["expected"]]
-    lines = [u"%s: %s%s" % (q["asked"], q["answer"], u"" if q in good else u" (hoped for: %s)" % q["expected"]) for q in r["learned"]]
-    told = card(u"Look at this", u"".join(row(u"&bull;", ui.esc(p)) for p in problems)) if problems else u""
-    return u'<div class="dt-page">%s</div>' % u"".join([
-        ui.header(u"Families", title, u"Revit answered. Now look at what is left in the family." if r["to_look_at"] else u"Revit answered."),
-        ui.stats([(u"%d of %d" % (len(good), len(lines)), u"Answers as we hoped", None)]), told,
-        card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))),
-        u'<div class="dt-label">Details &middot; click the line to open it</div><div class="dt-rows">%s</div>' % fold(0, u"What Revit answered", lines)])
-
-
 def page(r, name, headline, steps, problems=(), selected=False):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]

@@ -52,7 +52,6 @@ def reports(recipe, standards):
         with io.open(job, "w", encoding="utf-8") as f:
             f.write(json.dumps({"recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
                                 "calls": os.path.join(folder, "revit-2025-calls.json"),
-                                "host": templates["Generic Models"],
                                 "templates": dict((f["name"], build_family.template_of(templates, standards, f))
                                                   for f in recipe["families"])}))
         done = subprocess.run(["dotnet", console(), os.path.join(SOURCE, "run_engine.py"), job, out],

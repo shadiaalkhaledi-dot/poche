@@ -416,6 +416,60 @@ assert "took out 4 locks that it had twice" in report.as_text(r) and "took out" 
     dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
+# ---- 5b2a. a 2D family placed in views of a 3D one, which is itself nested in another
+flat_part = sample_recipe.with_part()
+dot, holder, outer = [f["name"] for f in flat_part["families"]]
+dot_state = build_family.build(flat_part, standards, dot)[1]
+
+
+def with_part(name=holder, given=flat_part, loaded=((dot, dot_state),), folder=build_family.LIB, **more):
+    return build_family.build(given, standards, name, loaded, engine_folder=folder, prepare=lambda sim: [setattr(sim, k, v) for k, v in more.items()])
+
+
+r, holder_state = with_part()
+assert fine(r) and not r["refused"] and not r["dropped"]["locks"], report.as_text(r)
+held = dict((l["id"], l["plane"]) for l in r["locks"] if " Dot/" in l["id"] and l["held"] == l["tests"])
+assert held == {"Upper Dot/on": "Center (Left/Right)", "Upper Dot/Y": "Plate_Front", "Upper Dot/Z": "Bracket_Centre", "Side Dot/on": "Center (Left/Right)",
+                "Side Dot/Y": "Plate_Front", "Side Dot/Z": "Plate_Top", "Plan Dot/on": "Ref. Level", "Plan Dot/X": "Plate_Left", "Plan Dot/Y": "Plate_Front"}, held
+parts = holder_state.all("FamilyInstance")
+assert [(e.settings["FOREGROUND"], e.settings["GEOM_VISIBILITY_PARAM"]) for e in parts] == [(1, 49214)] * 3
+# in the view from the left its own left points to the back, so the middle of the one held by it lies 8 mm in front
+assert abs((parts[1].point[1] - parts[0].point[1]) * 304.8 + 8) < 1e-6, [e.point for e in parts]
+r = with_part(outer, loaded=((holder, holder_state),))[0]
+assert fine(r), report.as_text(r)
+# no setting to draw it in front: a step for a person, never silence
+r = with_part(no_foreground=True)[0]
+assert fine(r) and [x["why"] for x in r["refused"]] == ["Select the 2D part '%s' and tick Draw in Foreground in its Properties" % n for n in (
+    "Upper Dot", "Side Dot", "Plan Dot")], report.as_text(r)
+r = with_part(deny=lambda member, args: "Not in a view of this type." if member.endswith("NewFamilyInstance") else None)[0]
+assert r["result"] == "BROKE" and r["break"]["undone"] and "Not in a view of this type." in report.as_text(r)
+r = with_part(own_depth=500.0)[0]                     # Revit decides how deep a part lies in its view: written down, not judged, and no 0 in its place
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if "another depth" in m["what"] and m["numbers"]["at"] == 500]) == 3, report.as_text(r)
+assert not [l for l in r["locks"] if l["id"].endswith("Dot/on")] and [k for k in sorted(r["cases"][0]["numbers"]) if k.startswith("nested:")] == [
+    "nested:Plan Dot:x", "nested:Plan Dot:y", "nested:Side Dot:y", "nested:Side Dot:z", "nested:Upper Dot:y", "nested:Upper Dot:z"], sorted(r["cases"][0]["numbers"])
+# Revit gives the part's directions in a way nobody foresaw: no matter when its middle is held, a stop when a side is
+middles = copy.deepcopy(flat_part)
+for n in middles["families"][1]["nested"]:
+    n["holds"][0]["ref"] = "centre_lr"
+r = with_part(given=middles, odd_ways=True)[0]
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if "can't be held along" in m["what"]]) == 6, report.as_text(r)
+r = with_part(odd_ways=True)[0]
+assert r["result"] == "BROKE" and "can't be held along Y by left" in report.as_text(r), report.as_text(r)
+for change, words in (
+        (lambda f: f["nested"][0]["holds"][0].update(ref="centre_fb"), "are not lined up"),
+        (lambda f: f["nested"][1]["holds"][0].update(ref="front"), "can't be held along Y by front"),
+        (lambda f: f["nested"][0].pop("on"), "is a 2D family, and the recipe doesn't say which plane it lies on"),
+        (lambda f: f["nested"][0].update(on="Plate_Left"), "a 2D part on a plane that the recipe makes"),
+        (lambda f: f["nested"][0].update(links=[{"host": "Plate Width", "nested": "Dot Width"}]), "links or a swap on a 2D part"),
+        (lambda f: f["nested"][0]["holds"].pop(), "isn't held to two planes")):
+    odd = copy.deepcopy(flat_part)
+    change(odd["families"][1])
+    r = with_part(given=odd)[0]
+    assert r["result"] == "BROKE" and r["break"]["undone"] and words in report.as_text(r), report.as_text(r)
+odd = copy.deepcopy(flat_part)
+odd["families"][2]["nested"][0]["on"] = "Center (Left/Right)"
+assert "is not a 2D family" in report.as_text(with_part(outer, odd, ((holder, holder_state),))[0]) or R.not_built_yet(odd["families"][2])
+
 # ---- 5b2b. symbolic lines in a 3D family: a circle seen from the side, a line in plan, a slanted one on a plane that moves
 symbolic = sample_recipe.with_lines()
 
@@ -514,6 +568,12 @@ assert r["result"] == "BROKE" and r["break"]["undone"] and len(r["refused"]) == 
 assert set(l["id"] for l in r["locks"] if l["held"] < l["tests"]) >= {"Mitre/end X", "Mitre/end Y", "Face/end", "Swing/end"}
 
 
+# Revit ticks all three levels at the first number: the second one does it. At every number: a hand step that names both
+r = draw(lambda sim: setattr(sim, "all_ticked", "first"))
+assert fine(r) and not r["refused"], report.as_text(r)
+r = draw(lambda sim: setattr(sim, "all_ticked", "always"))
+assert r["result"] == "INCOMPLETE" and fine(r) and len(r["refused"]) == 2 and "It was -1. Set to 49214, it reads 57406. Set to 49214, it reads 57406." in [
+    x["error"] for x in r["refused"]], r["refused"]
 # the number behind the detail levels can't be changed, or doesn't mean what Autodesk said: a hand step, never silence
 def frozen(sim):
     sim.deny = lambda m, args: "Read-only." if m == "Parameter.Set" and args[0] in (57344, 32768, 32768 + 62, 49152, 49152 + 62) else None
@@ -1287,16 +1347,15 @@ if in_ironpython.console():
     assert compare.compare_cases(with_lines()[0]["cases"], theirs["cases"])[0] == [] and not theirs["said"][0] and not theirs["refused"], report.as_text(theirs)
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
-    for r in (drawing, hatched):
+    for r in (drawing, hatched, flat_part):
         for (name, mine), theirs in zip(build_family.build_all(r, standards), in_ironpython.reports(r, standards)):
             assert not theirs["break"] and not theirs["refused"], report.as_text(theirs)
             assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
             assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
             assert not theirs["said"][0], theirs["said"]
-            if name == r["families"][0]["name"]:
-                flat = theirs["flat"]
-                assert len(flat["learned"]) == 37 and flat["undone"] and not flat["problems"], flat
-                assert all(q["answer"] == q["expected"] for q in flat["learned"]), flat["learned"]
+            if name == holder:
+                asked = [q for q in theirs["learned"] if q["asked"].startswith(dot)]
+                assert len(asked) == 32 and all(q["answer"] == q["expected"] for q in asked), asked
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

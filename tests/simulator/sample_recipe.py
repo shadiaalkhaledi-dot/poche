@@ -162,6 +162,27 @@ def with_lines():
     return r
 
 
+def with_part():
+    """the bracket with a small 2D family placed in it: seen from the side, once held by its middle and once by its own left, and in plan.
+    The panel holds two of those brackets."""
+    r = recipe()
+    spot = lambda x, y: {"x": x, "y": y}
+    left, right, middle = "Dot_Left", "Dot_Right", "Center (Front/Back)"
+    dot = {"kind": "2d", "category": "Detail Items", "template": "Metric Detail Item.rft", "name": "DET_Sample Dot", "parameters": [param("Dot Width")],
+           "types": [{"name": "Small", "set": {}}, {"name": "Large", "set": {"Dot Width": 16}}],
+           "planes": [{"pair": [left, right], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Dot Width", "is_reference": ["left", "right"]}],
+           "lines": [{"name": "Level", "from": spot(left, middle), "to": spot(right, middle), "subcategory": "Sample Cut"}]}
+    hold = lambda axis, ref, plane: {"axis": axis, "how": "lock", "ref": ref, "plane": plane}
+    part = lambda name, on, *holds: {"name": name, "family": dot["name"], "type": "Large", "on": on, "holds": list(holds), "detail": ["medium", "fine"]}
+    r["sizes"]["Dot Width"] = size(8, 6, 20)
+    r["families"] = [dot] + r["families"]
+    r["families"][1]["nested"] = [
+        part("Upper Dot", "Center (Left/Right)", hold("Y", "centre_lr", "Plate_Front"), hold("Z", "centre_fb", "Bracket_Centre")),
+        part("Side Dot", "Center (Left/Right)", hold("Y", "left", "Plate_Front"), hold("Z", "centre_fb", "Plate_Top")),
+        part("Plan Dot", "Ref. Level", hold("X", "left", "Plate_Left"), hold("Y", "centre_fb", "Plate_Front"))]
+    return r
+
+
 def swapping():
     """the panel with two kinds of bracket. Its types pick one, and both places swap together."""
     r = recipe()

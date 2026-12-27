@@ -68,17 +68,6 @@ for family in job["recipe"]["families"]:
     if r["break"]:
         break
     finished.append((family["name"], sim.state))
-if job["recipe"]["families"][0]["kind"] == "2d" and finished:       # the trial with a 2D part in a 3D family
-    state = behaviours.new_state(job["host"])
-    behaviours.load_family(state, *finished[0])
-    sim = Sim(call_list, state, "pyrevit")
-    sim.document = sim.make("Document", _text="Family1")
-    pyrevit.DB = sim.module("Autodesk.Revit").DB
-    for name in ("poche_family_engine", "poche_family_settle"):
-        sys.modules.pop(name, None)
-    import poche_family_settle as settle
-    done = run.flat_trial(sim.document, settle.flat_symbols(sim.document)[0], job["folder"], u"IronPython", u"simulator")
-    reports[0]["flat"] = dict(done["report"], problems=done["problems"])
 report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
 with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:
     assert json.load(f)["output"] == [LETTERS]

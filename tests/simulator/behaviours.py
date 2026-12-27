@@ -651,7 +651,7 @@ def setting(sim, p):
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 0 if rec.cls == "FilledRegion" else 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1}.get(rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -703,6 +703,9 @@ def _(sim, p, v):
         if p._key[1] == "GEOM_VISIBILITY_PARAM":
             sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
                      "Autodesk's Building Coder says so for detail lines. The build report shows it")
+            # seen in Revit 2025: -8193 became this number, all three levels on. all_ticked: a test lets the first number, or every one, do that
+            if v < 0 or sim.all_ticked == "always" or (sim.all_ticked == "first" and "GEOM_VISIBILITY_PARAM" not in rec.settings):
+                v = 57406
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True
@@ -735,6 +738,8 @@ def up_in(n):
 @rule("call", "Instance.GetTransform", "FamilyInstance.GetTransform", label="reference")
 def _(sim, i):
     frame = getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))
+    if sim.odd_ways and hasattr(sim.rec(i), "frame"):
+        return sim.make("Transform", _ways=[[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
     return sim.make("Transform", _ways=[[sign if k == axis else 0.0 for k in range(3)] for axis, sign in frame])
 
 
@@ -1935,8 +1940,8 @@ def _(sim, o, point, symbol, where, *more):
     if fam.nested.flat and not sim.state.flat:       # it lies flat in the view, its own Y up
         sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "The trial with a 2D part in a 3D family shows it")
         rec.settings["FOREGROUND"] = 1
-        if getattr(sim, "no_depth", False):          # it goes in the plane of the view, whatever the point says
-            rec.point[M.main_axis(sim.rec(where).n)] = 0.0
+        if sim.own_depth is not None:                # it goes in the plane of the view, whatever the point says
+            rec.point[M.main_axis(sim.rec(where).n)] = sim.own_depth / 304.8
         n, up = M.main_axis(sim.rec(where).n), M.main_axis(up_in(sim.rec(where).n))
         right = M.cross(up_in(sim.rec(where).n), sim.rec(where).n)
         across = M.main_axis(right)
@@ -1980,7 +1985,7 @@ def _(sim, o, doc, eid, by):
         raise NotKnown("moving a " + rec.cls)
     if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
         raise NotKnown("moving a part that is already locked", "Move it first, then lock it")
-    if getattr(sim, "no_depth", False) and hasattr(rec, "frame") and by._v[rec.frame[2][0]]:
+    if sim.own_depth is not None and hasattr(rec, "frame") and by._v[rec.frame[2][0]]:
         sim.fail("InvalidOperationException", "The element can't leave its view.")
     rec.point = [rec.point[i] + by._v[i] for i in range(3)]
     sim.state.stale = True

@@ -204,7 +204,12 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         learned += rows
         if not undone:
             stop = u"The trial with a round hole could not be undone, so nothing was built."
-    if try_swap and solid and needs(family) and not R.swaps(family) and not stop:      # a swap of its own is tested in the build
+    if solid and not stop:                           # does Revit take a 2D part in a view? All its answers, also when the build is undone
+        rows, undone = settle.flat_parts(doc, family, say)
+        learned += rows
+        if not undone:
+            stop = u"The trial with a 2D part could not be undone, so nothing was built."
+    if try_swap and solid and swapping.first_part(family) and not R.swaps(family) and not stop:      # a swap of its own is tested in the build
         try:                                         # swapped only when a second family is loaded that could take the place
             rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
             not_tried = None if [q for q in rows if q["asked"].startswith(swapping.AFTER)] else swapping.why_not_tried(doc, family)
@@ -223,33 +228,6 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         except Exception as ex:                      # the family is built by now: whatever goes wrong here, its report is saved
             problems.append(u"The note for the check could not be saved in %s (%s). Without it a second click can't check this family." % (notes, ex))
     return finish(doc, r, recipe, name, folder, say, problems)
-
-
-def flat_trial(doc, symbol, folder, how, where=u"revit", code=None, listen=None):
-    """place a loaded 2D family in the open 3D one, try to lock it, and undo that. Then leave a box with two of them to look
-    at in a project. Gives the same as run()."""
-    import poche_family_settle as settle
-    when, name = u"" + time.strftime("%Y-%m-%d %H:%M"), settle.FLAT_TRIAL
-    versions = about_run(doc, how, code)
-    say = Progress(folder, u"%s in progress %s.txt" % (name, time.strftime("%Y-%m-%d %H%M%S")))
-    say(u"%s with %s, %s, code %s" % (name, name_of(symbol.Family), how, versions["code"]))
-    rows, undone = settle.flat_part(doc, symbol, say)
-    left = None
-    if undone:
-        more, left = settle.two_to_look_at(doc, symbol, say, listen)
-        rows += more
-    r = report.make_report(where, name, when, versions, recipe={"id": u"trial", "version": 1, "fingerprint": None, "family": name})
-    r.update(learned=rows, part=name_of(symbol.Family), undone=undone, to_look_at=left)
-    out = {"report": r, "text": None, "file": None, "catalog": None, "problems": []}
-    if not undone:
-        out["problems"].append(u"The trial could not be undone. Close this family without saving.")
-    try:
-        out["text"] = report.save(r, folder, u"%s %s %s" % (name, where, when.replace(":", "")))
-        out["file"] = out["text"][:-4] + u".json"
-        say.done()
-    except Exception as ex:
-        out["problems"].append(u"The report could not be saved in %s (%s)." % (folder, ex))
-    return out
 
 
 def finish(doc, r, recipe, name, folder, say, problems):
@@ -306,12 +284,13 @@ def summary(done, recipe, name):
                 u"Revit built it, and all %d test sizes passed. One step is left for you." % len(cases)), steps
     if r["result"] != report.PASSED and not r.get("look"):
         steps.insert(0, u"Don't use it in a project yet.")
-        steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
+        steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")] + in_a_project(recipe, name)
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
     look = u"Look at it%s." % (u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"")
     if checked:
         look = u"In Family Types, pick each type and look at it in the 3D view."
-    steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
+    steps[0:0] = [look] + in_a_project(recipe, name) + [u"Save it as %s.rfa" % name] if in_a_project(recipe, name) else [
+        u"%s Then save it as %s.rfa" % (look, name)]
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
                         u"Delete." % u" and ".join(r["unused"]))
@@ -328,6 +307,15 @@ def summary(done, recipe, name):
     return u"%s, and all %d test sizes passed.%s" % (
         u"%s swaps its parts" % u" and ".join(p["name"] for p in R.swaps(R.family_of(recipe, name))) if checked else u"Revit built it", len(cases),
         u" At %d of them Revit had to be asked twice, so look at them first." % len(r["look"]) if r.get("look") else u""), steps
+
+
+def in_a_project(recipe, name):
+    """[step], when 2D parts lie in a side or front view. A solid round them can hide them in a project, and only a person sees that."""
+    seen = [n["name"] for n in R.family_of(recipe, name).get("nested", []) if n.get("on") and [h for h in n["holds"] if h["axis"] == u"Z"]]
+    if not seen:
+        return []
+    return [u"Before you save: load it into a new, empty project and place it on Level 1. Look at it in all four elevations, zoomed in, at Fine and "
+            u"Hidden Line. If %s can't be seen, don't save the family. Send a picture with the report." % u" and ".join(seen)]
 
 
 def left_open(r):

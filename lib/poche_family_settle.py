@@ -3,14 +3,14 @@
 
 ask() tries a few formulas. hollow() builds a small tube with the family engine, tests it and undoes it.
 circles() draws a round part with a round hole, locks the hole's centre to a plane and moves the plane.
-flat_part() places a loaded detail item in two views of a 3D family, locks it to planes, moves them and changes its type.
-Everything is rolled back, so the family stays as it was. Only two_to_look_at() leaves something, for a person to look at. A question that fails is an answer too.
+flat_parts() places a loaded detail item in a view of a 3D family, locks it to planes, moves them and changes its type.
+Everything is rolled back, so the family stays as it was. A question that fails is an answer too.
 
 Calls checked against Poché's Revit 2025 reference: FamilyManager: AddParameter SetFormula NewType CurrentType,
 FamilyType: AsInteger, Transaction, SubTransaction, Arc.Create Center, FamilyItemFactory: NewExtrusion NewAlignment
 NewReferencePlane, Extrusion.Sketch, Sketch.GetAllElements, CurveElement: GeometryCurve CenterPointReference,
 BuiltInParameter.ARC_CENTER_MARK, CylindricalFace.Origin, ElementTransformUtils.MoveElement, ItemFactoryBase.NewFamilyInstance
-in a view, FamilyInstance: GetReferences Symbol Location GetTransform get_BoundingBox, Family.FamilyPlacementType, FamilySymbol: Activate Duplicate,
+in a view, FamilyInstance: GetReferences Symbol Location GetTransform, FamilySymbol: Activate Duplicate,
 Element: LookupParameter Parameters, View: ViewDirection RightDirection UpDirection, FamilyManager.CanElementParameterBeAssociated. "Draw in Foreground" of a placed
 part is only in Revit's Properties, not in the reference, so it is looked for by that name.
 """
@@ -18,7 +18,7 @@ import math
 
 from pyrevit import DB
 
-from poche_family_engine import LEVELS, undo
+from poche_family_engine import LEVELS, switch_levels, undo
 from poche_names import name_of
 
 STEP = u"which way roundup( ) and rounddown( ) go when the value lands exactly on a step"
@@ -242,7 +242,6 @@ def rename(thing, old, new):
 # ------------------------------------------------------------------ does a 2D family hold inside a 3D one?
 DETAIL = u"Detail Items"
 FLAT = u"whether a script can place a 2D family in a view of a 3D family and lock it to planes there"
-FLAT_TRIAL = u"Poche 2D Trial"
 SPOT, GO = (60.0, 40.0), (7.0, 5.0)                  # mm along the view's right and up: where the part goes, how far its planes move
 FRONT = u"Draw in Foreground"
 
@@ -251,49 +250,43 @@ def everything(doc, cls):
     return list(DB.FilteredElementCollector(doc).OfClass(cls))
 
 
-def flat_symbols(doc):
-    """one type of each loaded detail item that is placed with one click, for the trial below. Empty in a 2D family."""
-    if not side_view(doc):
-        return []
-    out = {}
-    for s in sorted(everything(doc, DB.FamilySymbol), key=name_of):
-        if s.Category is not None and name_of(s.Category) == DETAIL and s.Family.FamilyPlacementType == DB.FamilyPlacementType.ViewBased:
-            out.setdefault(name_of(s.Family), s)
-    return [out[k] for k in sorted(out)]
-
-
-def side_view(doc):
-    """the view from the left, or the one from the right."""
-    sides = [v for v in everything(doc, DB.View) if v.ViewType == DB.ViewType.Elevation and not v.IsTemplate and abs(v.ViewDirection.X) > 0.999]
-    return sorted(sides, key=lambda v: v.ViewDirection.X)[0] if sides else None
-
-
-def flat_part(doc, symbol, say):
-    """the same as ask(). The part goes in the side view, then in the plan. Each is tried by itself and undone."""
-    out, undone = [], True
-    plan = [v for v in everything(doc, DB.View) if v.ViewType == DB.ViewType.FloorPlan and not v.IsTemplate]
+def flat_parts(doc, family, say):
+    """the same as ask(), for the 2D families that this 3D family places in its views. Each is tried once in each kind of view that
+    the recipe uses, and undone."""
+    out, undone, seen = [], True, set()
     whole = DB.Transaction(doc, "Poche: a 2D part in a 3D family")
     try:
         whole.Start()
-        for view in [side_view(doc)] + plan[:1]:
+        for n in [n for n in family.get("nested", []) if n.get("on")]:
+            axis = [a for a in (u"X", u"Y", u"Z") if a not in [h["axis"] for h in n["holds"]]][0]
+            symbol = [s for s in everything(doc, DB.FamilySymbol) if (name_of(s.Family), name_of(s)) == (n["family"], n["type"])]
+            view = view_along(doc, axis)
+            if (n["family"], axis) in seen or not symbol or view is None:      # the build says what is missing
+                continue
+            seen.add((n["family"], axis))
             trial = DB.SubTransaction(doc)
             trial.Start()
 
             def told(asked, expected, answer):
-                say(u"2D part, %s: %s: %s" % (name_of(view), asked, answer))
-                out.append({"settles": FLAT, "asked": u"In the view %s, %s" % (name_of(view), asked), "expected": expected, "answer": answer})
-            try:
-                in_view(doc, symbol, view, told)
-            except Exception as ex:
-                told(u"the rest", u"no error", first_line(ex))
-            finally:
-                trial.RollBack()
+                say(u"%s, %s: %s: %s" % (n["family"], name_of(view), asked, answer))
+                out.append({"settles": FLAT, "asked": u"%s in the view %s, %s" % (n["family"], name_of(view), asked), "expected": expected, "answer": answer})
+            with asking(told, u"the rest"):
+                in_view(doc, symbol[0], view, told)
+            trial.RollBack()
     except Exception as ex:
         out.append({"settles": FLAT, "asked": u"all of it", "expected": u"no error", "answer": first_line(ex)})
     finally:
         if whole.GetStatus() == DB.TransactionStatus.Started:
             undone = undo(whole)
     return out, undone
+
+
+def view_along(doc, axis):
+    """the plan, the front view, or the view from the left."""
+    kind = DB.ViewType.FloorPlan if axis == u"Z" else DB.ViewType.Elevation
+    views = [v for v in everything(doc, DB.View) if v.ViewType == kind and not v.IsTemplate and
+             (axis == u"Z" or abs(getattr(v.ViewDirection, axis)) > 0.999)]
+    return sorted(views, key=lambda v: 0 if axis == u"Z" else getattr(v.ViewDirection, axis))[0] if views else None
 
 
 def in_view(doc, symbol, view, told):
@@ -372,98 +365,6 @@ def way(v):
     return u"(%.3f, %.3f, %.3f)" % (v.X, v.Y, v.Z)
 
 
-THICK, OUTSIDE, LEAST = 40.0, 10.0, 60.0             # mm: the box from left to right, how far in front of it the lower part lies, the least room for a part
-
-
-def two_to_look_at(doc, symbol, say, listen=None):
-    """leave a box with two of the parts in the family: the upper one inside the box and drawn in front, the lower one just outside
-    its left face. Only a project shows whether a 2D part inside a solid is hidden. Gives (rows, kept). kept = "yes", "another depth" when they
-    aren't where that needs them, or None. listen: see poche_family_engine.build."""
-    out, kept, view, heard = [], None, side_view(doc), []
-
-    def told(asked, expected, answer):
-        say(u"to look at: %s: %s" % (asked, answer))
-        out.append({"settles": FLAT, "asked": u"To look at, " + asked, "expected": expected, "answer": answer})
-    change = DB.Transaction(doc, "Poche: a box with two 2D parts")
-    try:
-        change.Start()
-        if listen:
-            listen(change, heard, dict)
-        make, front, right, up = doc.FamilyCreate, view.ViewDirection, view.RightDirection, view.UpDirection
-        if not symbol.IsActive:
-            symbol.Activate()
-            doc.Regenerate()
-        first = make.NewFamilyInstance(DB.XYZ.Zero, symbol, view)
-        doc.Regenerate()
-        wide, high = room(first, view, right, up)
-        spots = [up.Multiply(1.5 * high / MM), up.Multiply(0.5 * high / MM).Add(front.Multiply((THICK / 2 + OUTSIDE) / MM))]
-        DB.ElementTransformUtils.MoveElement(doc, first.Id, spots[0])
-        parts = [first, make.NewFamilyInstance(spots[1], symbol, view)]
-        doc.Regenerate()
-        depth = lambda part: round(part.Location.Point.DotProduct(front) * MM, 2) + 0.0
-        wants = (0.0, THICK / 2 + OUTSIDE)
-        for part, want, which in zip(parts, wants, (u"upper", u"lower")):
-            told(u"the %s one, placed %g mm in front of the family's centre, is at" % (which, want), u"%g mm" % want, u"%g mm" % depth(part))
-            if abs(depth(part) - want) > 0.01:       # placing it ignored the depth, so it is moved
-                try:
-                    DB.ElementTransformUtils.MoveElement(doc, part.Id, front.Multiply((want - depth(part)) / MM))
-                    doc.Regenerate()
-                    told(u"the %s one, moved to that depth, is at" % which, u"%g mm" % want, u"%g mm" % depth(part))
-                except Exception as ex:
-                    told(u"moving the %s one to that depth" % which, u"no error", first_line(ex))
-        box(doc, wide, 2 * high)
-        for part, on in zip(parts, (1, 0)):
-            p = part.LookupParameter(FRONT)
-            if p is not None:
-                told(u"%s of the %s one, set to %d, reads" % (FRONT, u"upper" if on else u"lower", on), u"%d" % on, switched(doc, p, [on]))
-        locks = []
-        for word, along in zip((u"CenterLeftRight", u"CenterFrontBack"), (up, right)):
-            try:
-                plane = make.NewReferencePlane(spots[0].Subtract(along.Multiply(2)), spots[0].Add(along.Multiply(2)), front, view)
-                doc.Regenerate()
-                lock = make.NewAlignment(view, plane.GetReference(), list(parts[0].GetReferences(getattr(DB.FamilyInstanceReferenceType, word)))[0])
-                if not lock.IsLocked:
-                    lock.IsLocked = True
-                locks.append(lock)
-            except Exception as ex:
-                told(u"a lock on " + word, u"locked", first_line(ex))
-        if change.Commit() == DB.TransactionStatus.Committed:
-            kept = u"another depth"                  # until both are read back where they belong
-            if not [p for p, want in zip(parts, wants) if abs(depth(p) - want) > 0.01]:
-                kept = u"yes"
-            told(u"locks still there after Revit kept it", 2, len([l for l in locks if l.IsValidObject and l.IsLocked]))
-        else:
-            told(u"did Revit keep it", u"yes", u"no")
-    except Exception as ex:
-        told(u"the box with two parts" if kept is None else u"reading it back", u"no error", first_line(ex))
-    finally:
-        if change.GetStatus() == DB.TransactionStatus.Started:
-            undo(change)
-    for m in heard:
-        told(u"Revit said", u"nothing", m["text"])
-    return out, kept
-
-
-def room(part, view, right, up):
-    """(wide, high) in mm that a part needs around its own point, twice its size."""
-    around = part.get_BoundingBox(view)
-    if around is None:
-        return 2 * LEAST, 2 * LEAST
-    far = lambda along: max(abs(p.Subtract(part.Location.Point).DotProduct(along)) for p in (around.Min, around.Max)) * MM
-    return max(LEAST, 4 * far(right)), max(LEAST, 4 * far(up))
-
-
-def box(doc, wide, high):
-    x, y = THICK / 2 / MM, wide / 2 / MM
-    corners = [DB.XYZ(-x, -y, 0), DB.XYZ(x, -y, 0), DB.XYZ(x, y, 0), DB.XYZ(-x, y, 0)]
-    loop, loops = DB.CurveArray(), DB.CurveArrArray()
-    for i in range(4):
-        loop.Append(DB.Line.CreateBound(corners[i], corners[(i + 1) % 4]))
-    loops.Append(loop)
-    doc.FamilyCreate.NewExtrusion(True, loops, DB.SketchPlane.Create(doc, DB.Plane.CreateByNormalAndOrigin(DB.XYZ.BasisZ, DB.XYZ.Zero)), high / MM)
-    doc.Regenerate()
-
-
 def moved(doc, planes, ways, sign, at, seen):
     start = at()
     for plane, way, by in zip(planes, ways, GO):
@@ -489,9 +390,9 @@ def settings(doc, part, told):
             told(u"its detail levels", u"a setting", u"it has none")
         else:
             now, every = levels.AsInteger(), sum(LEVELS.values())
-            told(u"its detail levels to begin with, as Revit's number", u"all three on", u"all three on" if now & every == every else now)
-            fine = (now & ~every) | LEVELS[u"fine"]
-            told(u"its detail levels, set to Fine only, read", u"%d" % fine, switched(doc, levels, [fine]))
+            told(u"its detail levels to begin with (Revit's number is %d)" % now, u"all three on", u"all three on" if now & every == every else now)
+            for number, reads in switch_levels(doc, levels, LEVELS[u"fine"]):
+                told(u"its detail levels, set to %d for Fine only, read" % number, number, reads)
     with asking(told, u"can its Visible setting follow a parameter"):
         shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
         told(u"can its Visible setting follow a parameter", u"yes", u"it has none" if shown is None else
