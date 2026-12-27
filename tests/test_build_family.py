@@ -322,7 +322,7 @@ try:
         return page, told, dict((q["asked"].split("in the view ")[1], q["answer"]) for q in rows), [q for q in rows if q["answer"] != q["expected"]], state
     page, told, said, off, state = answers()
     odd = dict((q["asked"].split("in the view ")[1], q["answer"]) for q in off)
-    assert sorted(k.split(", ", 1)[1] for k in odd if k.startswith("Left")) == sorted(["its host", "its work plane"] + ["placing it " + w for w in ("in the view", "on the plane as its work plane", "on a work plane, with a direction",
+    assert sorted(k.split(", ", 1)[1] for k in odd if k.startswith("Left")) == sorted(["its host", "its work plane"] + ["placing it " + w for w in ("in the view", "on the plane as its work plane",
         "on that work plane as on a face", "on the plane as on a face", "at a point", "on the level")]), odd
     assert "test sizes passed" in page and not told["refused"] and not told["to_place"] and len(state.all("FamilyInstance")) == 3, (page, off)
     assert page.index("Tick Lock beside") < page.index("Before you save: load it into a new, empty project") < page.index("Save it as %s.rfa" % name), page
@@ -368,11 +368,11 @@ try:
         page = press(["check"], stay=stay, files=())[1]
         assert before == sorted(stay["sim"].state.elements)
         return page.split("click a line to open it")[0]
-    top = by_hand(type_name="Large", levels=49214)
+    top = by_hand(type_name="Large", levels=49154)
     assert "PASS" in top and "all 12 test sizes passed" in top and "Tick Lock beside these parameters (" in top and "Save it as %s.rfa" % name in top, top
     top = by_hand(type_name="Large")
     assert "Upper Dot shows at coarse, medium, fine." in top and "tick only medium and fine." in top and "Put right what is named above" in top, top
-    top = by_hand(type_name="Large", lock=False, levels=49214)
+    top = by_hand(type_name="Large", lock=False, levels=49154)
     assert "Upper Dot and Side Dot didn't follow at" in top.replace("&#39;", "'") and "close the padlock both times" in top and "Close the family without saving" not in top, top
     top = by_hand(type_name="Small")
     assert "Upper Dot has the type Small. Pick Large in the Type Selector." in top and "Put right what is named above" in top, top

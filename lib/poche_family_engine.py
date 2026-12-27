@@ -2713,8 +2713,8 @@ def is_2d(family):
 
 def ways_in(doc, symbol, spot, view, on, level):
     """[(words, call)]: every way a script has to put a loaded 2D family in a view of a 3D family. Revit refused the first on
-    2026-12-26 ("its FamilyPlacementType is not ViewBased"), and by hand it offers Place on Face and Place on Work Plane there. Its own
-    words about each way are kept. on = the plane or level that
+    2026-12-26 ("its FamilyPlacementType is not ViewBased"): there a detail item is WorkPlaneBased. It took the second, and the fourth. The
+    third and sixth came out mirrored, the last two lay on the floor. Its own words about each way are kept. on = the plane or level that
     the view looks at."""
     make, right, plain = doc.FamilyCreate, view.RightDirection, DB.Structure.StructuralType.NonStructural
     facing = lambda: DB.SketchPlane.Create(doc, DB.Plane.CreateByOriginAndBasis(spot, right, view.UpDirection))

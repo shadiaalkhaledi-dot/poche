@@ -432,7 +432,7 @@ held = dict((l["id"], l["plane"]) for l in r["locks"] if " Dot/" in l["id"] and 
 assert held == {"Upper Dot/on": "Center (Left/Right)", "Upper Dot/Y": "Plate_Front", "Upper Dot/Z": "Bracket_Centre", "Side Dot/on": "Center (Left/Right)",
                 "Side Dot/Y": "Plate_Front", "Side Dot/Z": "Plate_Top", "Plan Dot/on": "Ref. Level", "Plan Dot/X": "Plate_Left", "Plan Dot/Y": "Plate_Front"}, held
 parts = holder_state.all("FamilyInstance")
-assert [(e.settings["FOREGROUND"], e.settings["GEOM_VISIBILITY_PARAM"]) for e in parts] == [(1, 49214)] * 3
+assert [(e.settings["FOREGROUND"], e.settings["GEOM_VISIBILITY_PARAM"]) for e in parts] == [(1, 49154)] * 3
 # in the view from the left its own left points to the back, so the middle of the one held by it lies 8 mm in front
 assert abs((parts[1].point[1] - parts[0].point[1]) * 304.8 + 8) < 1e-6, [e.point for e in parts]
 r = with_part(outer, loaded=((holder, holder_state),))[0]

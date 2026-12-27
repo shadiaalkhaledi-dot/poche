@@ -607,7 +607,6 @@ def _(sim, e, name):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
     on_type = rec.cls == "FamilySymbol"
     if name == "Draw in Foreground" and not on_type:
-        sim.note("whether a placed 2D part has Draw in Foreground, and under that name", "The trial with a 2D part in a 3D family shows it")
         return sim.make("Parameter", _eid=rec.id, _key=("setting", "FOREGROUND"), _text=name) if known_front(sim, rec) else None
     p = (sim.state.elements[rec.family] if on_type else rec).nested.param_named(name)
     if p is None or p.instance == on_type:           # a type size sits on the symbol, not on the placed part
@@ -651,7 +650,7 @@ def setting(sim, p):
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1}.get(rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1, "2D part": 57344}.get("2D part" if hasattr(rec, "frame") else rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -701,11 +700,14 @@ def _(sim, p, v):
         set_is_reference(sim, rec, v)
     else:
         if p._key[1] == "GEOM_VISIBILITY_PARAM":
-            sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
-                     "Autodesk's Building Coder says so for detail lines. The build report shows it")
+            if not hasattr(rec, "frame"):            # a 2D part in a 3D family took it on 2026-12-26
+                sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
+                         "Autodesk's Building Coder says so for detail lines. The build report shows it")
             # seen in Revit 2025: -8193 became this number, all three levels on. all_ticked: a test lets the first number, or every one, do that
             if v < 0 or sim.all_ticked == "always" or (sim.all_ticked == "first" and "GEOM_VISIBILITY_PARAM" not in rec.settings):
                 v = 57406
+            elif rec.cls == "FamilyInstance" and hasattr(rec, "frame"):      # 32768 read 32770, and 49152 read 49154
+                v |= 2
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True
@@ -967,7 +969,8 @@ def _(sim, o, view, a, b):
         raise NotKnown("a lock on something slanted or curved")
     drawn = [sim.state.elements[r[1]] for r in refs if sim.state.elements[r[1]].cls == "SymbolicCurve"]
     if drawn:
-        sim.note("whether a symbolic line in a 3D family can be locked to planes from a script", "The first 3D family with one shows it")
+        if getattr(drawn[0], "mid", None) is not None:                          # a straight one took it on 2026-12-26
+            sim.note("whether a bent symbolic line in a 3D family can be locked to planes from a script", "The first 3D family with one shows it")
         if abs(M.dot(sim.rec(view).n, drawn[0].view_n)) < 0.999:
             sim.fail("ArgumentException", "The line doesn't show in this view.")
     if at[0][0] != at[1][0] or abs(at[0][1] - at[1][1]) > 1e-6:
@@ -1919,10 +1922,9 @@ rule("get", "Family.FamilyPlacementType", label="reference")(
 
 
 def placement_type(sim, fam):
-    """in a 3D family Revit said that a detail item is not ViewBased (2026-12-26). It hasn't said yet what it is."""
+    """in a 3D family a detail item is WorkPlaneBased. Read in Revit on 2026-12-26."""
     if not fam.nested.flat or sim.state.flat:
         return sim.value("FamilyPlacementType", "ViewBased" if fam.nested.flat else "OneLevelBased")
-    sim.note("which placement type a detail item has in a 3D family", "Revit's own report says it after the next build with a 2D part")
     return sim.value("FamilyPlacementType", "ViewBased" if "view" in sim.flat_ways else "WorkPlaneBased")
 
 
@@ -1957,8 +1959,7 @@ def _(sim, o, point, symbol, where, *more):
 
 
 def flat_in_3d(sim, first, *more):
-    """a 2D part in a 3D family. Revit refused the view with these words on 2026-12-26. Which other way it takes nobody knows yet:
-    sim.flat_ways says which ones it takes here."""
+    """a 2D part in a 3D family, as Revit did it on 2026-12-26, with its own words for the refusals. sim.flat_ways = the ways it takes."""
     if first._sim_type == "Reference":               # (reference, point, direction, symbol)
         point, right, symbol = more
         way, n = "face", sim.state.elements[first._ref[1]]
@@ -1979,10 +1980,9 @@ def flat_in_3d(sim, first, *more):
     if way not in sim.flat_ways:
         sim.fail("ArgumentException", {
             "view": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not ViewBased.",
+            "own face": "Failed to create family instance on face.",
             "face": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not WorkPlaneBased."}.get(
-                way.split(" ")[-1], "The family symbol can't be placed this way."))
-    sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "By hand Revit offers a face or a work plane for it "
-             "(2026-12-26). The first build with a 2D part in a 3D family shows whether a script can")
+                way, "The family symbol can't be placed this way."))
     fam = sim.state.elements[s.family]
     inner = fam.nested.copy()
     inner.current = s.type_id
