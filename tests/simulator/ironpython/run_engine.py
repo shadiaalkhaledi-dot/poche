@@ -52,6 +52,8 @@ for family in job["recipe"]["families"]:
         behaviours.load_family(state, name, nested)
         behaviours.load_family(state, name + " Two", nested)      # a second one to swap with, so that trial runs too
     sim = Sim(call_list, state, "pyrevit")
+    for key, value in job["revit"].items():
+        setattr(sim, key, value)
     sim.document = sim.make("Document", _text="Family1")
     pyrevit = types.ModuleType("pyrevit")
     pyrevit.DB = sim.module("Autodesk.Revit").DB
@@ -60,8 +62,11 @@ for family in job["recipe"]["families"]:
         sys.modules.pop(name, None)                  # they keep the DB they were imported with
     done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator", notes=notes)
     r = done["report"]
-    if r["by_hand"]:                                 # a person ties the swapped parts, and the second click checks them
-        behaviours.tie_by_hand(sim.state, r["by_hand"][0]["parameter"])
+    if r["by_hand"] or r["to_place"]:                # a person ties the swapped parts or places the 2D ones, and the second click checks them
+        if r["by_hand"]:
+            behaviours.tie_by_hand(sim.state, r["by_hand"][0]["parameter"])
+        for p in r["to_place"]:
+            behaviours.place_by_hand(sim.state, p["family"], [((0, 0, 0), [h["plane"] for h in p["holds"]])], type_name=p["type"])
         r["second"] = run.check(sim.document, run.built_here(sim.document, notes), job["folder"], u"IronPython", u"simulator")["report"]
     r["said"] = [done["problems"], list(run.summary(done, job["recipe"], family["name"]))]
     reports.append(r)

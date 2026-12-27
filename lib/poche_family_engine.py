@@ -61,7 +61,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"14"
+VERSION = u"15"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -1664,9 +1664,9 @@ class Build(object):
                     self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
                 trial.Commit()
             except Exception as ex:
+                trial.RollBack()                     # before anything else: the whole build can't be undone while this is open
                 if own_mistake(ex):
                     raise
-                trial.RollBack()
                 del self.kept[kept:], self.log[logged:]
                 self.adrift.discard(n["name"])
                 if old:
@@ -1683,13 +1683,10 @@ class Build(object):
     def by_a_person(self, n, view):
         """what a person needs to place it: also what the page and the report say."""
         words = {u"centre_lr": u"upright centre line", u"centre_fb": u"level centre line"}
-        inner = [f for f in self.recipe["families"] if f["name"] == n["family"]]
-        parts = [x.get("detail") or list(LEVELS) for key in ("lines", "fills", "nested") for x in (inner[0].get(key) or [])] if inner else [list(LEVELS)]
-        extra = [l for p in parts for l in p if l not in (n.get("detail") or LEVELS)]        # its own family may hide it there already
         return {"part": n["name"], "family": n["family"], "type": n["type"], "view": name_of(view),
                 "on": u"%s : %s" % (u"Level" if isinstance(self.plane[n["on"]], DB.Level) else u"Reference Plane", n["on"]),
                 "holds": [{"plane": h["plane"], "by": words.get(h["ref"], h["ref"] + u" side")} for h in n["holds"]],
-                "detail": list(n["detail"]) if extra else None, "visible": n.get("visible")}
+                "detail": list(n["detail"]) if len(n.get("detail") or LEVELS) < len(LEVELS) else None, "visible": n.get("visible")}
 
     def depth_of(self, n, part, goal):
         """how far along its view a 2D part lies. Where Revit gives it another place there than the recipe, it is written down and
@@ -2547,6 +2544,11 @@ class Build(object):
             front = part.LookupParameter(FRONT)
             if front is not None and front.AsInteger() != 1:
                 out.append(u"%s isn't drawn in front. Select it and tick %s in its Properties." % (name, FRONT))
+            want, levels = n.get("detail") or list(LEVELS), part.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
+            now = [l for l in (u"coarse", u"medium", u"fine") if levels.AsInteger() & LEVELS[l]] if levels is not None else want
+            if sorted(now) != sorted(want):
+                out.append(u"%s shows at %s. Select it, click Edit next to Visibility/Graphics Overrides and tick only %s." % (
+                    name, u", ".join(now) or u"no detail level", u" and ".join(want)))
         return out
 
     def lost(self):

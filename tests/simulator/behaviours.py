@@ -2028,9 +2028,9 @@ def _(sim, i):
     return None
 
 
-def place_by_hand(state, family, points, turned=False, lock=True, type_name=None):
+def place_by_hand(state, family, points, lock=True, type_name=None, levels=None):
     """what a person does with Annotate > Detail Component and Align in the view from the left. points = [(point in mm, the names of the two planes)].
-    lock = with both padlocks closed."""
+    lock = with both padlocks closed. levels = the number behind its Visibility Settings."""
     fam = [f for f in state.all("Family") if f.name == family][0]
     s = [s for s in state.all("FamilySymbol") if s.family == fam.id and type_name in (None, s.name)][0]
     planes = dict((p.name, p) for p in state.all("ReferencePlane"))
@@ -2038,6 +2038,8 @@ def place_by_hand(state, family, points, turned=False, lock=True, type_name=None
         inner = fam.nested.copy()
         inner.current = s.type_id
         rec = Rec("FamilyInstance", name=s.name, point=[v / 304.8 for v in point], type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
+        if levels is not None:
+            rec.settings["GEOM_VISIBILITY_PARAM"] = levels
         rec.frame = ((1, -1), (2, 1), (0, -1))
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):

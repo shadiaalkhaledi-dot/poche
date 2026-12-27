@@ -465,9 +465,10 @@ for words in ("PLACE 3 2D PARTS", "Upper Dot: click Modify > Align, then the pla
               "Side Dot: click Modify > Align, then the plane Plate_Front, then the left side of the part.", "Plan Dot: open the view Ref. Level", "Placement Plane is Reference Plane : Center (Left/Right)", "Placement Plane is Level : Ref. Level",
               "tick only medium and fine", "Select all 3 and see that Draw in Foreground is ticked"):
     assert words.lower() in text.lower(), (words, text)
-own = copy.deepcopy(flat_part)                         # the 2D family hides itself at Coarse, so nobody has to do it again
-own["families"][0]["lines"][0]["detail"] = ["medium", "fine"]
-assert [p["detail"] for p in with_part(given=own, loaded=((dot, build_family.build(own, standards, dot)[1]),), flat_ways=())[0]["to_place"]] == [None] * 3
+own = copy.deepcopy(flat_part)                         # at every level: nothing to do
+for part in own["families"][1]["nested"]:
+    part.pop("detail")
+assert [p["detail"] for p in with_part(given=own, flat_ways=())[0]["to_place"]] == [None] * 3
 # an older 2D family is no reason to try another way, or to place it by hand
 older = copy.deepcopy(flat_part)
 older["sizes"]["Dot Width"]["value"] = 9
@@ -1392,6 +1393,13 @@ if in_ironpython.console():
             if name == holder:
                 asked = [q for q in theirs["learned"] if q["asked"].startswith(dot)]
                 assert len(asked) == 54 and all(q["answer"] == q["expected"] or q["expected"] is None or ", placing it " in q["asked"] for q in asked), asked
+    # no way works there either: the parts are placed by hand, and the second click finds them
+    for n in middles["families"][1]["nested"]:
+        n.pop("detail", None)
+    middles["families"][1]["nested"].pop()
+    one = in_ironpython.reports(middles, standards, flat_ways=[])[1]
+    assert len(one["to_place"]) == 2 and one["second"]["placed"] == ["Upper Dot", "Side Dot"] and not one["second"]["to_place"], one["to_place"]
+    assert compare.compare_cases(with_part(given=middles)[0]["cases"], one["second"]["cases"])[0] == [], report.as_text(one["second"])
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
