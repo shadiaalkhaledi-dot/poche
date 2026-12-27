@@ -17,8 +17,12 @@ assert u"%s" % made == SAMPLE and made == System.Guid(SAMPLE)
 with io.open(sys.argv[1], encoding="utf-8") as f:
     job = json.load(f)
 
+LETTERS = u"Poch\u00e9 45\u00b0 \u00bd \u00d7 \u2014"              # json.dumps fails on some of these in IronPython 2.7
+job["standards"]["letters"] = LETTERS                # goes into the note for the second click
+
 import behaviours
 import calls
+import poche_family_report as report
 import poche_family_run as run
 import standin
 
@@ -64,5 +68,8 @@ for family in job["recipe"]["families"]:
     if r["break"]:
         break
     finished.append((family["name"], sim.state))
+report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
+with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:
+    assert json.load(f)["output"] == [LETTERS]
 with io.open(sys.argv[2], "w", encoding="utf-8") as f:
-    f.write(u"" + json.dumps(reports))
+    f.write(report.as_json(reports))

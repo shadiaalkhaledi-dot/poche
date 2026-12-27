@@ -152,6 +152,8 @@ def not_built_yet(family):
         out.append(u"nested parts held by a work plane or an offset")
     if swaps(family) and family["kind"] != "3d":
         out.append(u"a swapped part in a 2D family")
+    if swaps(family) and given(family):
+        out.append(u"a swapped part in a family with a wall opening")
     return out
 
 

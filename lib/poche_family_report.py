@@ -251,6 +251,7 @@ def all_lines(r):
     if r.get("late"):
         out += [u"", u"CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE (%d)" % len(r["late"])]
         out += [u"- %s%s. First: %s%s" % (l["name"], u" (%s)" % typed(l) if typed(l) else u"", l["first"], u"" if "kept" not in l else
+                                          u" It wasn't tested again after Revit kept the family." if l.get("untested") else
                                           u" It was late again after Revit kept the family." if l["kept"] else
                                           u" After Revit kept the family it was right at once.") for l in r["late"]]
     if r.get("dropped"):
@@ -306,12 +307,17 @@ def all_lines(r):
     return out
 
 
+def as_json(data, indent=1):
+    """text for a file. IronPython 2.7 can't write a letter such as \u00e9 or \u00b0 the usual way, as an escape, so they stay letters."""
+    return u"" + json.dumps(data, indent=indent, sort_keys=True, ensure_ascii=False)
+
+
 def save(r, folder, name):
     """write <name>.json and <name>.txt. Returns the path of the readable one."""
     if not os.path.isdir(folder):
         os.makedirs(folder)
     with io.open(os.path.join(folder, name + u".json"), "w", encoding="utf-8") as f:
-        f.write(u"" + json.dumps(r, indent=1, sort_keys=True))
+        f.write(as_json(r))
     path = os.path.join(folder, name + u".txt")
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(as_text(r))

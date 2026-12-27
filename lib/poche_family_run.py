@@ -58,7 +58,7 @@ def find(folders):
     for path in sorted(paths, key=os.path.getmtime, reverse=True)[:NEWEST]:
         hit = read(path)
         if hit:
-            key = json.dumps([hit["recipe"], hit["standards"] is None], sort_keys=True)
+            key = report.as_json([hit["recipe"], hit["standards"] is None], None)
             if key not in seen:
                 seen.add(key)
                 out.append(hit)
@@ -84,7 +84,7 @@ def after(recipe, name):
 
 
 def file_name(r):
-    return u"%s v%s %s %s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""))
+    return u"%s v%s %s %s%s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""), u" check" if r.get("checked") else u"")
 
 
 def code_id(texts):
@@ -131,8 +131,8 @@ def leave_note(folder, recipe, standards, name, r):
     if not os.path.isdir(folder):
         os.makedirs(folder)
     with io.open(os.path.join(folder, name + u".json"), "w", encoding="utf-8") as f:
-        f.write(u"" + json.dumps({"format": NOTE, "recipe": recipe, "standards": standards, "name": name, "made": r["made"],
-                                  "when": r["when"], "code": r["versions"]["code"]}, indent=1, sort_keys=True))
+        f.write(report.as_json({"format": NOTE, "recipe": recipe, "standards": standards, "name": name, "made": r["made"],
+                                  "when": r["when"], "code": r["versions"]["code"]}))
 
 
 def built_here(doc, folder):
@@ -220,7 +220,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     if r["made"]:
         try:
             leave_note(notes, recipe, standards, name, r)
-        except (IOError, OSError) as ex:
+        except Exception as ex:                      # the family is built by now: whatever goes wrong here, its report is saved
             problems.append(u"The note for the check could not be saved in %s (%s). Without it a second click can't check this family." % (notes, ex))
     return finish(doc, r, recipe, name, folder, say, problems)
 
@@ -242,7 +242,7 @@ def finish(doc, r, recipe, name, folder, say, problems):
         out["text"] = report.save(r, folder, file_name(r))
         out["file"] = out["text"][:-4] + u".json"
         say.done()
-    except (IOError, OSError) as ex:
+    except Exception as ex:
         problems.append(u"The report could not be saved in %s (%s)." % (folder, ex))
     try:
         text = R.catalog(recipe, family)

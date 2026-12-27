@@ -434,6 +434,10 @@ assert n["Standard / normal"]["circle:Dot:radius"] == 4 and n["Standard / Arm Vi
 seen = [e.visibility for e in state.all("SymbolicCurve")]
 assert seen == [{"_IsShownInCoarse": False, "_IsShownInMedium": False, "_IsShownInFine": True}] * 2 + [None], seen
 assert len(set(e.settings["FAMILY_ELEM_SUBCATEGORY"] for e in state.all("SymbolicCurve"))) == 1
+assert all(e.foreground for e in state.all("SymbolicCurve")), "a line inside a solid would be hidden by it"
+r, _ = with_lines(deny=lambda member, args: "No." if member == "SymbolicCurve.IsDrawnInForeground" and args else None)
+assert fine(r) and [x["why"] for x in r["refused"]] == ["Select the line '%s' and tick Draw in Foreground in its Properties" % n for n in ("Dot", "Across", "Brace")], report.as_text(r)
+r, state = with_lines()
 # a circle that can't be locked is left out, and becomes a step for a person. The rest of the family is built and tested
 centre = lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and "centre" in (args[1]._ref[0], args[2]._ref[0]) else None
 r, state = with_lines(deny=centre)
@@ -1103,6 +1107,36 @@ two = clicks([0])[1]["report"]
 assert [h["parts"] for h in two["by_hand"]] == [["Bracket 2"]] and not two["cases"] and as_revit(two) == "INCOMPLETE", report.as_text(two)
 assert "Select the placed GEN_Sample Bracket (Bracket 2)." in report.as_text(two), report.as_text(two)
 assert [h["parts"] for h in clicks([])[1]["report"]["by_hand"]] == [["Bracket 1", "Bracket 2"]]
+# what a person changed in between and no size can show: every one is named, and nothing is called a pass
+def first(sim, cls, **want):
+    return [e for e in sim.state.all(cls) if all(getattr(e, k, None) == v for k, v in want.items())][0]
+
+
+def wider(sim):
+    """another version of the swapped family was loaded."""
+    for e in sim.state.all("Family"):
+        if e.name == kinds[1]:
+            nested = e.nested
+            nested.values[nested.current][nested.param_named("Plate Width").id] += 10 * M.MM
+
+
+def also(cls):
+    return lambda sim: sim.state.add(copy.deepcopy(first(sim, cls)))
+
+
+def unlink(sim):
+    solid = first(sim, "Extrusion")
+    del sim.state.assoc[(solid.id, ("setting", "MATERIAL_ID_PARAM"))]
+for change, words in (
+        (wider, "has Plate Width at"), (also("Extrusion"), "The number of solids was 1 when it was built, and is now 2."),
+        (also("FamilyInstance"), "The number of placed parts was 2"), (also("ReferencePlane"), "The number of reference planes was"),
+        (unlink, "The material of Panel was"),
+        (lambda sim: setattr(sim.state.param_named("First Offset"), "instance", True), "The kind of the parameter First Offset was type"),
+        (lambda sim: setattr(first(sim, "ReferencePlane", name="Panel_Top"), "is_ref", 14), "Is Reference of the plane Panel_Top was"),
+        (lambda sim: setattr(first(sim, "Extrusion"), "visibility", {"_IsShownInCoarse": False}), "The detail levels of Panel was coarse, medium, fine"),
+        (lambda sim: first(sim, "Extrusion").settings.update(FAMILY_ELEM_SUBCATEGORY=-1), "The subcategory of Panel was")):
+    two = clicks(meanwhile=change)[1]["report"]
+    assert as_revit(two) in ("FAIL", "BROKE") and words in report.as_text(two), (words, report.as_text(two))
 # swapping loses something: the build itself sees it, so nobody is asked to tie anything
 for what, words in (("locks", "NOT HELD"), ("links", "Plate Height inside Bracket")):
     out = clicks(prepare=lambda sim: setattr(sim.state, "swap_loses", what))
@@ -1205,6 +1239,7 @@ words = poche_family_run.summary({"report": seen, "file": "r.json", "catalog": N
 assert "asked twice, so look at them first" in words[0] and words[1][0].startswith("Look at the") and "Tick Lock" in words[1][1] and "save it as" in words[1][2], words
 top = poche_family_page.page(seen, "GEN", words[0], words[1]).split("click a line to open it")[0]
 assert "1 step left" in top and "before you save" in top and "Then set it back: " in top and "Tick Lock beside these" in top and "What went wrong" not in top, top
+assert "wasn't tested again" in report.as_text(dict(r, late=[dict(l, untested=True) for l in r["late"]]))
 assert "isn't ready" not in top and "LOOK AT" in report.as_text(seen)
 assert report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"], refused=[{"error": "No."}])["look"] == []
 assert [l["tests"] for l in r["locks"]] == [l["tests"] for l in usual["locks"]] and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual["cases"]]

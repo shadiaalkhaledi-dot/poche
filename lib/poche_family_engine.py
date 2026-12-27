@@ -25,7 +25,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
   A swap: FamilyManager.AddParameter(name, group, category, instance)  FamilyType.AsElementId  FamilyInstance.Symbol
-    FamilyManager.GetAssociatedFamilyParameter
+    FamilyManager: GetAssociatedFamilyParameter Parameters  FamilyParameter.IsInstance  Definition.GetGroupTypeId
+    GenericForm.GetVisibility
   Element.get_Geometry  Solid: Faces Edges  FamilyInstance.GetReferences  ElementTransformUtils.MoveElement
   Transaction: Start Commit GetFailureHandlingOptions RollBack(options)  FailureHandlingOptions.SetClearAfterRollback
   SubTransaction  Document.Regenerate
@@ -38,7 +39,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
     FillPattern.SetFillGrids  FilledRegionType: ForegroundPatternId LineWeight  Element.GetDependentElements
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
   Lines in a 3D family: FamilyItemFactory.NewSymbolicCurve  SketchPlane.Create(document, id)
-    SymbolicCurve: Subcategory SetVisibility GetVisibility  FamilyElementVisibility(ViewSpecific)
+    SymbolicCurve: Subcategory SetVisibility GetVisibility IsDrawnInForeground  FamilyElementVisibility(ViewSpecific)
   A template with a wall: Opening: IsRectBoundary BoundaryRect BoundaryCurves  Dimension.References  Reference.ElementId
     Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
     SymbolicCurve.Subcategory  GraphicsStyle.GraphicsStyleCategory
@@ -1666,14 +1667,15 @@ class Build(object):
     def known(self, n, part):
         return [f for f in self.recipe["families"] if f["name"] == self.inside(n, part)]
 
-    def check_loaded(self, n, part):
-        """the loaded family must be the one this recipe describes, not an older build."""
+    def check_loaded(self, n, part, linked=False):
+        """the loaded family must be the one this recipe describes, not an older build. linked = its links are made already,
+        so the parameters they drive have other values by now."""
         inner = self.known(n, part)
         if not inner:
             return
         now = self.nested_values(n, part)
         want = R.values(self.recipe, inner[0], name_of(part.Symbol) if n.get("swap") else n["type"])
-        for name in sorted(want):
+        for name in sorted(set(want) - set(l["nested"] for l in n.get("links", []) if linked)):
             if name in now and abs(now[name] - want[name]) > NEAR:
                 raise BuildError(u"The loaded '%s' has %s at %s. The recipe says %s. Build and load its latest version." % (
                     self.inside(n, part), name, flat(now[name]), flat(want[name])))
@@ -1708,9 +1710,30 @@ class Build(object):
         fills = [(f, region) for f, _, region in self.in_order(self.fills, "fills")]
         for entry, element in fills + self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
             self.start(10, entry["name"])
+            if entry.get("on"):
+                self.in_front(element, entry)
             if entry.get("detail") and len(entry["detail"]) < len(LEVELS) and not (entry.get("on") and self.set_levels(element, entry)):
                 self.show_at(element, entry)
             self.link_visible(element, entry)
+
+    def in_front(self, line, entry):
+        """a line inside a solid shows only when Revit draws it at the family's outer edge: "Draw in Foreground"."""
+        before, why = None, u""
+        try:
+            before = line.IsDrawnInForeground
+            if not before:
+                line.IsDrawnInForeground = True
+            if not line.IsDrawnInForeground:
+                why = u"It still reads off."
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            why = first_line(ex)
+        if why:
+            self.refused.append({"call": u"Draw in Foreground of " + entry["name"], "error": why, "line": None, "step": self.step,
+                                 "why": u"Select the line '%s' and tick Draw in Foreground in its Properties" % entry["name"]})
+        else:
+            self.note(u"Drawn in the foreground" + (u". It was already" if before else u""), entry["name"])
 
     def set_levels(self, line, entry):
         """detail levels of a symbolic line, by the call Revit's reference has for it. True when it reads back as set."""
@@ -1866,6 +1889,9 @@ class Build(object):
             raise BuildError(u"The last test could not be undone.")
         self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
                         "doubles": self.doubles, "sizes": len([c for c in rows if not c.get("skipped")]), "of": len(rows)}
+        for l in self.late:                          # a person looks at those too
+            if l["name"] in [c["name"] for c in rows if c.get("skipped")]:
+                l["kept"] = l["untested"] = True
         known = dict((c["name"], c["faults"]) for c in self.cases)       # what was off before doesn't have to be said twice
         return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"] if f not in known.get(c["name"], [])]
 
@@ -2236,7 +2262,64 @@ class Build(object):
         return {"planes": ids(self.plane.items()), "solids": ids((n, x[2]) for n, x in self.solids.items()),
                 "nested": ids((n, x[1]) for n, x in self.nested.items()), "lines": ids((n, x[1]) for n, x in self.lines.items()),
                 "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
-                "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
+                "facts": self.facts(), "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
+
+    def facts(self):
+        """what the tests don't measure, read back: how much there is of everything, and every setting that is made once.
+        {what: how it reads}. What can't be read says so, and then it reads the same the second time."""
+        out, setting = {}, lambda e, key: e.get_Parameter(getattr(DB.BuiltInParameter, key))
+
+        def read(what, get):
+            try:
+                out[what] = u"%s" % get()
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                out[what] = u"not readable"
+
+        def levels(solid):
+            v = solid.GetVisibility()
+            return u", ".join(l for l, on in ((u"coarse", v.IsShownInCoarse), (u"medium", v.IsShownInMedium), (u"fine", v.IsShownInFine)) if on) or u"none"
+
+        def material(solid):
+            p = self.fm.GetAssociatedFamilyParameter(setting(solid, "MATERIAL_ID_PARAM"))
+            return u"not linked" if p is None else p.Definition.Name
+        read(u"The number of solids", lambda: len(self.all(DB.GenericForm)))
+        read(u"The number of placed parts", lambda: len(self.all(DB.FamilyInstance)))
+        read(u"The number of reference planes", lambda: len(self.all(DB.ReferencePlane)))
+        read(u"The number of parameters", lambda: len(list(self.fm.Parameters)))
+        for name, p in self.params.items():
+            read(u"The kind of the parameter %s" % name, lambda: u"instance" if p.IsInstance else u"type")
+            read(u"The group of the parameter %s" % name, lambda: p.Definition.GetGroupTypeId().TypeId)
+        for name, p in self.plane.items():
+            if not isinstance(p, DB.Level):
+                read(u"Is Reference of the plane %s" % name, lambda: is_reference(p))
+        for name, (_, _, solid) in self.solids.items():
+            read(u"The subcategory of %s" % name, lambda: name_of(solid.Subcategory))
+            read(u"The material of %s" % name, lambda: material(solid))
+            read(u"The detail levels of %s" % name, lambda: levels(solid))
+        for name, (_, part) in self.nested.items():
+            read(u"The visibility setting of %s" % name, lambda: setting(part, "GEOM_VISIBILITY_PARAM").AsInteger())
+        return out
+
+    def check_parts(self):
+        """is every loaded family still the one this recipe describes? Another version may have been loaded since the build."""
+        for n, part in self.in_order(self.nested, "nested"):
+            if not n.get("swap"):
+                self.item = n["name"]
+                self.check_loaded(n, part, True)
+        for name in sorted(self.choices):
+            n, part = self.nested[R.swapped(self.family, name)[0]["name"]]
+            for choice, _ in self.choices[name]:
+                self.item = R.short(choice)
+                trial = DB.SubTransaction(self.doc)
+                trial.Start()
+                try:
+                    self.set(name, choice)
+                    self.doc.Regenerate()
+                    self.check_loaded(n, part, True)
+                finally:
+                    trial.RollBack()
 
     def take_over(self, made):
         """find everything again. Gives the locks and dimensions that are gone, as lost() does."""
@@ -2257,6 +2340,7 @@ class Build(object):
             raise BuildError(u"These are gone from the open family, so it can't be checked: %s." % u", ".join(sorted(lose)))
         self.find_choices()
         self.values, self.answers, self.refused = made["values"], made["answers"], list(made["refused"])
+        self.before = made["facts"]
         self.at = R.planes(self.family, self.standards, self.values)
         locks, rest = [], []
         for what, i, how in made["kept"]:
@@ -2308,7 +2392,10 @@ class Build(object):
 
     def check_open(self, gone, rest):
         """everything the recipe says about the open family, then every test size, with Revit doing the swapping."""
-        faults, first = list(rest), self.family["types"][0]["name"]
+        self.check_parts()
+        now, first = self.facts(), self.family["types"][0]["name"]
+        faults = list(rest) + [u"%s was %s when it was built, and is now %s." % (
+            what, was, now.get(what)) for what, was in sorted(self.before.items()) if now.get(what) != was]
         types = dict((name_of(t), t) for t in self.fm.Types)
         want = sorted(t["name"] for t in self.family["types"])
         if sorted(types) != want:

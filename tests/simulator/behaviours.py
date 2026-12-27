@@ -1329,7 +1329,15 @@ def _(sim, e, vis):
     sim.rec(e).visibility = dict((k, v) for k, v in vis.__dict__.items() if k.startswith("_IsShown"))
 
 
-@rule("call", "SymbolicCurve.GetVisibility", label="reference")
+rule("get", "SymbolicCurve.IsDrawnInForeground", label="reference")(lambda sim, e: getattr(sim.rec(e), "foreground", False))
+
+
+@rule("set", "SymbolicCurve.IsDrawnInForeground", label="reference", edits=True)
+def _(sim, e, v):
+    sim.rec(e).foreground = v
+
+
+@rule("call", "SymbolicCurve.GetVisibility", "GenericForm.GetVisibility", label="reference")
 def _(sim, e):
     return sim.make("FamilyElementVisibility", **(sim.rec(e).visibility or {}))
 
