@@ -1,0 +1,335 @@
+# -*- coding: utf-8 -*-
+"""The keynote Excel: read it closed, and change single cells of it through the Excel on this computer.
+
+    read(path) -> Book                 sheet, rows with their row numbers. Reads the file itself, so Excel isn't needed
+    save(path, sheet, changes, ...)    backup, open, check nobody changed those rows, write, read back, save
+
+Excel makes the change, as if someone typed it, so the macro, the folding, the formats and the formulas stay. It is a
+hidden Excel of our own. One that someone has open is never touched, so a workbook that is open anywhere is refused.
+
+Revit 2025 runs on .NET 8, which has no Marshal.GetActiveObject and can't load Excel's interop library by name. So
+every call goes by name through Type.InvokeMember, in English, which needs neither.
+  https://learn.microsoft.com/office/client-developer/outlook/pia/using-late-binding-if-depending-on-multiple-versions-of-outlook
+  https://learn.microsoft.com/office/vba/api/excel.application.automationsecurity   (3: no macro runs while we work)
+"""
+import os
+import re
+import shutil
+import time
+import zipfile
+from xml.etree import ElementTree as ET
+
+import poche_keynotes as K
+import poche_xlsx as X
+
+LETTERS = {1: u"A", 2: u"B", 3: u"C"}
+NO_MACROS, SHIFT_DOWN = 3, -4121
+BACKUPS = u"Keynote backups"
+
+
+class Stop(Exception):
+    """nothing was changed, and the words say why."""
+
+
+# ---- read, without Excel ------------------------------------------------------------------
+class Book(object):
+    def __init__(self, sheet, rows, written=u""):
+        self.sheet, self.rows, self.written = sheet, rows, written     # written: fingerprint of the last text file
+
+
+def _grid(xml, shared):
+    """{row number: {column: text}} of one sheet."""
+    out = {}
+    for row in ET.fromstring(xml).iter("{%s}row" % X.NS):
+        cells = {}
+        for c in row.findall("{%s}c" % X.NS):
+            v, kind = c.find("{%s}v" % X.NS), c.get("t")
+            if kind == "inlineStr":
+                cells[X._col_index(c.get("r"))] = X._text(c.find("{%s}is" % X.NS))
+            elif v is not None and v.text is not None:
+                cells[X._col_index(c.get("r"))] = shared[int(v.text)] if kind == "s" else X._u(v.text)
+        out[int(row.get("r"))] = cells
+    return out
+
+
+def _shared(root):
+    """the texts, without the reading aids that Excel adds to some languages."""
+    return [u"".join(X._u(t.text) for t in si.iter("{%s}t" % X.NS)) for si in root.findall("{%s}si" % X.NS)]
+
+
+def read(path):
+    z = zipfile.ZipFile(path, "r")
+    try:
+        shared = _shared(ET.fromstring(z.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in z.namelist() else []
+        links = dict((r.get("Id"), r.get("Target")) for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")))
+        best, written = None, u""
+        for sheet in ET.fromstring(z.read("xl/workbook.xml")).findall("{%s}sheets/{%s}sheet" % (X.NS, X.NS)):
+            target = links.get(sheet.get("{%s}id" % X.RNS), u"").lstrip("/")
+            target = target if target.startswith("xl/") else "xl/" + target
+            if target not in z.namelist():
+                continue
+            name, grid = X._u(sheet.get("name")), _grid(z.read(target), shared)
+            if name == u"Settings":
+                written = grid.get(1, {}).get(1, u"")
+            if sheet.get("state") in ("hidden", "veryHidden"):
+                continue
+            rows = K.listed([K.Row(c.get(0), c.get(1), c.get(2), n) for n, c in sorted(grid.items())])
+            codes = set(r.code for r in rows)
+            score = len([r for r in rows if r.under and r.under in codes])
+            if score and (best is None or score > best[0]):          # the first of two equal ones: the list itself
+                best = score, name, rows
+    finally:
+        z.close()
+    if best is None:
+        raise Stop(u"No sheet in this Excel has a code, a note and the title it belongs to in its first three columns.")
+    return Book(best[1], best[2], written)
+
+
+# ---- Excel, by name -----------------------------------------------------------------------
+class Com(object):
+    """one of Excel's objects. get, put and call take the names in Excel's own reference."""
+    def __init__(self, thing, kept):
+        self.thing, self.kept = thing, kept
+        kept.append(thing)
+
+    def _do(self, name, how, values):
+        from System import Array, Object
+        from System.Globalization import CultureInfo
+        from System.Reflection import BindingFlags, TargetInvocationException
+        from System.Runtime.InteropServices import Marshal
+        for turn in range(40):
+            try:
+                out = Object.GetType(self.thing).InvokeMember(
+                    name, getattr(BindingFlags, how), None, self.thing, Array[Object](list(values)), None,
+                    CultureInfo("en-US"), None)
+                return Com(out, self.kept) if out is not None and Marshal.IsComObject(out) else out
+            except TargetInvocationException as ex:
+                inner = ex.InnerException or ex
+                if turn < 39 and inner.HResult & 0xFFFFFFFF in (0x80010001, 0x8001010A):   # busy: ask again
+                    time.sleep(0.25)
+                    continue
+                raise Exception(u"Excel, %s: %s" % (name, inner.Message))
+
+    def get(self, name, *values):
+        return self._do(name, "GetProperty", values)
+
+    def put(self, name, value):
+        self._do(name, "SetProperty", (value,))
+
+    def call(self, name, *values):
+        return self._do(name, "InvokeMethod", values)
+
+
+def start_excel(kept):
+    from System import Activator, Type
+    kind = Type.GetTypeFromProgID("Excel.Application")
+    if kind is None:
+        raise Stop(u"Excel isn't installed on this computer, so Poché can't change the Excel file.")
+    return Com(Activator.CreateInstance(kind), kept)
+
+
+def _nothing():
+    from System import Type
+    return Type.Missing
+
+
+def let_go(kept):
+    """gives every object back, or the hidden Excel would stay open."""
+    from System import GC
+    from System.Runtime.InteropServices import Marshal
+    for thing in reversed(kept):
+        try:
+            if Marshal.IsComObject(thing):
+                Marshal.FinalReleaseComObject(thing)
+        except Exception:
+            continue
+    del kept[:]
+    GC.Collect()
+    GC.WaitForPendingFinalizers()
+
+
+# ---- files ----------------------------------------------------------------------------------
+def busy(path):
+    """None when nobody has the file open, else who does as far as Excel says: a name, or an empty text."""
+    try:
+        with open(path, "r+b"):
+            pass
+        locked = False
+    except (IOError, OSError):
+        locked = True
+    note = os.path.join(os.path.dirname(path), u"~$" + os.path.basename(path))
+    if not locked and not os.path.isfile(note):
+        return None
+    try:
+        with open(note, "rb") as f:
+            data = bytearray(f.read(55))
+        name = bytes(data[1:1 + data[0]]).decode("cp1252").strip()
+    except Exception:
+        name = u""
+    return name if locked or name else None
+
+
+def back_up(path):
+    """a copy in the folder beside the file. Returns where."""
+    folder = os.path.join(os.path.dirname(path), BACKUPS)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    name, kind = os.path.splitext(os.path.basename(path))
+    stamp, n = time.strftime("%Y-%m-%d %H-%M-%S"), 1
+    to = os.path.join(folder, u"%s %s%s" % (name, stamp, kind))
+    while os.path.exists(to):
+        n += 1
+        to = os.path.join(folder, u"%s %s (%d)%s" % (name, stamp, n, kind))
+    shutil.copyfile(path, to)
+    return to
+
+
+def write_text(path, text_file):
+    """beside the old file first and read back, so a failure never leaves half a file."""
+    draft, data = path + u".new", text_file.data()
+    with open(draft, "wb") as f:
+        f.write(data)
+    with open(draft, "rb") as f:
+        if f.read() != data:
+            raise Exception(u"the new text file did not read back the same")
+    shutil.copyfile(draft, path)
+    os.remove(draft)
+
+
+# ---- change the Excel -------------------------------------------------------------------------
+def _value(v):
+    if v is None:
+        return u""
+    if isinstance(v, bool):
+        return u"TRUE" if v else u"FALSE"
+    if isinstance(v, float):
+        return u"%d" % v if v == int(v) else u"%s" % v
+    return u"#ERROR" if isinstance(v, int) else u"%s" % v              # Excel hands an error over as a whole number
+
+
+def _rows(sheet):
+    used = sheet.get("UsedRange")
+    last = used.get("Row") + used.get("Rows").get("Count") - 1
+    cells = sheet.get("Range", u"A1:C%d" % max(last, 2)).get("Value2")
+    return K.listed([K.Row(*([_value(cells.GetValue(r, c)) for c in (1, 2, 3)] + [r])) for r in range(1, max(last, 2) + 1)])
+
+
+def _put(sheet, row, column, text):
+    cell = sheet.get("Range", u"%s%d" % (LETTERS[column], row))
+    if text == u"":
+        cell.call("ClearContents")
+        return
+    if cell.get("NumberFormat") != u"@":
+        if column != 2:
+            cell.put("NumberFormat", u"@")                           # or 05049 would lose its zero
+        elif text[0] in u"=+-@'" or re.match(u"^[0-9./: -]+%?$", text):
+            text = u"'" + text                                       # or Excel would read a formula, a number or a date
+    cell.put("Value2", text)
+
+
+def _insert(sheet, after, values, like):
+    """a new row that looks like the note in row like, with its formulas."""
+    row = after + 1
+    sheet.get("Range", u"%d:%d" % (row, row)).call("Insert", SHIFT_DOWN)
+    like = like + 1 if like >= row else like
+    sheet.get("Range", u"%d:%d" % (like, like)).call("Copy", sheet.get("Range", u"%d:%d" % (row, row)).thing)
+    level = sheet.get("Range", u"%d:%d" % (like, like)).get("OutlineLevel")
+    sheet.get("Range", u"%d:%d" % (row, row)).put("OutlineLevel", level)
+    used = sheet.get("UsedRange")
+    for column in range(4, used.get("Column") + used.get("Columns").get("Count")):
+        cell = sheet.get("Range", u"%s%d" % (X.col_letter(column - 1), row))
+        if not cell.get("HasFormula"):
+            cell.call("ClearContents")                               # a remark beside the other note isn't ours to copy
+    for column, text in enumerate(values, 1):
+        _put(sheet, row, column, text)
+
+
+class Saved(object):
+    """what happened: conflicts (then nothing was written), the backup, the rows as they are in the Excel now."""
+    def __init__(self):
+        self.conflicts, self.backup, self.rows = [], None, []
+
+
+def save(path, sheet, changes, written=None, start=start_excel, release=let_go, missing=_nothing):
+    """puts the changes in the Excel. written: the fingerprint of the text file, when that is written right after."""
+    who = busy(path)
+    if who is not None:
+        raise Stop(u"The Excel is open%s, or it can only be read. Save and close it there, then try again."
+                   % (u" (%s)" % who if who else u""))
+    out, kept, app, book = Saved(), [], None, None
+    try:
+        app = start(kept)
+        app.put("Visible", False)
+        app.put("DisplayAlerts", False)
+        app.put("EnableEvents", False)
+        app.put("AutomationSecurity", NO_MACROS)
+        no = missing()
+        # file, links, read only, format, password, write password, ignore "read only recommended", ..., tell me later
+        book = app.get("Workbooks").call("Open", path, 0, False, no, u"", u"", True, no, no, no, False)
+        if book.get("ReadOnly"):
+            raise Stop(u"Excel could only open the file to read, so someone else is using it. Nothing was changed.")
+        tab = book.get("Worksheets").get("Item", sheet)
+        if tab.get("ProtectContents"):
+            raise Stop(u"The sheet %s is protected, so nothing was changed." % sheet)
+        rows = _rows(tab)
+        plan = K.plan(rows, changes)
+        out.conflicts, out.rows = plan.conflicts, rows
+        if plan.conflicts:
+            return out
+        out.backup = back_up(path)
+        for row, column, text in plan.sets:
+            _put(tab, row, column, text)
+        parents = K.titles(rows)
+        notes = [r.place for r in rows if r.under and r.code not in parents]
+        for after, values in plan.inserts:
+            near = min(notes, key=lambda n: abs(n - after)) if notes else after
+            _insert(tab, after, values, near)
+            notes = [n + 1 if n > after else n for n in notes]
+        out.rows = _rows(tab)
+        wrong = _missed(out.rows, changes)
+        if wrong or len([r for r in out.rows if r.text]) != _expected(rows, changes):
+            raise Exception(u"the Excel did not read back as it should%s, so it was not saved"
+                            % (u" (%s)" % wrong if wrong else u""))
+        if written:
+            _remember(book, written)
+        book.call("Save")
+        if not book.get("Saved"):
+            raise Exception(u"Excel didn't save the file")
+        return out
+    finally:
+        for thing, name, values in ((book, "Close", (False,)), (app, "Quit", ())):
+            try:
+                if thing is not None:
+                    thing.call(name, *values)
+            except Exception:
+                continue
+        book = app = tab = None
+        release(kept)
+
+
+def _missed(rows, changes):
+    now = dict((r.code, r) for r in reversed(rows))
+    for c in changes:
+        there = now.get(c.code)
+        theirs = (there.text, there.under) if there is not None and there.text else None
+        if theirs != c.now:
+            return c.code
+    return None
+
+
+def _expected(rows, changes):
+    return len([r for r in rows if r.text]) + len([c for c in changes if c.kind == K.ADDED]) \
+        - len([c for c in changes if c.kind == K.REMOVED])
+
+
+def _remember(book, written):
+    """the button in our own Excel compares this to tell whether someone else changed the text file."""
+    sheets = book.get("Worksheets")
+    names = [sheets.get("Item", i).get("Name") for i in range(1, sheets.get("Count") + 1)]
+    if u"Settings" not in names:
+        return
+    tab = sheets.get("Item", u"Settings")
+    if tab.get("Range", u"A1").get("Value2") == u"Last text file written":
+        tab.get("Range", u"B1").put("NumberFormat", u"@")
+        tab.get("Range", u"B1").put("Value2", written)
+        tab.get("Range", u"B3").put("Value2", time.strftime("%Y-%m-%d %H:%M"))
