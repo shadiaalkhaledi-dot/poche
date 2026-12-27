@@ -395,6 +395,25 @@ r = bolts(second_arc)
 assert fine(r) and [m for m in r["log"] if m["what"].startswith("One of the circle's 2 arcs was refused")] and not r["without"], report.as_text(r)
 r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else None)
 assert [x["id"] for x in r["without"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
+# when it keeps the family, Revit takes out one of the two locks on every centre: no lock is lost, and the page says nothing
+def one_each(state):
+    seen, gone = set(), 0
+    for d in [d for d in state.all("Dimension") if getattr(d, "locked", False)]:
+        key = repr(sorted(r[:3] for r in d.refs)) if [r for r in d.refs if r[0] == "centre"] else None
+        if key in seen:
+            state.remove(d.id)
+            gone += 1
+        elif key:
+            seen.add(key)
+    return gone
+real, M.drop_doubles = M.drop_doubles, one_each
+try:
+    r = bolts(None)
+finally:
+    M.drop_doubles = real
+assert fine(r) and len(r["dropped"]["doubles"]) == 4 and not r["dropped"]["locks"] and not r["dropped"]["not judged"], report.as_text(r)
+assert "took out 4 locks that it had twice" in report.as_text(r) and "took out" not in poche_family_page.page(
+    dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
 
 # ---- 5b3. 2D: lines between planes, a sloped one, a nested part, a tick and detail levels
@@ -609,7 +628,7 @@ lined = sample_recipe.outlined_drawing()
 drawn_as = lambda r: dict(line.split(", drawn as ") for line in r["outlines"])
 ring = build_family.build(lined, standards, "DET_Sample Square")
 assert fine(ring[0]) and not ring[0]["refused"] and drawn_as(ring[0]) == {"Tube Wall": "Sample Cut"}, report.as_text(ring[0])
-assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "sizes": len(ring[0]["cases"]), "of": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
+assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "doubles": [], "sizes": len(ring[0]["cases"]), "of": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
 
 
 def draw_lined(prepare=None):
@@ -1102,13 +1121,14 @@ def stubborn(mode):
             for i, old in was.items():
                 e = state.elements[i]
                 far = abs(e.point[2] - old[2]) * 304.8
-                if far > 1 and testing[0] > 1 and (mode == "never" or mode == "asked twice" and not seen.get(i) or mode == "two steps" and far > 60):
+                if far > 1 and testing[0] > 1 and (mode == "never" or mode in ("asked twice", "only before") and not seen.get(i) or mode == "two steps" and far > 60):
                     e.point, seen[i] = old, True
                 else:
                     seen[i] = False
         M.regenerate = regenerate
         undo.append(lambda: setattr(M, "regenerate", real))
-        sim.deny = lambda member, args: testing.__setitem__(0, testing[0] + (member == "FamilyManager.NewType"))
+        sim.deny = lambda member, args: testing.__setitem__(0, 0 if member == "Transaction.Commit" and mode == "only before" else
+                                                            testing[0] + (member == "FamilyManager.NewType"))
     testing, undo = [0], []                          # the second type is made last, so the tests start after it
     try:
         return build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)], prepare=prepare)[0]
@@ -1118,11 +1138,24 @@ def stubborn(mode):
 
 
 usual = build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)])[0]
-r = stubborn("asked twice")
+r = stubborn("only before")                         # right at once after Revit kept the family: a pass, and the report names it
+assert fine(r) and r["late"] and not r["look"] and not [l for l in r["late"] if l["kept"]], report.as_text(r)
+assert "it was right at once" in report.as_text(r)
+top = poche_family_page.page(dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
+assert "Something was right only when Revit was asked twice" in top and "right at once" in top and " mm" in top and "Look at" in top
+r = stubborn("asked twice")                         # late in the kept family too: a person looks, and then locks and saves
 assert fine(r) and r["late"] and "NOT HELD" in r["late"][0]["first"], report.as_text(r)
+seen = report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"])
+assert seen["result"] == "INCOMPLETE" and seen["look"] == r["late"] and all(l["kept"] for l in r["late"]), seen["look"]
+seen["to_lock"] = r["to_lock"]
+words = poche_family_run.summary({"report": seen, "file": "r.json", "catalog": None, "problems": []}, recipe, panel["name"])
+assert "asked twice, so look at them first" in words[0] and words[1][0].startswith("Look at the") and "Tick Lock" in words[1][1] and "save it as" in words[1][2], words
+top = poche_family_page.page(seen, "GEN", words[0], words[1]).split("click a line to open it")[0]
+assert "1 step left" in top and "before you save" in top and "Then set it back: " in top and "Tick Lock beside these" in top and "What went wrong" not in top, top
+assert "isn't ready" not in top and "LOOK AT" in report.as_text(seen)
+assert report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"], refused=[{"error": "No."}])["look"] == []
 assert [l["tests"] for l in r["locks"]] == [l["tests"] for l in usual["locks"]] and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual["cases"]]
 assert "CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE" in report.as_text(r)
-assert "Type one of them in Family Types" in poche_family_page.page(dict(r, result="PASS"), "GEN", "", [])
 for mode, words in (("two steps", True), ("never", False)):
     r = stubborn(mode)
     bad = [c for c in r["cases"] if c["faults"]]

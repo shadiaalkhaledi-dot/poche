@@ -182,9 +182,11 @@ class Build(object):
         self.by_hand = False                         # True once a person has tied the parts, so Revit has to do the swapping
         self.learned = []                            # answers from Revit worth keeping, as in poche_family_settle
         self.outlines = []                           # what Revit says of each fill's own outline
+        self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
         self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
-        self.late = []                               # sizes that came right only when Revit was asked twice: {"name", "first"}
+        self.late = []                               # sizes that came right only when Revit was asked twice, see came_late()
+        self.after_commit = False                    # True while an open family is tested that Revit has kept already
         self.sketched = {}                           # {element id as text: name} of the lines in a fill's sketch
         self.layers = sorted(set(x.get("front", 0) for key in ("fills", "lines", "nested") for x in self.family.get(key, []))) or [0]
         self.layer = self.layers[0]                  # the one being made: the lowest number lies at the back
@@ -1771,6 +1773,7 @@ class Build(object):
         that was seen (2026-12-25) they look like doubles: its lines met at their corners, so the other locks already held each
         corner. A lock that never has to move can't be judged this way, so it is named apart. Gives the faults."""
         first, rows = self.held, []
+        self.after_commit = True
         change = DB.Transaction(self.doc, "Poche: test again")
         change.Start()
         try:
@@ -1785,7 +1788,7 @@ class Build(object):
         if left:
             raise BuildError(u"The last test could not be undone.")
         self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
-                        "sizes": len([c for c in rows if not c.get("skipped")]), "of": len(rows)}
+                        "doubles": self.doubles, "sizes": len([c for c in rows if not c.get("skipped")]), "of": len(rows)}
         known = dict((c["name"], c["faults"]) for c in self.cases)       # what was off before doesn't have to be said twice
         return [u"%s: %s" % (c["name"], f) for c in rows for f in c["faults"] if f not in known.get(c["name"], [])]
 
@@ -1826,7 +1829,12 @@ class Build(object):
                 before = copy.deepcopy(self.held)
                 self.measure(case, row, table)
                 if row["faults"] and len([c for c in rows if c["faults"]]) <= LOOK_AGAIN:
-                    self.look_again(case, row, table, before)
+                    try:
+                        self.look_again(case, row, table, before)
+                    except Exception as ex:          # the size was built and measured: its faults stand
+                        if own_mistake(ex):
+                            raise
+                        row["faults"].append(u"Looking at this size a second time failed: " + first_line(ex))
             except Exception as ex:
                 if own_mistake(ex):
                     raise
@@ -1845,7 +1853,8 @@ class Build(object):
     def look_again(self, case, row, table, before):
         """a size with faults is measured again after asking Revit twice, then after going there in two steps. On 2026-12-26 a
         nested part stayed behind when its Y plane moved alone, and followed when X, Y and Z moved together. Right after asking
-        twice counts as right, and is named. Right only in two steps stays a fault, because a person types a size in one step."""
+        twice is no fault, but it is named, see came_late(). Right only in two steps from the usual size stays a fault, because
+        a person types a size in one step."""
         def try_now():
             self.doc.Regenerate()
             now, first = {"name": case["name"], "numbers": {}, "faults": []}, self.held
@@ -1857,20 +1866,34 @@ class Build(object):
             return now, after
         now, after = try_now()
         if not now["faults"]:
-            if case["name"] not in [l["name"] for l in self.late]:      # the sizes are tested twice
-                self.late.append({"name": case["name"], "first": row["faults"][0]})
+            self.came_late(case, row["faults"][0])
             row.update(now)
             self.held = after
             return
         usual = R.values(self.recipe, self.family, case["type"])
-        moved = [n for n in sorted(case["set"]) if self.kinds[n] == u"length" and n in usual]
-        for part in (0.5, 1.0):
+        moved = [n for n in sorted(case["set"]) if self.kinds[n] in (u"length", u"angle") and n in usual]
+        if not moved:
+            return
+        for part in (0.0, 0.5, 1.0):                 # the usual size first, as when a person types it
             for name in moved:
                 self.set(name, usual[name] + (case["set"][name] - usual[name]) * part)
             if part < 1:
                 self.doc.Regenerate()
-        if moved and not try_now()[0]["faults"]:
+        if not try_now()[0]["faults"]:
             row["faults"].append(u"It came right when the size was reached in two steps.")
+
+    def came_late(self, case, first):
+        """write down a size that was right only when Revit was asked twice, and what a person types to see it. The sizes are
+        tested before and after Revit keeps the family. "kept" = it was late in the kept family too, and then nobody but a
+        person can say what typing it does."""
+        for l in self.late:
+            if l["name"] == case["name"]:
+                l["kept"] = l["kept"] or self.after_commit
+                return
+        usual, own = R.values(self.recipe, self.family, case["type"]), dict((p["name"], p) for p in self.family["parameters"])
+        self.late.append({"name": case["name"], "first": first, "kept": self.after_commit, "type": case["type"], "sizes": [
+            {"parameter": n, "kind": self.kinds[n], "value": case["set"][n], "usual": usual.get(n), "fixed": bool(own[n].get("locked"))}
+            for n in sorted(case["set"])]})
 
     def measure(self, case, row, table):
         """every number the format names for one case, and a fault for each that is off."""
@@ -2137,6 +2160,7 @@ class Build(object):
 
     def take_over(self, made):
         """find everything again. Gives the locks and dimensions that are gone, as lost() does."""
+        self.after_commit = True
         self.start(1, u"the open family")
         for p in self.family["parameters"]:
             self.params[p["name"]], self.kinds[p["name"]] = self.fm.get_Parameter(p["name"]), p["kind"]
@@ -2161,8 +2185,20 @@ class Build(object):
                 locks.append((what, u"%s is gone." % what))
             else:
                 rest.append(u"%s is gone." % what)
-        more = lost(self.kept)
-        return locks + more[0], rest + more[1]
+        more = self.lost()
+        there = [what for what, _, _ in self.kept]
+        self.doubles += [what for what, _ in locks if what in there]
+        return [x for x in locks if x[0] not in there] + more[0], rest + more[1]
+
+    def lost(self):
+        """what is gone, as lost() gives it. A circle's centre has a lock on each of its arcs: one that is gone while another
+        still holds is no loss. It is named in the report and not looked for again."""
+        locks, rest = lost(self.kept)
+        gone = [what for what, _ in locks]
+        held = set(what for what, _, how in self.kept if how == u"lock" and gone.count(what) < len([k for k in self.kept if k[0] == what]))
+        self.doubles += [what for what in gone if what in held]
+        self.kept = [k for k in self.kept if k[0] not in held or not lost([k])[0]]
+        return [x for x in locks if x[0] not in held], rest
 
     def untied(self):
         """names of the placed parts that stay as they are when their parameter picks another family."""
@@ -2201,9 +2237,9 @@ class Build(object):
         if not faults:
             self.test(self.free_fixed_sizes())
             still = [u"Lock " + l for l, row in self.held.items() if not row["moved"]]
-            if gone:
+            if gone or self.doubles:
                 self.dropped = {"locks": [what for what, _ in gone], "not judged": [what for what, _ in gone if what in still],
-                                "sizes": len([c for c in self.cases if not c.get("skipped")]), "of": len(self.cases)}
+                                "doubles": self.doubles, "sizes": len([c for c in self.cases if not c.get("skipped")]), "of": len(self.cases)}
         if faults or gone and [c for c in self.cases if c["faults"]]:
             self.cases = self.cases + [{"name": u"the open family", "numbers": {}, "faults": faults + [wrong for _, wrong in gone]}]
 
@@ -2339,7 +2375,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             b.start(13, u"keeping the changes")
             if change.Commit() != DB.TransactionStatus.Committed:
                 raise BuildError(u"Revit didn't keep the changes. %s" % u" ".join(m["text"] for m in b.said if m["error"]))
-            gone, rest = lost(b.kept)
+            gone, rest = b.lost()
             after = {"name": u"after Revit kept the changes", "numbers": {}, "faults": [wrong for _, wrong in gone] + rest}
             before = b.cases
             if after["faults"]:                      # in the report already now, in case the last test stops
@@ -2409,10 +2445,9 @@ def report_on(b, broke, where, name, when, versions, about, by_hand):
     versions = dict(versions or {}, engine=VERSION)
     r = report.make_report(where, name, when, versions, broke, b.refused + b.stopped if b else [], b.log if b else [],
                            b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in R.locks(b.family)]
-                           if b and b.held else [], by_hand=by_hand)
+                           if b and b.held else [], by_hand=by_hand, late=b.late if b else [])
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None
-    r["late"] = b.late if b else []
     r["without"] = b.without if b else []
     r["to_lock"] = [{"group": g, "names": names} for g, names in R.to_lock(b.family)] if b else []
     r["outlines"] = b.outlines if b else []

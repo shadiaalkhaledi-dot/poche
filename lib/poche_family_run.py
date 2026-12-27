@@ -277,7 +277,7 @@ def summary(done, recipe, name):
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return (u"Nothing was tested yet. Still to tie: %s." % u"; ".join(left) if checked else
                 u"Revit built it, and all %d test sizes passed. One step is left for you." % len(cases)), steps
-    if r["result"] != report.PASSED:
+    if r["result"] != report.PASSED and not r.get("look"):
         steps.insert(0, u"Don't use it in a project yet.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
@@ -291,12 +291,16 @@ def summary(done, recipe, name):
     ticks = sum(len(names) for _, names in report.to_tick(r))
     if ticks:
         steps.insert(0, u"Tick Lock beside the %s listed above." % (u"parameter" if ticks == 1 else u"%d parameters" % ticks))
+    if r.get("look"):
+        steps.insert(0, u"Look at the %s named above first. Go on only if every part followed." % (
+            u"size" if len(r["look"]) == 1 else u"%d sizes" % len(r["look"])))
     if done["catalog"]:
         steps.insert(len(steps) - 1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
     for f in after(recipe, name):
         steps.append(u"Next: open a new %s, load %s, and build %s." % (f["template"], u" and ".join(needs(f)), f["name"]))
-    return u"%s, and all %d test sizes passed." % (
-        u"%s swaps its parts" % u" and ".join(p["name"] for p in R.swaps(R.family_of(recipe, name))) if checked else u"Revit built it", len(cases)), steps
+    return u"%s, and all %d test sizes passed.%s" % (
+        u"%s swaps its parts" % u" and ".join(p["name"] for p in R.swaps(R.family_of(recipe, name))) if checked else u"Revit built it", len(cases),
+        u" At %d of them Revit had to be asked twice, so look at them first." % len(r["look"]) if r.get("look") else u""), steps
 
 
 def left_open(r):

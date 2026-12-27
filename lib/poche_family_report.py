@@ -49,26 +49,57 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=(), locks=(), unproven=(), by_hand=()):
+                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=()):
     """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
     case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
     "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. by_hand = parts that a person
-    still has to tie to a family type parameter, see hand_step. The result is worked out here, so neither side can call a
+    still has to tie to a family type parameter, see hand_step. late = sizes that were right only when Revit was asked twice.
+    When that is all that keeps a run from passing, they are in "look" too, and a person looks at them. The result is worked out here, so neither side can call a
     run better than it was."""
-    faults = [c for c in cases if c.get("faults")]
+    faults, look = [c for c in cases if c.get("faults")], [l for l in late if l.get("kept")]
     if broke:
         result = BROKE
     elif faults:
         result = FAILED
     elif where != "revit":
-        result = INCOMPLETE if not_known or by_hand else CLEAN      # the simulator never says PASS
+        result = INCOMPLETE if not_known or by_hand or look else CLEAN      # the simulator never says PASS
     else:
         whole = cases and not refused and not by_hand and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
-        result = PASSED if whole else INCOMPLETE
+        result = PASSED if whole and not look else INCOMPLETE
+        look = look if whole else []
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
             "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
-            "output": [text_of(o) for o in output], "by_hand": list(by_hand)}
+            "output": [text_of(o) for o in output], "by_hand": list(by_hand),
+            "late": list(late), "look": look if result == INCOMPLETE and not by_hand else []}
+
+
+def typed(l, which=u"value"):
+    """what a person types for a size of "late", such as "Plate Height 160 mm". which = "usual" for the way back."""
+    out = []
+    for s in l.get("sizes") or []:
+        v = s[which]
+        if s["kind"] == u"yesno":
+            out.append(u"%s %s" % (s["parameter"], u"ticked" if v else u"not ticked"))
+        elif v is not None:
+            out.append(u"%s %s%s" % (s["parameter"], (u"%.3f" % v).rstrip(u"0").rstrip(u"."),
+                                     {u"length": u" mm", u"angle": u"\u00b0"}.get(s["kind"], u"")))
+    return u", ".join(out)
+
+
+def look_step(r):
+    """[(title, lines)] of the sizes a person looks at before the family is saved."""
+    late = r.get("look") or []
+    if not late:
+        return []
+    lines = [u"Click Create > Family Types and move the window aside, so you see the 3D view."]
+    for l in late:
+        fixed = [s["parameter"] for s in l["sizes"] if s["fixed"]]
+        lines.append(u"Pick the type %s%s, then click Apply. Look whether every part follows.%s%s" % (
+            l["type"], u" and set " + typed(l) if l["sizes"] else u"", u" Then set it back: %s." % typed(l, u"usual") if l["sizes"] else u"",
+            u" %s has a fixed size as its formula. Clear it first, and put it back after." % u" and ".join(fixed) if fixed else u""))
+    return [(u"Look at %s before you save" % (u"one size" if len(late) == 1 else u"%d sizes" % len(late)), lines + [
+        u"If a part stays behind, close the family without saving, and say which one."])]
 
 
 def hand_step(r):
@@ -111,8 +142,9 @@ NOT_YET = u"Don't tick Lock beside any parameter yet. This family isn't ready."
 
 
 def to_tick(r):
-    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed."""
-    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED else []
+    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed, or
+    when a look at a few sizes is all that is left."""
+    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED or r.get("look") else []
 
 
 def as_text(r):
@@ -145,7 +177,7 @@ def all_lines(r):
                                                            r["recipe"].get("family")))
     if r.get("standards") and r["standards"]["written"] != r["standards"]["built"]:
         out.append(u"Written for standards version %(written)s, built with version %(built)s" % r["standards"])
-    for title, lines in hand_step(r):
+    for title, lines in hand_step(r) + look_step(r):
         out += [u"", title.upper()] + [u"%d. %s" % (i + 1, line) for i, line in enumerate(lines)]
     b = r["break"]
     if to_tick(r):
@@ -218,7 +250,9 @@ def all_lines(r):
         out += [u"- %s: %s" % (l["id"], l["why"]) for l in r["without"]]
     if r.get("late"):
         out += [u"", u"CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE (%d)" % len(r["late"])]
-        out += [u"- %s. First: %s" % (l["name"], l["first"]) for l in r["late"]]
+        out += [u"- %s%s. First: %s%s" % (l["name"], u" (%s)" % typed(l) if typed(l) else u"", l["first"], u"" if "kept" not in l else
+                                          u" It was late again after Revit kept the family." if l["kept"] else
+                                          u" After Revit kept the family it was right at once.") for l in r["late"]]
     if r.get("dropped"):
         d = dict({"of": r["dropped"]["sizes"]}, **r["dropped"])      # engine 8 didn't write "of"
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
@@ -229,6 +263,8 @@ def all_lines(r):
             judged = len(d["locks"]) - len(d["not judged"])
             if judged and not [c for c in r["cases"] if c.get("faults")]:
                 out.append(u"- %d of them had to move in the tests, and their parts still did. So something else still holds them." % judged)
+        if d.get("doubles"):
+            out.append(u"- Revit took out %d locks that it had twice. The other one is still there: %s" % (len(d["doubles"]), u", ".join(d["doubles"])))
         if d["not judged"]:
             out.append(u"- NOT JUDGED, because their planes never move in the tests: " + u", ".join(d["not judged"]))
     if r.get("unused"):
