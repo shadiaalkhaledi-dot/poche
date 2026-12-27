@@ -57,6 +57,26 @@ def changes(rows):
     return [c for c in (r.change() for r in rows) if c]
 
 
+def differences(rows, wanted):
+    """[Change] that makes the first list say what the second one says. A code that is used twice counts once."""
+    old, new = {}, {}
+    for into, all_rows in ((old, rows), (new, wanted)):
+        for r in all_rows:
+            if r.code and r.text and not r.gone:
+                into.setdefault(r.code, r)
+    out, seen = [], set()
+    for r in wanted:
+        if r.code in new and r.code not in seen:
+            seen.add(r.code)
+            now, was = new[r.code], old.get(r.code)
+            if was is None:
+                out.append(Change(ADDED, r.code, None, (now.text, now.under)))
+            elif (was.text, was.under) != (now.text, now.under):
+                out.append(Change(CHANGED, r.code, (was.text, was.under), (now.text, now.under)))
+    gone = [r for r in rows if r.code in old and r.code not in new and old[r.code] is r]
+    return out + [Change(REMOVED, r.code, (r.text, r.under), None) for r in gone]
+
+
 # ---- the list ---------------------------------------------------------------------------
 def listed(rows):
     """without what stands above the list: a heading, instructions, a project name. The list starts at the first
@@ -366,8 +386,13 @@ def words(text):
     return re.findall(u"[A-Z0-9]+", text.upper())
 
 
+_KNOWN = {}
+
+
 def _stems(text):
-    return set(re.sub(u"(ED|S)$", u"", w) for w in words(text) if w not in SMALL)
+    if text not in _KNOWN:                                      # asked again for every note at every letter typed
+        _KNOWN[text] = set(re.sub(u"(ED|S)$", u"", w) for w in words(text) if w not in SMALL)
+    return _KNOWN[text]
 
 
 def closeness(a, b):

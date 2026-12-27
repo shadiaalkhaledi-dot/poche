@@ -25,6 +25,7 @@ import poche_xlsx as X
 LETTERS = {1: u"A", 2: u"B", 3: u"C"}
 NO_MACROS, SHIFT_DOWN = 3, -4121
 BACKUPS = u"Keynote backups"
+WAY = 1                    # raise it when the steps in save() change, so every computer tries them on a copy again
 
 
 class Stop(Exception):
@@ -33,8 +34,9 @@ class Stop(Exception):
 
 # ---- read, without Excel ------------------------------------------------------------------
 class Book(object):
-    def __init__(self, sheet, rows, written=u""):
-        self.sheet, self.rows, self.written = sheet, rows, written     # written: fingerprint of the last text file
+    def __init__(self, sheet, rows, written=u"", text=u""):
+        # written: fingerprint of the last text file, text: where the button in the Excel puts it
+        self.sheet, self.rows, self.written, self.text = sheet, rows, written, text
 
 
 def _grid(xml, shared):
@@ -62,7 +64,7 @@ def read(path):
     try:
         shared = _shared(ET.fromstring(z.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in z.namelist() else []
         links = dict((r.get("Id"), r.get("Target")) for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels")))
-        best, written = None, u""
+        best, written, text = None, u"", u""
         for sheet in ET.fromstring(z.read("xl/workbook.xml")).findall("{%s}sheets/{%s}sheet" % (X.NS, X.NS)):
             target = links.get(sheet.get("{%s}id" % X.RNS), u"").lstrip("/")
             target = target if target.startswith("xl/") else "xl/" + target
@@ -70,7 +72,7 @@ def read(path):
                 continue
             name, grid = X._u(sheet.get("name")), _grid(z.read(target), shared)
             if name == u"Settings":
-                written = grid.get(1, {}).get(1, u"")
+                written, text = grid.get(1, {}).get(1, u""), grid.get(2, {}).get(1, u"")
             if sheet.get("state") in ("hidden", "veryHidden"):
                 continue
             rows = K.listed([K.Row(c.get(0), c.get(1), c.get(2), n) for n, c in sorted(grid.items())])
@@ -82,7 +84,7 @@ def read(path):
         z.close()
     if best is None:
         raise Stop(u"No sheet in this Excel has a code, a note and the title it belongs to in its first three columns.")
-    return Book(best[1], best[2], written)
+    return Book(best[1], best[2], written, text)
 
 
 # ---- Excel, by name -----------------------------------------------------------------------
@@ -251,7 +253,8 @@ class Saved(object):
 
 
 def save(path, sheet, changes, written=None, start=start_excel, release=let_go, missing=_nothing):
-    """puts the changes in the Excel. written: the fingerprint of the text file, when that is written right after."""
+    """puts the changes in the Excel. written: the fingerprint of the text file, when that is written right after,
+    or what works it out from the rows as they are now."""
     who = busy(path)
     if who is not None:
         raise Stop(u"The Excel is open%s, or it can only be read. Save and close it there, then try again."
@@ -291,7 +294,7 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
             raise Exception(u"the Excel did not read back as it should%s, so it was not saved"
                             % (u" (%s)" % wrong if wrong else u""))
         if written:
-            _remember(book, written)
+            _remember(book, written(out.rows) if callable(written) else written)
         book.call("Save")
         if not book.get("Saved"):
             raise Exception(u"Excel didn't save the file")
