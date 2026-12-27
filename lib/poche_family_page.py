@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The page Build Family shows after a build.
 
-Open at the top: did it pass, what went wrong, which parameters to lock, and what to do now. The rest of the report is
+Open at the top: did it pass, a step that only a person can do, what went wrong, which parameters to lock, and what to do now. The rest of the report is
 below it in closed sections. The saved report always holds everything."""
 import poche_family_report as report
 import poche_ui as ui
@@ -10,7 +10,7 @@ SHOWN = 5                                            # how many sizes or refusal
 TEXT = u"font-size:14px;line-height:1.55;color:#1b2430;white-space:pre-wrap"
 CLICK = (u"var n=document.getElementById('%s'),c=document.getElementById('%s-c'),o=n.style.display=='none';"
          u"n.style.display=o?'block':'none';c.innerHTML=o?'&#9662;':'&#9656;';")
-LEFT_OUT = (u"PARAMETERS TO LOCK", u"REVIT CALLS USED")      # open at the top already, and a line only the saved report needs
+LEFT_OUT = (u"PARAMETERS TO LOCK", u"TIE THE", u"LOOK AT", u"REVIT CALLS USED")      # open at the top already, and a line only the saved report needs
 
 
 def card(title, inner):
@@ -22,11 +22,25 @@ def row(left, inner):
             u'<div style="flex:1;min-width:0">%s</div></div>' % (TEXT, left, inner))
 
 
+def hand_step(r, selected):
+    """the step that only a person can do, in numbered lines: tie the swapped parts, or look at a size. selected = Poch\u00e9 has selected them already."""
+    out = u""
+    for title, lines in report.hand_step(r):
+        if selected:
+            lines = [lines[0] + u" Poch\u00e9 did that for you. If nothing is blue, do it yourself."] + lines[1:]
+        out += numbered(title, lines)
+    return out + u"".join(numbered(title, lines) for title, lines in report.look_step(r))
+
+
+def numbered(title, lines):
+    return card(title, u"".join(row(u"%d." % (i + 1), ui.esc(line)) for i, line in enumerate(lines)))
+
+
 def tick_list(r):
     """the parameters whose Lock box in Family Types is to be ticked, one on a line, or a line that says not yet."""
     groups = report.to_tick(r)
     if not groups:
-        return card(u"Parameters to lock", row(u"&bull;", ui.esc(report.NOT_YET))) if r["result"] != report.PASSED else u""
+        return card(u"Parameters to lock", row(u"&bull;", ui.esc(report.NOT_YET))) if r["result"] != report.PASSED and not r.get("look") else u""
     box = u'<span style="display:inline-block;width:11px;height:11px;border:1px solid #1b2430;margin-top:5px"></span>'
     inner = u'<div style="%s;padding-bottom:6px">%s</div>' % (TEXT, ui.esc(report.LOCK_HOW))
     for group, names in groups:
@@ -61,27 +75,31 @@ def wrong(r):
     said, d = r.get("revit_said") or [], r.get("dropped") or {}
     if said and not b:                               # after a break these words are the error itself
         out.append(u"Revit said this when it kept the family: %s%s" % (said[0]["text"], u" And %d more, below." % (len(said) - 1) if said[1:] else u""))
-    late = r.get("late") or []
+    late = [l for l in r.get("late") or [] if l not in (r.get("look") or [])]      # those have a card of their own
     if late:
-        out.append(u"A part was in place only when Revit was asked twice, at %d of the sizes. Type one of them in Family Types and look "
-                   u"whether the part follows: %s" % (len(late), u", ".join(l["name"] for l in late[:SHOWN])))
+        out.append(u"Something was right only when Revit was asked twice, at %d of the sizes: %s.%s" % (
+            len(late), u"; ".join(l["type"] + u", " + (report.typed(l) or u"as it is") for l in late[:SHOWN]),
+            u"" if [l for l in late if l["kept"]] else u" Once Revit had kept the family, it was right at once."))
+    if r.get("without") and not b:
+        out.append(u"Revit didn't take %d of the locks that hold parts to planes. This family can do without them, and the tests "
+                   u"measured those parts. They are under Details." % len(r["without"]))
     if d.get("not judged"):
         out.append(u"Revit took out %d of the locks that hold parts to planes. %d of them could not be judged, because their planes "
                    u"never move in the tests: %s" % (len(d["locks"]), len(d["not judged"]), u", ".join(d["not judged"])))
     return out
 
 
-def page(r, name, headline, steps, problems=()):
+def page(r, name, headline, steps, problems=(), selected=False):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
     out = [ui.header(u"Families", name, headline),
-           ui.stats([(r["result"], u"Result", None),
-                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)), u"Test sizes passed", None)])]
+           ui.stats([(u"1 step left" if r.get("by_hand") or r.get("look") else r["result"], u"Result", None),
+                     (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)) if tested else u"None yet", u"Test sizes passed", None)]), hand_step(r, selected)]
     faults = wrong(r) + list(problems)
     broke = r["break"] or [c for c in r["cases"] if c.get("faults")]
     told = card(u"What went wrong" if broke else u"Look at this",
                 u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u""
-    out += [told, tick_list(r)] if r["result"] != report.PASSED else [tick_list(r), told]
+    out += [tick_list(r), told] if report.to_tick(r) or r["result"] == report.PASSED else [told, tick_list(r)]
     out.append(card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))))
     parts = [(t, lines) for t, lines in report.sections(r) if not t.upper().startswith(LEFT_OUT)]
     out.append(u'<div class="dt-label">Details of %s &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (

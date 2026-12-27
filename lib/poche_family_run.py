@@ -4,6 +4,9 @@ family page, checking that it may be built, running it, saving the report, and s
 
 The file from the page is a "build file" (format dlg-build/1): {"format", "recipe", "standards"}. It carries the
 standards it was checked with, so there is one file to download. A plain recipe works too when a standards.json is given.
+
+A family with a swapped part needs a step by hand and then a second click. The first one leaves a note (format
+poche-made/1) with the recipe and the ids of what it made, so the second one knows the open family again and checks it.
 """
 import hashlib
 import io
@@ -13,8 +16,10 @@ import time
 
 import poche_family_recipe as R
 import poche_family_report as report
+from poche_names import name_of
 
 BUILD_FILE = u"dlg-build/1"
+NOTE = u"poche-made/1"
 BIGGEST = 5000000                                    # bytes. A build file is far smaller
 FILES = ("poche_names", "poche_family_recipe", "poche_family_report", "poche_family_shared", "poche_family_engine",
          "poche_family_settle", "poche_family_swap", "poche_family_run")                         # what a build runs on, in the order they need each other
@@ -53,7 +58,7 @@ def find(folders):
     for path in sorted(paths, key=os.path.getmtime, reverse=True)[:NEWEST]:
         hit = read(path)
         if hit:
-            key = json.dumps([hit["recipe"], hit["standards"] is None], sort_keys=True)
+            key = report.as_json([hit["recipe"], hit["standards"] is None], None)
             if key not in seen:
                 seen.add(key)
                 out.append(hit)
@@ -70,9 +75,7 @@ def why_not(recipe, standards):
         return [u"This file is damaged or not finished (%s). Download it again from the family page." % ex]
 
 
-def needs(family):
-    """names of the families that must be loaded before this one is built."""
-    return sorted(set(n["family"] for n in family.get("nested", [])))
+needs = R.needs
 
 
 def after(recipe, name):
@@ -81,7 +84,7 @@ def after(recipe, name):
 
 
 def file_name(r):
-    return u"%s v%s %s %s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""))
+    return u"%s v%s %s %s%s" % (r["recipe"]["family"], r["recipe"]["version"], r["where"], r["when"].replace(u":", u""), u" check" if r.get("checked") else u"")
 
 
 def code_id(texts):
@@ -123,24 +126,69 @@ class Progress(object):
             return
 
 
+def leave_note(folder, recipe, standards, name, r):
+    """what the second click needs. Written over the note of an earlier build of the same family."""
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    with io.open(os.path.join(folder, name + u".json"), "w", encoding="utf-8") as f:
+        f.write(report.as_json({"format": NOTE, "recipe": recipe, "standards": standards, "name": name, "made": r["made"],
+                                  "when": r["when"], "code": r["versions"]["code"]}))
+
+
+def built_here(doc, folder):
+    """the note about the family that is open now, or None. It is the same one when every plane the build made is there, by
+    its id and its name."""
+    for path in sorted([os.path.join(folder, n) for n in os.listdir(folder)], key=os.path.getmtime, reverse=True) if os.path.isdir(folder) else []:
+        try:
+            with io.open(path, encoding="utf-8") as f:
+                note = json.load(f)
+            if note["format"] != NOTE:
+                continue
+            own = [n for n, _ in R.references(R.family_of(note["recipe"], note["name"]))]
+            found = [(n, doc.GetElement(note["made"]["planes"][n])) for n in own]
+        except (IOError, OSError, ValueError, KeyError, TypeError, R.RecipeError):
+            continue
+        if found and not [n for n, e in found if e is None or name_of(e) != n]:
+            return note
+    return None
+
+
+def about_run(doc, how, code):
+    return {"Revit": u"%s" % doc.Application.VersionNumber, "host": how, "code": code or code_on_disk()}
+
+
+def check(doc, note, folder, how, where=u"revit", code=None, listen=None):
+    """test the open family that an earlier run() built, after its swapped parts were tied by hand. note = built_here().
+    Gives the same as run()."""
+    import poche_family_engine as engine
+    recipe, name, when = note["recipe"], note["name"], u"" + time.strftime("%Y-%m-%d %H:%M")
+    versions = dict(about_run(doc, how, code), **{"built with code": note["code"], "built": note["when"]})
+    say = Progress(folder, u"%s v%s check in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
+    say(u"checking %s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
+    r = engine.check(doc, recipe, note["standards"], name, note["made"], where, when, versions, listen, say)
+    return finish(doc, r, recipe, name, folder, say, [])
+
+
 def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, listen=None, try_hollow=True,
-        try_round=True, try_swap=True):
+        try_round=True, try_swap=True, notes=None):
     """build one family in the open document, then save its report and type catalog in folder. code = code_id() of
     what runs, worked out from disk when it isn't given. listen: see poche_family_engine.build. try_hollow and
     try_round = the two trials in poche_family_settle, for a family with no nested parts. try_swap = the one in
-    poche_family_swap, for a family with them.
+    poche_family_swap, for a family with them. notes = the folder for the note that check() needs.
     {"report", "text": path of the .txt, "file": path of the .json to upload, "catalog": path or None, "problems"}"""
     import poche_family_engine as engine
     import poche_family_settle as settle
     import poche_family_swap as swapping
-    app, problems, family = doc.Application, [], R.family_of(recipe, name)
-    versions = {"Revit": u"%s" % app.VersionNumber, "host": how, "code": code or code_on_disk()}
+    problems, family = [], R.family_of(recipe, name)
+    versions = about_run(doc, how, code)
     when, tried, stop, not_tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None, None
     say = Progress(folder, u"%s v%s in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
     say(u"%s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
     learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
     if not undone:
         stop = u"The test questions could not be undone, so nothing was built."
+    if R.swaps(family) and not notes:
+        stop = u"This family has a part that swaps. It is built and checked with the Poch\u00e9 button, not here."
     solid = family["kind"] == "3d" and not R.not_built_yet(family)              # the trials all build 3D parts
     alone = solid and not needs(family)
     if try_hollow and alone and not stop:
@@ -156,10 +204,10 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         learned += rows
         if not undone:
             stop = u"The trial with a round hole could not be undone, so nothing was built."
-    if try_swap and solid and needs(family) and not stop:
-        try:                                         # only when a second family is loaded that could take the place
+    if try_swap and solid and needs(family) and not R.swaps(family) and not stop:      # a swap of its own is tested in the build
+        try:                                         # swapped only when a second family is loaded that could take the place
             rows, undone = swapping.swap(doc, recipe, standards, family, where, when, versions, listen, say)
-            not_tried = None if rows else swapping.why_not_tried(doc, family)
+            not_tried = None if [q for q in rows if q["asked"].startswith(swapping.AFTER)] else swapping.why_not_tried(doc, family)
         except Exception as ex:                      # it must not cost the real build
             rows, undone = [{"settles": swapping.SWAP, "asked": u"the trial itself", "expected": u"no error",
                              "answer": u"%s" % ex}], not doc.IsModifiable
@@ -168,7 +216,20 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
             stop = u"The trial with a swapped part could not be undone, so nothing was built."
     say(u"building")
     r = engine.build(doc, recipe, standards, name, where, when, versions, listen, say=say, stop=stop)
-    r["learned"], r["tried"], r["swap_not_tried"] = learned, tried, not_tried
+    r["learned"], r["tried"], r["swap_not_tried"] = learned + r["learned"], tried, not_tried
+    if r["made"]:
+        try:
+            leave_note(notes, recipe, standards, name, r)
+        except Exception as ex:                      # the family is built by now: whatever goes wrong here, its report is saved
+            problems.append(u"The note for the check could not be saved in %s (%s). Without it a second click can't check this family." % (notes, ex))
+    return finish(doc, r, recipe, name, folder, say, problems)
+
+
+def finish(doc, r, recipe, name, folder, say, problems):
+    """save the report and the type catalog."""
+    import poche_family_swap as swapping
+    family = R.family_of(recipe, name)
+    r.pop("made", None)                              # it is in the note
     r["utc"] = u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime())           # "when" is the time on this computer
     try:
         r["unused"] = swapping.unused(doc, recipe, family)
@@ -181,7 +242,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
         out["text"] = report.save(r, folder, file_name(r))
         out["file"] = out["text"][:-4] + u".json"
         say.done()
-    except (IOError, OSError) as ex:
+    except Exception as ex:
         problems.append(u"The report could not be saved in %s (%s)." % (folder, ex))
     try:
         text = R.catalog(recipe, family)
@@ -198,21 +259,31 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
 def summary(done, recipe, name):
     """(headline, [what to do next]) in plain words."""
     r = done["report"]
-    b, cases = r["break"], [c for c in r["cases"] if not c.get("skipped")]
+    b, cases, checked = r["break"], [c for c in r["cases"] if not c.get("skipped")], r.get("checked")
     bad = [c for c in cases if c.get("faults")]
     upload = u"Upload the report to the family page: %s" % done["file"] if done["file"] else u"Copy the whole report below."
     if b:
         stay = u"Nothing in the family was changed." if b["undone"] else u"The family was left half built. Close it without saving."
-        return u"Not built. Step %s of %s, %s: %s" % (b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
+        return u"%s. Step %s of %s, %s: %s" % (u"The check stopped" if checked else u"Not built", b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
+    if [c for c in bad if checked and c["name"] == u"the open family"]:
+        return u"The open family isn't as it was built.", [u"Put right what is named above, then click Build Family and check it again.", upload]
     if bad:
         return u"It was built, but %d of %d test sizes went wrong." % (len(bad), len(cases)), [
             u"Close the family without saving.", upload]
     steps = [upload]
-    if r["result"] != report.PASSED:
+    if r.get("by_hand"):
+        left = [u"%s to %s" % (u", ".join(h["parts"]), h["parameter"]) for h in r["by_hand"]]
+        steps.insert(0, u"Do the step above. Save the family after the check has passed, not before.")
+        steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
+        return (u"Nothing was tested yet. Still to tie: %s." % u"; ".join(left) if checked else
+                u"Revit built it, and all %d test sizes passed. One step is left for you." % len(cases)), steps
+    if r["result"] != report.PASSED and not r.get("look"):
         steps.insert(0, u"Don't use it in a project yet.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
         return u"It was built and no test size went wrong, but %s." % (u" and ".join(left_open(r)) or u"not everything was checked"), steps
     look = u"Look at it%s." % (u" in the 3D view" if R.family_of(recipe, name)["kind"] == "3d" else u"")
+    if checked:
+        look = u"In Family Types, pick each type and look at it in the 3D view."
     steps.insert(0, u"%s Then save it as %s.rfa" % (look, name))
     if r.get("unused"):
         steps.insert(0, u"Take out what this family doesn't use: in the Project Browser, under Families, right-click %s and pick "
@@ -220,11 +291,16 @@ def summary(done, recipe, name):
     ticks = sum(len(names) for _, names in report.to_tick(r))
     if ticks:
         steps.insert(0, u"Tick Lock beside the %s listed above." % (u"parameter" if ticks == 1 else u"%d parameters" % ticks))
+    if r.get("look"):
+        steps.insert(0, u"Look at the %s named above first. Go on only if every part followed." % (
+            u"size" if len(r["look"]) == 1 else u"%d sizes" % len(r["look"])))
     if done["catalog"]:
         steps.insert(len(steps) - 1, u"Copy the type catalog into the same folder: %s" % done["catalog"])
     for f in after(recipe, name):
         steps.append(u"Next: open a new %s, load %s, and build %s." % (f["template"], u" and ".join(needs(f)), f["name"]))
-    return u"Revit built it, and all %d test sizes passed." % len(cases), steps
+    return u"%s, and all %d test sizes passed.%s" % (
+        u"%s swaps its parts" % u" and ".join(p["name"] for p in R.swaps(R.family_of(recipe, name))) if checked else u"Revit built it", len(cases),
+        u" At %d of them Revit had to be asked twice, so look at them first." % len(r["look"]) if r.get("look") else u""), steps
 
 
 def left_open(r):

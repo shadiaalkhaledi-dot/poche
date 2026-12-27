@@ -66,8 +66,11 @@ def why_not(recipe, standards):
     out = []
     if recipe.get("example"):
         out.append(u"It is marked as an example, so it can never be built.")
-    if recipe["standards"] != standards["version"]:
+    if recipe["standards"] > standards["version"]:
         out.append(u"It was written against standards version %s. The button holds version %s." % (
+            recipe["standards"], standards["version"]))
+    elif recipe["standards"] < standards["version"] and uses_changed(recipe, standards):
+        out.append(u"It was written against standards version %s. What it uses has changed in version %s, so it has to be checked again." % (
             recipe["standards"], standards["version"]))
     now = fingerprint(recipe)
     for key, who in (("tables_approved", u"The yes to the tables"), ("check_stamp", u"The page's check stamp")):
@@ -79,12 +82,55 @@ def why_not(recipe, standards):
     return out
 
 
+def uses_changed(recipe, standards):
+    """does a recipe for an older version of the standards use a part that would now build something else? The standards list
+    those parts. No list, or a name nobody knows, counts as yes."""
+    parts = ((standards.get("next_version") or {}).get("changed_parts") or {}).get("list")
+    if not isinstance(parts, list):
+        return True
+    for part in parts:
+        m = re.match(u"^(templates|object_styles)/([^/]+)(?:/(subcategories|fill_types)/(.+))?$", part)
+        kind, of, what, name = m.groups() if m else (None, None, None, None)
+        if kind == u"templates" and not what and of in standards["templates"]:
+            if [f for f in recipe["families"] if f["template"] == of]:
+                return True
+        elif kind == u"object_styles" and what and name in (standards["object_styles"]["categories"].get(of) or {}).get(what, {}):
+            if [f for f in recipe["families"] if f["category"] == of and name in words_in([f.get(k) for k in ("solids", "fills", "lines")])]:
+                return True
+        else:                                        # "parameters" touches every recipe
+            return True
+    return False
+
+
+def words_in(v):
+    """every text somewhere inside a list or a dictionary."""
+    if isinstance(v, (TEXT, str)):
+        return [v]
+    inside = v.values() if isinstance(v, dict) else v if isinstance(v, (list, tuple)) else []
+    return [w for x in inside for w in words_in(x)]
+
+
 # ------------------------------------------------------------------ finding things in it
 def family_of(recipe, name):
     hit = [f for f in recipe["families"] if f["name"] == name]
     if not hit:
         raise RecipeError(u"The recipe has no family called '%s'." % name)
     return hit[0]
+
+
+def swaps(family):
+    """[parameter] of the family type parameters: each one picks which family sits in the placements that name it."""
+    return [p for p in family["parameters"] if p["kind"] == u"family_type"]
+
+
+def swapped(family, name):
+    """the placements that a family type parameter swaps."""
+    return [n for n in family.get("nested", []) if n.get("swap") == name]
+
+
+def needs(family):
+    """names of the families that must be loaded before this one is built, with every one that a swap can put in place."""
+    return sorted(set([n["family"] for n in family.get("nested", [])] + [c["family"] for p in swaps(family) for c in p["choices"]]))
 
 
 def not_built_yet(family):
@@ -94,8 +140,8 @@ def not_built_yet(family):
         out.append(u"fills in a 3D family")
     if [f for f in family.get("fills", []) for loop in [f["outline"]] + (f.get("holes") or []) if isinstance(loop, dict)]:
         out.append(u"a circle as a fill's outline or hole")
-    if family.get("lines") and family["kind"] == "3d":
-        out.append(u"lines in a 3D family")
+    if [l for l in family.get("lines", []) if (family["kind"] == "3d") != bool(l.get("on"))]:
+        out.append(u"a line that doesn't say which plane it lies on" if family["kind"] == "3d" else u"a line on a plane of its own in a 2D family")
     if family.get("arrays"):
         out.append(u"arrays")
     if [m for m in family.get("moves", []) if m["kind"] == "turn" and m["method"] != "viewer_only"]:
@@ -104,8 +150,10 @@ def not_built_yet(family):
         out.append(u"shared parameters without the office's id")
     if [h for n in family.get("nested", []) for h in n["holds"] if h["how"] != "lock"]:
         out.append(u"nested parts held by a work plane or an offset")
-    if [p for p in family["parameters"] if p["kind"] == u"family_type"]:
-        out.append(u"a part that swaps for another family")
+    if swaps(family) and family["kind"] != "3d":
+        out.append(u"a swapped part in a 2D family")
+    if swaps(family) and given(family):
+        out.append(u"a swapped part in a family with a wall opening")
     return out
 
 
@@ -383,6 +431,8 @@ def locks(family):
                     add(corner_id(s["name"], loop["hole"], i), None, u"none")
                 add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
     for line in family.get("lines", []):
+        if line.get("on"):                           # held by the sketch it is drawn in, not by a lock
+            add(line["name"] + u"/on", line["on"], u"sketch_plane", [a for a in AXES if a not in line_axes(line)][0])
         for hold in line_holds(line):
             add(*hold)
         if line.get("arc"):
@@ -405,29 +455,38 @@ def is_open(family, key):
     return bool([n for n in names if n == key or n.endswith(u"*") and key.startswith(n[:-1])])
 
 
+def line_axes(line):
+    """the two axes a line runs in: X and Y in a 2D family. In a 3D family it lies on a plane or the level, "on", and its
+    points name the other two."""
+    spot = line["circle"]["centre"] if line.get("circle") else line["from"]
+    return [a for a in AXES if a.lower() in spot]
+
+
 def line_holds(line):
-    """[(lock id, plane, how, axis)] of a 2D line. Straight along an axis: the whole line, then each end to the plane
+    """[(lock id, plane, how, axis)] of a drawn line. Straight along an axis: the whole line, then each end to the plane
     across it. Sloped, or an arc: each end to two planes. A circle, or an arc round a point: the centre to two planes too."""
-    name = line["name"]
+    name, both = line["name"], line_axes(line)
     middle = line["circle"]["centre"] if line.get("circle") else (line.get("arc") or {}).get("about")
-    centre = [(u"%s/centre %s" % (name, a), middle[a.lower()], u"centre", a) for a in u"XY"] if middle else []
+    centre = [(u"%s/centre %s" % (name, a), middle[a.lower()], u"centre", a) for a in both] if middle else []
     if line.get("circle"):
         return centre
     ends = ((u"start", line["from"]), (u"end", line["to"]))
-    along = [a for a in u"XY" if line["from"][a.lower()] == line["to"][a.lower()]]
+    along = [a for a in both if line["from"][a.lower()] == line["to"][a.lower()]]
     if len(along) == 2:
         raise RecipeError(u"The line '%s' starts and ends at the same point." % name)
     if line.get("arc") or not along:
-        return [(u"%s/%s %s" % (name, end, a), at[a.lower()], u"line_end", a) for end, at in ends for a in u"XY"] + centre
-    across = u"Y" if along[0] == u"X" else u"X"
+        how = u"arc_end" if line.get("arc") and line.get("on") else u"line_end"
+        return [(u"%s/%s %s" % (name, end, a), at[a.lower()], how, a) for end, at in ends for a in both] + centre
+    across = both[1] if along[0] == both[0] else both[0]
     return [(name + u"/line", line["from"][along[0].lower()], u"line", along[0])] + [
         (u"%s/%s" % (name, end), at[across.lower()], u"line_end", across) for end, at in ends]
 
 
 def line_shape(line, at, sizes):
-    """where a 2D line runs, in mm: {"ends": two points, or none for a circle, "middle": the point half way along an arc,
+    """where a drawn line runs, in mm, in its own two axes: {"ends": two points, or none for a circle, "middle": the point half way along an arc,
     "centre": of a circle, "radius"}."""
-    spot = lambda c: [at[c["x"]][1], at[c["y"]][1]]
+    both = line_axes(line)
+    spot = lambda c: [at[c[a.lower()]][1] for a in both]
     if line.get("circle"):
         return {"ends": [], "middle": None, "centre": spot(line["circle"]["centre"]), "radius": sizes[line["circle"]["radius"]]["value"]}
     ends, arc = [spot(line["from"]), spot(line["to"])], line.get("arc")
@@ -441,7 +500,7 @@ def line_shape(line, at, sizes):
                               u"less than half a circle apart." % (line["name"], far[0], far[1]))
         return {"ends": ends, "middle": [c[i] + way[i] / long * far[0] for i in (0, 1)], "centre": None, "radius": far[0]}
     radius = sizes[arc["radius"]]["value"] if arc else None
-    return {"ends": ends, "middle": arc and arc_middle(ends[0], ends[1], (radius, arc["centre"]), [u"X", u"Y"]),
+    return {"ends": ends, "middle": arc and arc_middle(ends[0], ends[1], (radius, arc["centre"]), both),
             "centre": None, "radius": radius}
 
 
@@ -451,8 +510,9 @@ def corner_id(name, hole, i):
 
 # ------------------------------------------------------------------ type catalog
 def catalog(recipe, family):
-    """the text of the type catalog, or None when the family has none. Recipe format, section 15."""
-    if not family.get("catalog", len(family["types"]) >= 6):
+    """the text of the type catalog, or None when the family has none. Recipe format, section 15. A family with a swapped part
+    has none: how a catalog writes a family type hasn't been tried, and without it every type would get the first family."""
+    if swaps(family) or not family.get("catalog", len(family["types"]) >= 6):
         return None
     unit = {u"length": u"##LENGTH##MILLIMETERS", u"angle": u"##ANGLE##DEGREES"}
     columns = [p for p in family["parameters"] if not p["instance"] and not p.get("locked") and not p.get("from_host")
@@ -470,7 +530,9 @@ def catalog(recipe, family):
 
 
 def short(v):
-    """a number with at most 4 decimals and no trailing zeros. Text stays as it is."""
+    """a number with at most 4 decimals and no trailing zeros. Text stays as it is. A family and its type as Revit writes them."""
+    if isinstance(v, dict):
+        return u"%s : %s" % (v["family"], v["type"])
     if isinstance(v, (TEXT, str)):
         return u"" + v
     v = (u"%.4f" % v).rstrip(u"0").rstrip(u".")

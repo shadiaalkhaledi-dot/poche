@@ -147,6 +147,39 @@ def bolted():
     return r
 
 
+def with_lines():
+    """the bracket with symbolic lines: a circle seen from the side, a line in plan, and a slanted one on a plane that moves."""
+    r = recipe()
+    r["sizes"]["Dot Radius"] = size(4, 4, 4)
+    dot = {"name": "Dot", "on": "Center (Left/Right)", "circle": {"centre": {"y": "Plate_Front", "z": "Bracket_Centre"}, "radius": "Dot Radius"},
+           "subcategory": "Sample Metal", "detail": ["fine"]}
+    across = {"name": "Across", "on": "Ref. Level", "from": {"x": "Plate_Left", "y": "Plate_Front"}, "to": {"x": "Plate_Right", "y": "Plate_Front"},
+              "subcategory": "Sample Metal", "detail": ["fine"]}
+    brace = {"name": "Brace", "on": "Arm_Front", "from": {"x": "Plate_Left", "z": "Arm_Bottom"}, "to": {"x": "Plate_Right", "z": "Arm_Top"},
+             "subcategory": "Sample Metal", "visible": "Arm Visible"}
+    r["families"], r["main"] = r["families"][:1], r["families"][0]["name"]
+    r["families"][0].update(lines=[dot, across, brace], locks=[{"id": "Dot/*", "open": True, "reason": "a circle"}])
+    return r
+
+
+def swapping():
+    """the panel with two kinds of bracket. Its types pick one, and both places swap together."""
+    r = recipe()
+    bracket, panel = r["families"]
+    other = json.loads(json.dumps(bracket).replace(bracket["name"], "GEN_Sample Bracket-Long").replace('"Arm Length"', '"Long Arm Length"'))
+    other["parameters"].insert(0, param("Plate Extra", instance=True, size="Plate Width"))      # so the two number theirs differently
+    r["sizes"]["Long Arm Length"] = size(90, 80, 110)
+    choice = lambda f: {"family": f["name"], "type": "Standard"}
+    panel["parameters"].append({"name": "Bracket Type", "kind": "family_type", "instance": False, "group": "Construction",
+                                "choices": [choice(bracket), choice(other)], "value": choice(bracket), "tooltip": "Bracket Type"})
+    for n in panel["nested"]:
+        n["swap"] = "Bracket Type"
+    panel["types"].append({"name": "Thick Long", "set": {"Bracket Type": choice(other)}})
+    panel["tests"].append({"name": "Long at once", "set": {"Bracket Type": choice(other), "Panel Height": 1100}})
+    r["families"] = [bracket, other, panel]
+    return r
+
+
 def drawing():
     """two 2D families: a square, and a section that holds it. It has a sloped line, a line that a tick hides, and parts
     that show only in finer views."""
@@ -311,6 +344,7 @@ def standards():
     style = lambda seen, cut: {"seen": seen, "cut": cut, "pattern": "Solid", "colour": [0, 0, 0]}
     kinds = {"length": "SpecTypeId.Length", "yesno": "SpecTypeId.Boolean.YesNo", "material": "SpecTypeId.Reference.Material"}
     groups = {"Dimensions": "GroupTypeId.Geometry", "Other": "ForgeTypeId()", "Visibility": "GroupTypeId.Visibility",
+              "Construction": "GroupTypeId.Construction",
               "Materials and Finishes": "GroupTypeId.Materials"}
     return {"version": 1,
             "templates": {"Sample Door.rft": {

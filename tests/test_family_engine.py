@@ -98,6 +98,7 @@ if simulate.data_folder() is None:
     sys.exit(0)
 import build_family
 import compare
+import behaviours
 import model as M
 
 clean = build_family.build_all(recipe, standards)
@@ -172,7 +173,7 @@ odd["families"][1]["arrays"] = [{"name": "Row"}]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
-breaks_with("can't build these yet: lines in a 3D family", odd)
+breaks_with("can't build these yet: a line that doesn't say which plane it lies on", odd)
 odd = sample_recipe.drawing()
 odd["families"][0]["fills"] = [{"name": "Hatch", "outline": {"centre": {}, "radius": "Depth"}}]
 got = build_family.build(odd, standards, odd["main"].replace("Section", "Square"))[0]
@@ -394,7 +395,83 @@ r = bolts(second_arc)
 assert fine(r) and [m for m in r["log"] if m["what"].startswith("One of the circle's 2 arcs was refused")] and not r["without"], report.as_text(r)
 r = bolts(lambda member, args: "No sketch." if member == "Extrusion.Sketch" else None)
 assert [x["id"] for x in r["without"]] == ["Plate/hole 1 centre X", "Bolt/centre X"], report.as_text(r)
+# when it keeps the family, Revit takes out one of the two locks on every centre: no lock is lost, and the page says nothing
+def one_each(state):
+    seen, gone = set(), 0
+    for d in [d for d in state.all("Dimension") if getattr(d, "locked", False)]:
+        key = repr(sorted(r[:3] for r in d.refs)) if [r for r in d.refs if r[0] == "centre"] else None
+        if key in seen:
+            state.remove(d.id)
+            gone += 1
+        elif key:
+            seen.add(key)
+    return gone
+real, M.drop_doubles = M.drop_doubles, one_each
+try:
+    r = bolts(None)
+finally:
+    M.drop_doubles = real
+assert fine(r) and len(r["dropped"]["doubles"]) == 4 and not r["dropped"]["locks"] and not r["dropped"]["not judged"], report.as_text(r)
+assert "took out 4 locks that it had twice" in report.as_text(r) and "took out" not in poche_family_page.page(
+    dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
+
+# ---- 5b2b. symbolic lines in a 3D family: a circle seen from the side, a line in plan, a slanted one on a plane that moves
+symbolic = sample_recipe.with_lines()
+
+
+def with_lines(folder=build_family.LIB, **more):
+    return build_family.build(symbolic, standards, symbolic["main"], engine_folder=folder, prepare=lambda sim: [setattr(sim, k, v) for k, v in more.items()])
+r, state = with_lines()
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+assert fine(r) and not r["refused"] and not r["without"] and len(r["locks"]) == 24, report.as_text(r)
+assert [n["Standard / normal"]["lock:" + k] for k in ("Dot/centre Y", "Dot/centre Z", "Across/line", "Across/end", "Brace/end Z")] == [-4, 80, -4, 40, 102.5]
+assert [n["Standard / Plate Height max"]["lock:" + k] for k in ("Dot/centre Z", "Brace/end Z")] == [100, 127.5]
+assert [n["Standard / normal"]["lock:%s/on" % k] for k in ("Dot", "Across", "Brace")] == [0, 0, -54]
+assert [l["held_by"] for l in R.locks(symbolic["families"][0])][-12:] == [
+    "sketch_plane", "centre", "centre", "sketch_plane", "line", "line_end", "line_end", "sketch_plane"] + ["line_end"] * 4
+assert n["Standard / normal"]["circle:Dot:radius"] == 4 and n["Standard / Arm Visible off"]["visible:Brace"] == 0
+seen = [e.visibility for e in state.all("SymbolicCurve")]
+assert seen == [{"_IsShownInCoarse": False, "_IsShownInMedium": False, "_IsShownInFine": True}] * 2 + [None], seen
+assert len(set(e.settings["FAMILY_ELEM_SUBCATEGORY"] for e in state.all("SymbolicCurve"))) == 1
+assert all(e.foreground for e in state.all("SymbolicCurve")), "a line inside a solid would be hidden by it"
+r, _ = with_lines(deny=lambda member, args: "No." if member == "SymbolicCurve.IsDrawnInForeground" and args else None)
+assert fine(r) and [x["why"] for x in r["refused"]] == ["Select the line '%s' and tick Draw in Foreground in its Properties" % n for n in ("Dot", "Across", "Brace")], report.as_text(r)
+r, state = with_lines()
+# a circle that can't be locked is left out, and becomes a step for a person. The rest of the family is built and tested
+centre = lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and "centre" in (args[1]._ref[0], args[2]._ref[0]) else None
+r, state = with_lines(deny=centre)
+assert fine(r) and len(state.all("SymbolicCurve")) == 2 and not r["without"] and [x["why"][:44] for x in r["refused"]] == [
+    "Revit wouldn't lock the circle 'Dot', so it "], report.as_text(r)
+assert "radius of 4 mm on 'Center (Left/Right)', with its centre where Plate_Front and Bracket_Centre cross" in report.as_text(r)
+only_z = []                                          # the first of its two locks took, and goes with it
+r, state = with_lines(deny=lambda member, args: centre(member, args) and (only_z.append(1) or len(only_z) > 1 and "No." or None))
+assert fine(r) and len(r["refused"]) == 1 and len(state.all("SymbolicCurve")) == 2 and not r["dropped"]["locks"], report.as_text(r)
+# a straight line has to be locked. The call for its detail levels may be refused: then the number behind it does it
+r, _ = with_lines(deny=lambda member, args: "No." if member.endswith("NewAlignment") and "curve" in (args[1]._ref[0], args[2]._ref[0]) else None)
+assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == ["Across/line to Plate_Front"], report.as_text(r)
+r, state = with_lines(deny=lambda member, args: "No." if member == "SymbolicCurve.SetVisibility" else None)
+assert fine(r) and not r["refused"] and [e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")][:2] == [32830] * 2, [
+    e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")]
+# a line that stays where it was when the plane it is drawn on moves
+r = build_family.build(symbolic, standards, bracket["name"], prepare=lambda sim: setattr(sim.state, "lines_stay", True))[0]
+bad = [c["faults"] for c in r["cases"] if c["faults"]]
+assert r["result"] == "FAIL" and "Brace/on NOT HELD to its plane: it is 10.000 mm from Arm_Front." in str(bad), bad
+odd = copy.deepcopy(symbolic)
+odd["families"][0]["lines"][1].update({"on": "Plate_Top", "from": {"y": "Plate_Front", "z": "Plate_Top"}, "to": {"y": "Center (Front/Back)", "z": "Plate_Top"}})
+assert "is square to Z" in build_family.build(odd, standards, bracket["name"])[0]["break"]["error"]
+# an arc in the plane that moves, its centre above it
+bow = copy.deepcopy(symbolic)
+bow["sizes"]["Bow Radius"] = dict(bow["sizes"]["Dot Radius"], value=100, min=100, max=100)
+bow["families"][0]["lines"][2]["arc"] = {"radius": "Bow Radius", "centre": "+Z"}
+r = build_family.build(bow, standards, symbolic["main"])[0]
+assert fine(r) and [l["held_by"] for l in R.locks(bow["families"][0])][-6:] == ["sketch_plane"] + ["arc_end"] * 4 + ["arc"], report.as_text(r)
+# a pattern the template doesn't have: drawn solid, and named for a person to set
+dashed = copy.deepcopy(standards)
+dashed["object_styles"]["categories"]["Generic Models"]["subcategories"]["Sample Metal"]["pattern"] = "No Such Pattern"
+r = build_family.build(symbolic, dashed, bracket["name"])[0]
+assert fine(r) and [x["why"] for x in r["refused"]] == ["'Sample Metal' was drawn solid. In Manage > Object Styles, set its line pattern to No Such Pattern"], report.as_text(r)
+print("LINES IN A 3D FAMILY PASSED")
 
 # ---- 5b3. 2D: lines between planes, a sloped one, a nested part, a tick and detail levels
 drawing = sample_recipe.drawing()
@@ -608,7 +685,7 @@ lined = sample_recipe.outlined_drawing()
 drawn_as = lambda r: dict(line.split(", drawn as ") for line in r["outlines"])
 ring = build_family.build(lined, standards, "DET_Sample Square")
 assert fine(ring[0]) and not ring[0]["refused"] and drawn_as(ring[0]) == {"Tube Wall": "Sample Cut"}, report.as_text(ring[0])
-assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "sizes": len(ring[0]["cases"]), "of": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
+assert not ring[1].all("DetailCurve") and ring[0]["dropped"] == {"locks": [], "not judged": [], "doubles": [], "sizes": len(ring[0]["cases"]), "of": len(ring[0]["cases"])} and len(ring[0]["locks"]) == 8
 
 
 def draw_lined(prepare=None):
@@ -913,30 +990,40 @@ second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra",
 second = build_family.build(second, standards, "GEN_Second Bracket")[1]
 
 
+def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None):
+    """(everything poche_family_run gives, the simulated Revit). With a sim from before it is the second click: check()."""
+    calls, templates = simulate.data()
+    first = sim is None
+    if first:
+        sim = hosts.new_sim(calls, templates["Generic Models"], "pyrevit", loaded)
+        if prepare:
+            prepare(sim)
+    work = folder or tempfile.mkdtemp()
+    try:
+        path = os.path.join(work, "launch.py")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"import poche_family_run as run\nNOTES = FOLDER + u'/check'\n" + (
+                u"OUT = run.run(DOC, RECIPE, STANDARDS, NAME, FOLDER, u'test', u'simulator', code=u'x', notes=NOTES)\n" if first else
+                u"NOTE = run.built_here(DOC, NOTES)\nOUT = NOTE and run.check(DOC, NOTE, FOLDER, u'test', u'simulator', code=u'x')\n"))
+        done = hosts.run_script(path, sim, [build_family.LIB], {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards,
+                                                               "NAME": name, "FOLDER": work}, watch="poche_family_engine.py")
+        assert done.out or done.status == "finished", (done.status, done.error)
+        return done.out, sim
+    finally:
+        if not folder:
+            shutil.rmtree(work)
+
+
 def swap_run(loaded, prepare=None):
     """(the panel's report, {question: answer} of the swap trial, {question: answer} where it isn't what we hope)."""
-    calls, templates = simulate.data()
-    sim = hosts.new_sim(calls, templates["Generic Models"], "pyrevit", loaded)
-    if prepare:
-        prepare(sim)
-    folder = tempfile.mkdtemp()
-    try:
-        path = os.path.join(folder, "launch.py")
-        with io.open(path, "w", encoding="utf-8") as f:
-            f.write(u"import poche_family_run as run\nOUT = run.run(DOC, RECIPE, STANDARDS, NAME, FOLDER, u'test', u'simulator', code=u'x')\n")
-        done = hosts.run_script(path, sim, [build_family.LIB], {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards,
-                                                               "NAME": panel["name"], "FOLDER": folder})
-        assert done.out, done.status
-        r = done.out["report"]
-    finally:
-        shutil.rmtree(folder)
+    r = button_run(recipe, panel["name"], loaded, prepare)[0]["report"]
     rows = [q for q in r["learned"] if "be swapped" in q["settles"]]
     return r, dict((q["asked"], q["answer"]) for q in rows), dict((q["asked"], q["answer"]) for q in rows if q["answer"] != q["expected"])
 
 
 both = ((bracket["name"], finished), ("GEN_Second Bracket", second))
 r, rows, off = swap_run(both)
-assert fine(r) and len(rows) == 19 and not off, (off, report.as_text(r))
+assert fine(r) and len(rows) == 18 and not off, (len(rows), off, report.as_text(r))
 assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
 assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
 steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
@@ -948,25 +1035,165 @@ assert first.startswith("PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (3)
 for result in ("FAIL", "INCOMPLETE", "BROKE"):
     text = report.as_text(dict(r, result=result, where="revit"))
     assert "PARAMETERS TO LOCK" not in text and "Don't tick Lock beside any parameter yet" in text, text
+# without a second family the part is still moved, but not swapped
 r, rows, off = swap_run(both[:1])
-assert fine(r) and not rows and not r["unused"]
+assert fine(r) and len(rows) == 6 and not off and not r["unused"], (rows, off)
 assert "Not run. No second family is loaded that could take the place of GEN_Sample Bracket." in report.as_text(r), report.as_text(r)
 r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "links"))
 assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, links lost"] and \
     off["after swapping to GEN_Second Bracket, linked sizes that didn't follow (1 changed)"] == "Plate Height"
 r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "locks"))
 assert fine(r) and off["after swapping to GEN_Second Bracket, locks still there"] == 0
-
-
-def no_label(sim):
-    sim.deny = lambda m, args: "No." if m.endswith(".AssociateElementParameterToFamilyParameter") and \
-        args[0]._text in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM") else None
-r, rows, off = swap_run(both, no_label)
-assert fine(r) and len(off) == 1 and rows["after swapping directly to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
-r, rows, off = swap_run(both, lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FamilyManager.AddParameter" and
-                                                  args[0] == "Poche Swap Choice" else None))
-assert fine(r) and list(off.values()) == ["no. making a family type parameter: No."] and len(rows) == 19, off
 print("SWAP TRIAL PASSED")
+
+# ---- 6d2. a part that swaps: built and tested by the engine, tied by a person, then checked with Revit doing the swapping
+swapping = sample_recipe.swapping()
+kinds, name = [f["name"] for f in swapping["families"][:2]], panel["name"]
+inner = [(kinds[0], finished), (kinds[1], build_family.build(swapping, standards, kinds[1])[1])]
+assert poche_family_run.needs(swapping["families"][2]) == sorted(kinds) and [f["name"] for f in poche_family_run.after(swapping, kinds[1])] == [name]
+
+
+def clicks(tie=None, prepare=None, meanwhile=None, r_=swapping, loaded=inner):
+    """[the report of each click]. tie = which placed parts a person ties, None = all. meanwhile(sim) = what else they do."""
+    folder = tempfile.mkdtemp()
+    try:
+        done, sim = button_run(r_, name, loaded, prepare, folder)
+        out = [done]
+        if done["report"]["by_hand"]:
+            behaviours.tie_by_hand(sim.state, "Bracket Type", tie)
+            if meanwhile:
+                meanwhile(sim)
+            before = sorted(sim.state.elements), dict(sim.state.values[sim.state.current]), dict(sim.state.assoc)
+            again = button_run(r_, name, loaded, None, folder, sim)[0]
+            out.append(again)
+            assert again is None or before == (sorted(sim.state.elements), dict(sim.state.values[sim.state.current]), dict(sim.state.assoc)), "the check changed something"
+        return out
+    finally:
+        shutil.rmtree(folder)
+
+
+def reads_right(r, now):
+    """every place holds the bracket its type or test asks for."""
+    for c in [c for c in r["cases"] if not c.get("skipped")]:
+        want = 2 if "Long" in c["name"] else 1
+        assert [c["numbers"]["swap:Bracket %d" % i] for i in (1, 2)] == [want, want], (now, c["name"], c["numbers"])
+
+
+one, two = [d["report"] for d in clicks()]
+for r in (one, two):
+    assert not r["break"] and not r["refused"] and not [c for c in r["cases"] if c.get("faults")] and len(r["cases"]) == 45, report.as_text(r)
+    reads_right(r, r["when"])
+assert one["result"] == "INCOMPLETE" and two["checked"] and two["result"] in ("INCOMPLETE", "NO DIFFERENCE EXPECTED") and not two["by_hand"]
+assert compare.compare_cases(one["cases"], two["cases"])[0] == [], "tied by hand it does what the engine did itself"
+assert [c["now"] for c in one["choices"]] == ["GEN_Sample Bracket : Standard"] * 2 + ["GEN_Sample Bracket-Long : Standard"] == [c["now"] for c in two["choices"]]
+hand = one["by_hand"][0]
+assert (hand["parameter"], hand["families"], hand["parts"]) == ("Bracket Type", kinds[:1], ["Bracket 1", "Bracket 2"]) and len(hand["ids"]) == 2
+text = report.as_text(one)
+assert text.index("TIE THE 2 PARTS TO BRACKET TYPE (1 STEP)") < text.index("FAMILY TYPE PARAMETERS, READ BACK") and "pick Bracket Type" in text, text
+assert not [q for q in one["learned"] if "be swapped" in q["settles"]], "the trial is left out: the build itself answers it"
+assert {"what the type of Bracket 1 is tied to, according to Revit": "Bracket Type"}.items() <= dict((q["asked"], q["answer"]) for q in two["learned"]).items()
+# the second report can pass in Revit, the first one never
+as_revit = lambda r: report.make_report("revit", name, "", {}, r["break"], r["refused"], r["log"], r["cases"], locks=r["locks"], by_hand=r["by_hand"])["result"]
+assert (as_revit(one), as_revit(two)) == ("INCOMPLETE", "PASS")
+# every type counts from the recipe's own sizes, not from the type before it or the first one
+mixed = copy.deepcopy(swapping)
+mixed["families"][2]["types"][0]["set"], mixed["families"][2]["tests"] = {"First Offset": 130}, []
+r = clicks(r_=mixed)[-1]["report"]
+assert r.get("checked"), report.as_text(r)
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+assert [(n[t + " / normal"]["param:First Offset"], n[t + " / normal"]["param:Panel Thickness"]) for t in ("Thick", "Thin", "Thick Long")] == [(130, 12), (150, 8), (150, 12)], n["Thin / normal"]
+# one part isn't tied: it is named, and the sizes aren't tried
+two = clicks([0])[1]["report"]
+assert [h["parts"] for h in two["by_hand"]] == [["Bracket 2"]] and not two["cases"] and as_revit(two) == "INCOMPLETE", report.as_text(two)
+assert "Select the placed GEN_Sample Bracket (Bracket 2)." in report.as_text(two), report.as_text(two)
+assert [h["parts"] for h in clicks([])[1]["report"]["by_hand"]] == [["Bracket 1", "Bracket 2"]]
+# what a person changed in between and no size can show: every one is named, and nothing is called a pass
+def first(sim, cls, **want):
+    return [e for e in sim.state.all(cls) if all(getattr(e, k, None) == v for k, v in want.items())][0]
+
+
+def wider(sim):
+    """another version of the swapped family was loaded."""
+    for e in sim.state.all("Family"):
+        if e.name == kinds[1]:
+            nested = e.nested
+            nested.values[nested.current][nested.param_named("Plate Width").id] += 10 * M.MM
+
+
+def also(cls):
+    return lambda sim: sim.state.add(copy.deepcopy(first(sim, cls)))
+
+
+def unlink(sim):
+    solid = first(sim, "Extrusion")
+    del sim.state.assoc[(solid.id, ("setting", "MATERIAL_ID_PARAM"))]
+for change, words in (
+        (wider, "has Plate Width at"), (also("Extrusion"), "The number of solids was 1 when it was built, and is now 2."),
+        (also("FamilyInstance"), "The number of placed parts was 2"), (also("ReferencePlane"), "The number of reference planes was"),
+        (unlink, "The material of Panel was"),
+        (lambda sim: setattr(sim.state.param_named("First Offset"), "instance", True), "The kind of the parameter First Offset was type"),
+        (lambda sim: setattr(first(sim, "ReferencePlane", name="Panel_Top"), "is_ref", 14), "Is Reference of the plane Panel_Top was"),
+        (lambda sim: setattr(first(sim, "Extrusion"), "visibility", {"_IsShownInCoarse": False}), "The detail levels of Panel was coarse, medium, fine"),
+        (lambda sim: first(sim, "Extrusion").settings.update(FAMILY_ELEM_SUBCATEGORY=-1), "The subcategory of Panel was")):
+    two = clicks(meanwhile=change)[1]["report"]
+    assert as_revit(two) in ("FAIL", "BROKE") and words in report.as_text(two), (words, report.as_text(two))
+# swapping loses something: the build itself sees it, so nobody is asked to tie anything
+for what, words in (("locks", "NOT HELD"), ("links", "Plate Height inside Bracket")):
+    out = clicks(prepare=lambda sim: setattr(sim.state, "swap_loses", what))
+    assert len(out) == 1 and out[0]["report"]["result"] == "FAIL" and words in report.as_text(out[0]["report"]), report.as_text(out[0]["report"])
+    two = clicks(meanwhile=lambda sim: setattr(sim.state, "swap_loses", what))[1]["report"]
+    assert two["result"] == "FAIL" and words in report.as_text(two), report.as_text(two)
+# somebody typed a size, picked another bracket in a type, took a lock out or deleted a part since
+def typed(sim):
+    sim.state.values[sim.state.current][sim.state.param_named("Panel Height").id] = 950 / 304.8
+two = clicks(meanwhile=typed)[1]["report"]
+assert [c["name"] for c in two["cases"]] == ["the open family"] and "Panel Height is 950.0000 in the type Thick. The recipe says 1000" in report.as_text(two), report.as_text(two)
+def picked(sim):
+    p = sim.state.param_named("Bracket Type").id
+    last = [t.id for t in sim.state.types][-1]
+    sim.state.values[last][p] = sim.state.values[sim.state.current][p]
+assert "Bracket Type is GEN_Sample Bracket : Standard in the type Thick Long. It should be GEN_Sample Bracket-Long" in report.as_text(clicks(meanwhile=picked)[1]["report"])
+def unlocked(sim):
+    d = [d for d in sim.state.all("Dimension") if d.sub == "align" and [r for r in d.refs if r[0] == "inst"]][-1]
+    sim.state.remove(d.id)
+two = clicks(meanwhile=unlocked)[1]["report"]
+assert two["result"] == "FAIL" and "Lock Bracket 2/Z is gone." in report.as_text(two), report.as_text(two)
+def deleted(sim):
+    sim.state.remove(sim.state.all("FamilyInstance")[-1].id)
+two = clicks([0], meanwhile=deleted)[1]["report"]
+assert two["result"] == "BROKE" and "gone from the open family" in two["break"]["error"] and two["break"]["undone"], report.as_text(two)
+# another family is open: a plane is gone or has another name
+assert clicks(meanwhile=lambda sim: setattr([p for p in sim.state.all("ReferencePlane") if p.name == "Panel_Top"][0], "name", "Else"))[1] is None
+# a loaded family that isn't the recipe's, one that lacks what the swap needs, and no folder for the note
+old = copy.deepcopy(swapping)
+old["sizes"]["Long Arm Length"]["value"] = 95
+r = clicks(r_=old)[0]["report"]
+assert r["result"] == "BROKE" and "The loaded 'GEN_Sample Bracket-Long' has Long Arm Length at 90" in r["break"]["error"], r["break"]
+bare = copy.deepcopy(swapping)
+bare["families"][1]["parameters"] = [p for p in bare["families"][1]["parameters"] if p["name"] != "Arm Visible"]
+bare["families"][1]["solids"][1].pop("visible")
+less = [inner[0], (kinds[1], build_family.build(bare, standards, kinds[1])[1])]
+r = clicks(r_=bare, loaded=less)[0]["report"]
+assert "'GEN_Sample Bracket-Long' has no instance parameter 'Arm Visible'" in r["break"]["error"] and r["break"]["undone"], r["break"]
+assert "is not loaded" in clicks(loaded=inner[:1])[0]["report"]["break"]["error"]
+r = build_family.build(swapping, standards, name, inner)[0]
+assert r["by_hand"] and not r["break"], report.as_text(r)
+flat_swap = dict(swapping["families"][2], kind="2d")
+assert "a swapped part in a 2D family" in R.not_built_yet(flat_swap) and not R.not_built_yet(swapping["families"][2])
+assert R.catalog(swapping, dict(swapping["families"][2], catalog=True)) is None
+print("PARTS THAT SWAP PASSED (built, tied by hand, checked, and every loss named)")
+
+# ---- 6d3. a stamped recipe for an older version of the standards
+newer = lambda parts: dict(standards, version=2, next_version={"changed_parts": {"list": parts}})
+assert R.why_not(ready, newer([])) == [] and len(R.why_not(dict(ready, standards=3), newer([]))) == 3
+assert R.why_not(ready, newer(["templates/Sample Door.rft", "object_styles/Detail Items/subcategories/Sample Cut"])) == []
+for part in ("templates/Metric Generic Model.rft", "parameters", "object_styles/Generic Models/subcategories/Sample Metal", "a typing mistake",
+             "templates/Nothing.rft", "object_styles/Generic Models/subcategories/Nothing"):
+    assert len(R.why_not(ready, newer([part]))) == 1, part
+assert len(R.why_not(ready, dict(standards, version=2))) == 1, "no list counts as changed"
+r = build_family.build(recipe, newer([]), bracket["name"])[0]
+assert "Written for standards version 1, built with version 2" in report.as_text(r) and "Written for" not in report.as_text(clean[0][1])
+print("OLDER STANDARDS PASSED")
 
 # ---- 6e. a nested part that stays behind when only one plane moves, as in Revit on 2026-12-26. Asked again it comes, or it comes
 # only in two steps, or never. The locks are counted once whatever happens
@@ -981,13 +1208,14 @@ def stubborn(mode):
             for i, old in was.items():
                 e = state.elements[i]
                 far = abs(e.point[2] - old[2]) * 304.8
-                if far > 1 and testing[0] > 1 and (mode == "never" or mode == "asked twice" and not seen.get(i) or mode == "two steps" and far > 60):
+                if far > 1 and testing[0] > 1 and (mode == "never" or mode in ("asked twice", "only before") and not seen.get(i) or mode == "two steps" and far > 60):
                     e.point, seen[i] = old, True
                 else:
                     seen[i] = False
         M.regenerate = regenerate
         undo.append(lambda: setattr(M, "regenerate", real))
-        sim.deny = lambda member, args: testing.__setitem__(0, testing[0] + (member == "FamilyManager.NewType"))
+        sim.deny = lambda member, args: testing.__setitem__(0, 0 if member == "Transaction.Commit" and mode == "only before" else
+                                                            testing[0] + (member == "FamilyManager.NewType"))
     testing, undo = [0], []                          # the second type is made last, so the tests start after it
     try:
         return build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)], prepare=prepare)[0]
@@ -997,11 +1225,25 @@ def stubborn(mode):
 
 
 usual = build_family.build(recipe, standards, panel["name"], [(bracket["name"], finished)])[0]
-r = stubborn("asked twice")
+r = stubborn("only before")                         # right at once after Revit kept the family: a pass, and the report names it
+assert fine(r) and r["late"] and not r["look"] and not [l for l in r["late"] if l["kept"]], report.as_text(r)
+assert "it was right at once" in report.as_text(r)
+top = poche_family_page.page(dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
+assert "Something was right only when Revit was asked twice" in top and "right at once" in top and " mm" in top and "Look at" in top
+r = stubborn("asked twice")                         # late in the kept family too: a person looks, and then locks and saves
 assert fine(r) and r["late"] and "NOT HELD" in r["late"][0]["first"], report.as_text(r)
+seen = report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"])
+assert seen["result"] == "INCOMPLETE" and seen["look"] == r["late"] and all(l["kept"] for l in r["late"]), seen["look"]
+seen["to_lock"] = r["to_lock"]
+words = poche_family_run.summary({"report": seen, "file": "r.json", "catalog": None, "problems": []}, recipe, panel["name"])
+assert "asked twice, so look at them first" in words[0] and words[1][0].startswith("Look at the") and "Tick Lock" in words[1][1] and "save it as" in words[1][2], words
+top = poche_family_page.page(seen, "GEN", words[0], words[1]).split("click a line to open it")[0]
+assert "1 step left" in top and "before you save" in top and "Then set it back: " in top and "Tick Lock beside these" in top and "What went wrong" not in top, top
+assert "wasn't tested again" in report.as_text(dict(r, late=[dict(l, untested=True) for l in r["late"]]))
+assert "isn't ready" not in top and "LOOK AT" in report.as_text(seen)
+assert report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"], refused=[{"error": "No."}])["look"] == []
 assert [l["tests"] for l in r["locks"]] == [l["tests"] for l in usual["locks"]] and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual["cases"]]
 assert "CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE" in report.as_text(r)
-assert "Type one of them in Family Types" in poche_family_page.page(dict(r, result="PASS"), "GEN", "", [])
 for mode, words in (("two steps", True), ("never", False)):
     r = stubborn(mode)
     bad = [c for c in r["cases"] if c["faults"]]
@@ -1018,7 +1260,14 @@ if in_ironpython.console():
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
-        assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (19 if name == panel["name"] else 0), name
+        assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (18 if name == panel["name"] else 0), name
+    one, two = in_ironpython.reports(swapping, standards)[2], None
+    two = one["second"]
+    for r in (one, two):
+        assert not r["break"] and compare.compare_cases(clicks()[0]["report"]["cases"], r["cases"])[0] == [], report.as_text(r)
+    assert one["by_hand"] and not two["by_hand"] and not one["said"][0], one["said"]
+    theirs = in_ironpython.reports(symbolic, standards)[0]
+    assert compare.compare_cases(with_lines()[0]["cases"], theirs["cases"])[0] == [] and not theirs["said"][0] and not theirs["refused"], report.as_text(theirs)
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     for r in (drawing, hatched):

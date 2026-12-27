@@ -58,6 +58,7 @@ try:
         print("BUTTON TESTS SKIPPED: no call list here. Set POCHE_SIM_DATA (see tests/simulator/README.md)")
         sys.exit(0)
     import build_family
+    import behaviours
     import hosts
 
     class Leave(Exception):
@@ -69,8 +70,9 @@ try:
 
     # ---- 2. the button
     def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB,
-              trials=False, template="Generic Models"):
+              trials=False, template="Generic Models", stay=None, can_select=True):
         """click the button and answer its windows in order. Returns (everything it showed, finished family).
+        stay = a dictionary to keep this Revit and this computer in, for a second click. "selected" in it is what the button selected.
         trials = with the two small trials switched on, which Revit has answered and the button now leaves out."""
         button = BUTTON
         if trials:
@@ -78,7 +80,9 @@ try:
                 text = f.read()
             assert text.count("TRY_HOLLOW, TRY_ROUND = False, False") == 1
             button = put("trials", "script.py", text.replace("TRY_ROUND = False, False", "TRY_ROUND = True, True"))
-        home = tempfile.mkdtemp(dir=work)
+        stay = {} if stay is None else stay
+        home = stay.setdefault("home", None) or tempfile.mkdtemp(dir=work)
+        stay["home"] = home
         for folder, name, content in files:
             put(os.path.join(home, "Downloads" if folder == "downloads" else folder), name, content)
         shown, left = [], list(answers)
@@ -99,11 +103,17 @@ try:
             return left.pop(0)
         page, reports, opened = [], [], []
         os.startfile = opened.append                 # Windows only
-        sim = hosts.new_sim(CALLS, TEMPLATES[template], "pyrevit", families)
+        sim = stay.get("sim") or hosts.new_sim(CALLS, TEMPLATES[template], "pyrevit", families)
+        stay["sim"] = sim
         if prepare:
             prepare(sim)
         fake = hosts.Plain
-        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, revit=fake(doc=sim.document if is_family else None),
+
+        def set_to(parts):
+            if not can_select:
+                raise ValueError("no selection")
+            stay["selected"] = [e._id for e in parts]
+        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, revit=fake(doc=sim.document if is_family else None, get_selection=lambda: fake(set_to=set_to)),
                        forms=fake(pick_file=lambda **k: left.pop(0)),
                        script=fake(exit=leave, get_output=lambda: fake(print_html=page.append)))
         ui = fake(exchange_dir=lambda f: os.path.join(home, "exchange"), setup=lambda *a: None, esc=lambda t: "%s" % t,
@@ -139,7 +149,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 5, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 11, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -241,6 +251,45 @@ try:
         thin["recipe"]["approval"][key] = {"fingerprint": R.fingerprint(thin["recipe"])}
     page = press([0, bracket["name"], True], files=[("downloads", "t.json", thin)])[1]
     assert "2 of 12 test sizes went wrong" in page and "Close the family without saving." in page
+
+    # a part that swaps: the first click builds and says what to tie, the second one checks the same family
+    swapping = sample_recipe.swapping()
+    for key in ("tables_approved", "check_stamp"):
+        swapping["approval"][key] = {"fingerprint": R.fingerprint(swapping)}
+    kinds, swaps = [f["name"] for f in swapping["families"][:2]], {"files": [("downloads", "s.json", dict(build_file, recipe=swapping))]}
+    parts = [(k, build_family.build(swapping, standards, k)[1]) for k in kinds]
+    assert "Load GEN_Sample Bracket and GEN_Sample Bracket-Long into" in press([0, None], **swaps)[0][1][3][2][2]
+    assert kinds[1] in stops("Load the inner family first", [0, panel["name"]], families=parts[:1], **swaps)[2]
+    stay = {}
+    shown, page, files, state = press([0, panel["name"], True], parts, stay=stay, **swaps)
+    top = page.split("click a line to open it")[0]
+    assert "1 step left" in top and "all 42 test sizes passed. One step is left for you." in top and "What went wrong" not in top, top
+    order = [top.index(w) for w in ("Tie the 2 parts to Bracket Type (1 step)", "(Bracket 1, Bracket 2). Poch\u00e9 did that for you.", "pick Bracket Type",
+                                    "Click Build Family again and pick Check", "Don't tick Lock beside any parameter yet", "Do the step above")]
+    assert order == sorted(order) and "TIE THE" not in page and "Tie the 2" not in page.split("click a line to open it")[1], page
+    assert stay["selected"] == [e.id for e in state.all("FamilyInstance")] and "Family type parameters, read back" in page, page
+    # nothing is tied yet
+    shown, page, files, _ = press(["check"], stay=stay, files=())
+    assert shown[0][0] == "Check GEN_Sample Panel?" and "Bracket Type" in shown[0][1] and "Nothing was tested yet. Still to tie: Bracket 1, Bracket 2 to Bracket Type." in page, page
+    # one is
+    behaviours.tie_by_hand(stay["sim"].state, "Bracket Type", [0])
+    page = press(["check"], stay=stay, files=(), can_select=False)[1]
+    assert "Still to tie: Bracket 2 to" in page and "Tie the part to Bracket Type" in page and "did that for you" not in page, page
+    behaviours.tie_by_hand(stay["sim"].state, "Bracket Type")
+    shown, page, files, _ = press(["check"], stay=stay, files=())
+    top = page.split("click a line to open it")[0]
+    assert "PASS" in top and "Bracket Type swaps its parts, and all 42 test sizes passed." in top and "Tick Lock beside these parameters (" in top, top
+    assert "pick each type and look at it in the 3D view. Then save it as GEN_Sample Panel.rfa" in top and "Tie the" not in page, top
+    assert len([f for f in files if f.endswith(".json")]) >= 1 and "Check GEN_Sample Panel?" == shown[0][0]
+    # somebody typed a size since, or wants to build something else
+    state = stay["sim"].state
+    state.values[state.current][state.param_named("Panel Height").id] = 950 / 304.8
+    page = press(["check"], stay=stay, files=())[1]
+    assert "The open family isn't as it was built." in page and "Panel Height is 950" in page and "Put right what is named above" in page, page
+    assert press([None], stay=stay, files=())[1] == ""
+    shown, page, _, _ = press(["build", 0, panel["name"], True], stay=stay, files=())
+    assert "already has parts or planes in it" in page and "Nothing in the family was changed." in page, page
+    print("TWO CLICKS PASSED")
 
     # a 2D file: the inner detail, then the outer one, each in an empty detail item template
     drawing = sample_recipe.drawing()

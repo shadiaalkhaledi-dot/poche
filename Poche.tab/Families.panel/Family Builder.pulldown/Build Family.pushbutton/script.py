@@ -7,6 +7,9 @@ calls it makes and where they were checked. This file only asks, starts it and s
 
 It builds only what was approved: the yes to the tables and the page's check stamp must both be for exactly
 this recipe. It never loads or saves a family: nested families are loaded, and the result is saved, by hand.
+
+A family with a part that swaps takes two clicks. After the first one a person ties the parts to their parameter, which no
+script can do. The second one finds the same family open and offers to check it, without building anything.
 """
 __title__ = "Build\nFamily"
 __doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save.")
@@ -29,6 +32,7 @@ SHOWN = 6                                            # how many files the first 
 
 doc = revit.doc
 home = os.path.join(ui.exchange_dir(__file__), "families")
+notes = os.path.join(home, "check")                  # about families that wait for a step by hand
 downloads = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
@@ -36,6 +40,51 @@ def stop(title, message, detail=None):
     D.notice(title, message, detail=detail, eyebrow=u"Families", section=SEC, ok=u"Close")
     script.exit()
 
+
+def show(done, recipe, name):
+    """the page, and a last window with the report."""
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    r = done["report"]
+    headline, steps = run.summary(done, recipe, name)
+    selected = bool(r["by_hand"]) and select([i for h in r["by_hand"] for i in h["ids"]])
+    out.print_html(page.page(r, name, headline, steps, done["problems"], selected))
+    if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
+                                  yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
+                                  eyebrow=u"Families", section=SEC):
+        try:
+            os.startfile(os.path.dirname(done["file"]))
+        except Exception as ex:
+            stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (os.path.dirname(done["file"]), ex))
+
+
+def select(ids):
+    """select the parts for the step by hand. If it doesn't work, the page says to do that by hand too."""
+    try:
+        revit.get_selection().set_to([doc.GetElement(i) for i in ids])
+        return True
+    except Exception:
+        return False
+
+
+open_family = doc is not None and doc.IsFamilyDocument
+
+# ---- 0. is this a family that waits for its check? -------------------------------
+note = run.built_here(doc, notes) if open_family else None
+if note:
+    swap = u" and ".join(p["name"] for p in R.swaps(R.family_of(note["recipe"], note["name"])))
+    choice = D.choose(u"Check %s?" % note["name"], [
+        (u"check", u"Check this family", u"Tries every test size, with %s doing the swapping. Nothing is changed" % swap),
+        (u"build", u"Build another family", u"Open a new, empty family for it first")],
+        eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once its parts are tied to %s." % (note["when"], swap))
+    if choice is None:
+        script.exit()
+    if choice == u"check":
+        reasons = run.why_not(note["recipe"], note["standards"])
+        if reasons:
+            stop(u"This family can't be checked", u"Its recipe isn't approved any more.", u"\n".join(reasons))
+        show(run.check(doc, note, os.path.join(home, "reports"), u"Poche button", listen=listen.listen), note["recipe"], note["name"])
+        script.exit()
 
 # ---- 1. which file ---------------------------------------------------------------
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
@@ -64,7 +113,6 @@ if reasons:
 
 # ---- 2. which family, and is the right template open ------------------------------
 families = recipe["families"]
-open_family = doc is not None and doc.IsFamilyDocument
 loaded = [name_of(f) for f in DB.FilteredElementCollector(doc).OfClass(DB.Family)] if open_family else []
 rows = []
 for i, f in enumerate(families):
@@ -98,18 +146,7 @@ if not D.confirm(u"Build %s?" % name, u"Poch\u00e9 fills the open family, then t
                  u"done. Nothing is saved.", yes=u"Build", detail=detail, eyebrow=u"Families", section=SEC):
     script.exit()
 done = run.run(doc, recipe, standards, name, os.path.join(home, "reports"), u"Poche button", listen=listen.listen,
-               try_hollow=TRY_HOLLOW, try_round=TRY_ROUND, try_swap=TRY_SWAP)
+               try_hollow=TRY_HOLLOW, try_round=TRY_ROUND, try_swap=TRY_SWAP, notes=notes)
 
 # ---- 4. what happened ------------------------------------------------------------
-out = script.get_output()
-ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
-r = done["report"]
-headline, steps = run.summary(done, recipe, name)
-out.print_html(page.page(r, name, headline, steps, done["problems"]))
-if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
-                              yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
-                              eyebrow=u"Families", section=SEC):
-    try:
-        os.startfile(os.path.dirname(done["file"]))
-    except Exception as ex:
-        stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (os.path.dirname(done["file"]), ex))
+show(done, recipe, name)

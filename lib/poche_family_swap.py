@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Can a nested part be swapped for another family, and do its locks and links stay?
+"""Does a nested part keep its locks and links, on its own and when another family takes its place?
 
-Asked before a family with nested parts is built, when a second family of the same category is loaded too, and undone
-before the build. A small family is built by the family engine: one placed part, locked at its centres to three planes and
-linked by what both families have. Then its type is tied to a family type parameter, and it is swapped there and back.
-After each swap the planes move and the linked sizes change, and every answer is read from the placed part.
+Asked before a family with nested parts is built, and undone before the build. A small family is built by the family engine:
+one placed part, locked at its centres to three planes and linked by what the recipe links. The planes move one by one and
+together. When a second family of the same category is loaded too, the part is then swapped there and back. After each swap
+the planes move and the linked sizes change, and every answer is read from the placed part.
 
-NOT PROVEN IN REVIT YET, and Autodesk's reference doesn't say which setting takes a family type parameter: both that
-could are tried. If neither works the part is swapped directly, so the locks and links still get their answer.
-Calls checked against Revit's reference: FamilyManager: AddParameter(name, group, category, instance) Set(parameter,
-ElementId) CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter GetAssociatedFamilyParameter
+Revit's answer on 2026-12-26: a direct swap keeps the locks and the links, both ways. A script can't tie the part to a family
+type parameter ("This parameter cannot be associated"), so that is a hand step. A recipe that swaps a part is therefore tested
+by the engine itself, and this trial is left out.
+Calls checked against Revit's reference: FamilyManager.GetAssociatedFamilyParameter
 FamilyInstance.Symbol  FamilySymbol.Family  Element: Category IsValidObject  GeometryInstance.GetInstanceGeometry
 """
 from pyrevit import DB
@@ -20,8 +20,9 @@ from poche_names import name_of
 
 MM = engine.MM
 SWAP = u"whether a nested part can be swapped for another family and keep its locks and links"
-HOST, PART, CHOICE = u"Poche Swap Test", u"Swapped part", u"Poche Swap Choice"
+HOST, PART = u"Poche Swap Test", u"Swapped part"
 STARTS = {u"X": 40.0, u"Y": 30.0, u"Z": 300.0}       # mm: where the three planes stand
+AFTER = u"after swapping to "
 BY = 7.0                                             # mm: how far they move
 
 
@@ -31,7 +32,7 @@ def loaded(doc):
 
 def others(doc, family):
     """[symbol], one for each loaded family of the same category as the first nested part that the family doesn't use."""
-    used = [n["family"] for n in family.get("nested", [])]
+    used = R.needs(family)
     mine = [s for s in loaded(doc) if used and name_of(s.Family) == used[0]]
     if not mine:
         return []
@@ -48,7 +49,7 @@ def unused(doc, recipe, family):
     was only loaded for this trial has to be taken out by hand before the family is saved."""
     inside, look = set(), [family]
     while look:
-        for name in [n["family"] for n in look.pop().get("nested", [])]:
+        for name in R.needs(look.pop()):
             if name not in inside:
                 inside.add(name)
                 look += [f for f in recipe["families"] if f["name"] == name]
@@ -112,7 +113,7 @@ def small_recipe(recipe, family, standards, nested, links):
 
 
 def swap(doc, recipe, standards, family, where, when, versions, listen, say):
-    """([rows for the report's "learned"], undone). Nothing is asked when no second family is loaded."""
+    """([rows for the report's "learned"], undone). Without a second family the part is only moved, not swapped."""
     out, nested = [], (family.get("nested") or [None])[0]
     if nested is None or not [f for f in recipe["families"] if f["name"] == nested["family"]]:
         return out, True
@@ -129,8 +130,10 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
                 break
     except Exception as ex:
         told(u"looking at the other loaded families", u"no error", engine.first_line(ex))
-    if other is None or doc.IsModifiable:            # modifiable = the look itself could not be undone
-        return out, not doc.IsModifiable
+    if doc.IsModifiable:                             # the look itself could not be undone
+        return out, False
+    if other is None:
+        links = nested.get("links", [])
     small = small_recipe(recipe, family, standards, nested, links)
     r = engine.build(doc, small, standards, HOST, where, when, versions, listen, trial=True,
                      say=lambda text: say(u"swap, " + text), also=lambda b: there_and_back(b, small, other, told))
@@ -145,37 +148,17 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
 
 def there_and_back(b, recipe, other, told):
     nested, part = b.nested[PART]
-    links = nested["links"]
-    own = part.Symbol
+    links, own = nested["links"], part.Symbol
+    after_swap(b, recipe, part, own, links, told, u"before any swap")
+    if other is None:
+        return
     if not other.IsActive:
         other.Activate()
-    choice, tied, why = None, None, []
-    try:
-        b.item = u"making a family type parameter"
-        choice = b.fm.AddParameter(CHOICE, DB.GroupTypeId.Construction, own.Category, False)
-        b.fm.Set(choice, own.Id)
-    except Exception as ex:
-        why.append(u"%s: %s" % (b.item, engine.first_line(ex)))
-    for setting in () if why else (u"ELEM_TYPE_PARAM", u"ELEM_FAMILY_AND_TYPE_PARAM"):
-        try:
-            b.item = u"tying " + setting
-            b.fm.AssociateElementParameterToFamilyParameter(part.get_Parameter(getattr(DB.BuiltInParameter, str(setting))), choice)
-            tied = setting
-            break
-        except Exception as ex:
-            why.append(u"%s: %s" % (setting, engine.first_line(ex)))
-    told(u"can the part's type be tied to a family type parameter", u"yes, by ELEM_TYPE_PARAM",
-         u"yes, by " + tied if tied else u"no. " + u" ".join(why))
-    after_swap(b, recipe, part, own, links, told, u"before any swap")
     for symbol in (other, own):
         b.item = u"swapping to " + name_of(symbol.Family)
-        if tied:
-            b.fm.Set(choice, symbol.Id)
-        else:
-            part.Symbol = symbol
+        part.Symbol = symbol
         b.doc.Regenerate()
-        after_swap(b, recipe, part, symbol, links, told,
-                   u"after swapping%s to %s" % (u"" if tied else u" directly", name_of(symbol.Family)))
+        after_swap(b, recipe, part, symbol, links, told, AFTER + name_of(symbol.Family))
 
 
 def after_swap(b, recipe, part, symbol, links, told, now):
