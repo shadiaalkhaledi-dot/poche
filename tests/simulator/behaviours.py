@@ -738,6 +738,8 @@ def up_in(n):
 @rule("call", "Instance.GetTransform", "FamilyInstance.GetTransform", label="reference")
 def _(sim, i):
     frame = getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))
+    if sim.odd_ways and hasattr(sim.rec(i), "frame"):
+        return sim.make("Transform", _ways=[[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
     return sim.make("Transform", _ways=[[sign if k == axis else 0.0 for k in range(3)] for axis, sign in frame])
 
 

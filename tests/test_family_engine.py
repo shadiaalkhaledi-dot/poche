@@ -447,8 +447,17 @@ r = with_part(own_depth=500.0)[0]                     # Revit decides how deep a
 assert fine(r) and not r["refused"] and len([m for m in r["log"] if "another depth" in m["what"] and m["numbers"]["at"] == 500]) == 3, report.as_text(r)
 assert not [l for l in r["locks"] if l["id"].endswith("Dot/on")] and [k for k in sorted(r["cases"][0]["numbers"]) if k.startswith("nested:")] == [
     "nested:Plan Dot:x", "nested:Plan Dot:y", "nested:Side Dot:y", "nested:Side Dot:z", "nested:Upper Dot:y", "nested:Upper Dot:z"], sorted(r["cases"][0]["numbers"])
+# Revit gives the part's directions in a way nobody foresaw: no matter when its middle is held, a stop when a side is
+middles = copy.deepcopy(flat_part)
+for n in middles["families"][1]["nested"]:
+    n["holds"][0]["ref"] = "centre_lr"
+r = with_part(given=middles, odd_ways=True)[0]
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if "can't be held along" in m["what"]]) == 6, report.as_text(r)
+r = with_part(odd_ways=True)[0]
+assert r["result"] == "BROKE" and "can't be held along Y by left" in report.as_text(r), report.as_text(r)
 for change, words in (
-        (lambda f: f["nested"][0]["holds"][0].update(ref="centre_fb"), "can't be held along Y by centre_fb"),
+        (lambda f: f["nested"][0]["holds"][0].update(ref="centre_fb"), "are not lined up"),
+        (lambda f: f["nested"][1]["holds"][0].update(ref="front"), "can't be held along Y by front"),
         (lambda f: f["nested"][0].pop("on"), "is a 2D family, and the recipe doesn't say which plane it lies on"),
         (lambda f: f["nested"][0].update(on="Plate_Left"), "a 2D part on a plane that the recipe makes"),
         (lambda f: f["nested"][0].update(links=[{"host": "Plate Width", "nested": "Dot Width"}]), "links or a swap on a 2D part"),

@@ -1604,8 +1604,13 @@ class Build(object):
             view = self.facing_view(n["on"])
             part = self.make.NewFamilyInstance(self.xyz(goal), symbol, view)
             self.doc.Regenerate()
-            for h in n["holds"]:
-                self.own_way(n, part, h)             # it says so when the recipe has the two the other way round
+            for h in n["holds"]:                     # it says so when the recipe has the two the other way round
+                try:
+                    self.own_way(n, part, h)
+                except BuildError as ex:             # held by its middle it needs no direction, and Revit won't line up the wrong one
+                    if h["ref"] not in (u"centre_lr", u"centre_fb"):
+                        raise
+                    self.note(first_line(ex), n["name"])
             return part
         try:
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
@@ -1736,7 +1741,7 @@ class Build(object):
         for h in n["holds"]:
             if inner:
                 away = at[R.reference_plane(inner[0], self.standards, h["ref"])][1]
-                out[R.AXES.index(h["axis"])] += away * (self.own_way(n, part, h) if n.get("on") else 1)
+                out[R.AXES.index(h["axis"])] += away * (self.own_way(n, part, h) if n.get("on") and away else 1)
             elif h["ref"] not in (u"centre_lr", u"centre_fb"):
                 raise BuildError(u"'%s' is not in this recipe, so only its two centre planes can hold it, not %s." % (
                     self.inside(n, part), h["ref"]))
