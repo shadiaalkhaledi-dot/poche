@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -82,11 +83,12 @@ print("SEARCH PASSED")
 
 # ---- a stand-in Excel -----------------------------------------------------------------------
 class Cells(object):
-    def __init__(self, sheet, address):
+    """whole: it came from Rows. Only then does Excel know the level of a fold."""
+    def __init__(self, sheet, address, whole=False):
         self.sheet, self.address = sheet, address
         m = re.match(u"^([A-Z]+)?([0-9]+)(?::([A-Z]+)?([0-9]+))?$", address)
         self.col, self.row, self.last = m.group(1), int(m.group(2)), int(m.group(4) or m.group(2))
-        self.thing = self
+        self.thing, self.whole = self, whole
 
     def at(self):
         return self.sheet.rows.setdefault(self.row, {}).setdefault(self.col, {})
@@ -99,13 +101,18 @@ class Cells(object):
                 def GetValue(self, r, c):
                     return sheet.rows.get(r, {}).get(u"ABC"[c - 1], {}).get("v")
             return Block()
+        if name == "EntireRow":
+            return Cells(self.sheet, u"%d:%d" % (self.row, self.row), whole=self.sheet.no_folds is False)
         if name == "OutlineLevel":
+            if not self.whole:
+                raise Exception("Unable to get the OutlineLevel property of the Range class")
             return self.sheet.levels.get(self.row, 1)
         return {"Value2": self.at().get("v"), "NumberFormat": self.at().get("f", u"General"),
                 "HasFormula": bool(self.at().get("formula"))}[name]
 
     def put(self, name, value):
         if name == "OutlineLevel":
+            assert self.whole
             self.sheet.levels[self.row] = value
         elif name == "NumberFormat":
             self.at()["f"] = value
@@ -121,9 +128,10 @@ class Cells(object):
     def call(self, name, *values):
         rows = self.sheet.rows
         if name == "Insert":
-            for n in sorted(rows, reverse=True):
-                if n >= self.row:
-                    rows[n + 1] = rows.pop(n)
+            for some in (rows, self.sheet.levels):
+                for n in sorted(some, reverse=True):
+                    if n >= self.row:
+                        some[n + 1] = some.pop(n)
         elif name == "Copy":
             rows[values[0].row] = dict((c, dict(v)) for c, v in rows[self.row].items())
         elif name == "ClearContents":
@@ -146,8 +154,8 @@ class Plain(object):
 
 
 class Sheet(object):
-    def __init__(self, rows, stubborn=False):
-        self.rows, self.levels, self.stubborn = {}, {}, stubborn
+    def __init__(self, rows, stubborn=False, no_folds=False, spoiled=False):
+        self.rows, self.levels, self.stubborn, self.no_folds, self.spoiled = {}, {}, stubborn, no_folds, spoiled
         for n, (a, b, c) in enumerate(rows, 6):
             self.rows[n] = {u"A": {"v": a, "f": u"@"}, u"B": {"v": b}, u"C": {"v": c, "f": u"@"},
                             u"D": {"formula": True}, u"E": {"v": u"a remark"}}
@@ -156,10 +164,27 @@ class Sheet(object):
     def get(self, name, *values):
         if name == "Range":
             return Cells(self, values[0])
+        if name == "Rows":
+            return Plain(Item=lambda n: Cells(self, u"%d:%d" % (n, n), whole=not self.no_folds))
         if name == "UsedRange":
             count = max(self.rows) - min(self.rows) + 1
             return Plain(Row=min(self.rows), Rows=Plain(Count=count), Column=1, Columns=Plain(Count=5))
         return {"ProtectContents": False, "Name": u"Keynotes"}[name]
+
+    def save(self, log):
+        """a real file, so what is read back afterwards is really read."""
+        log["saved"] = True
+        some = self.list()[:-1] if self.spoiled else self.list()
+        X.write_tables(path, [{"name": n, "headers": [u"", u"", u""], "rows": some} for n in (u"Keynotes", u"Copy")])
+        with zipfile.ZipFile(path) as z:
+            parts = [(n, z.read(n)) for n in z.namelist()]
+        level = dict((i, self.levels.get(n, 0)) for i, n in enumerate(sorted(self.rows), 2))
+        with zipfile.ZipFile(path, "w") as z:
+            for name, data in parts:
+                if name.endswith("sheet1.xml"):
+                    data = re.sub(u'<row r="([0-9]+)"', lambda m: u'%s outlineLevel="%d"' % (
+                        m.group(0), level.get(int(m.group(1)), 0)), data.decode("utf-8")).encode("utf-8")
+                z.writestr(name, data)
 
     def list(self):
         return [tuple(self.rows[n].get(c, {}).get("v") or u"" for c in u"ABC") for n in sorted(self.rows)]
@@ -169,7 +194,7 @@ def excel(sheet, log, read_only=False):
     class Settings(object):
         def get(self, name, *values):
             return u"Settings" if name == "Name" else log.setdefault(values[0], Plain(Value2=u"Last text file written"))
-    book = Plain(ReadOnly=read_only, Saved=True, Save=lambda: log.update(saved=True), Close=lambda keep: log.update(closed=keep),
+    book = Plain(ReadOnly=read_only, Saved=False, Save=lambda: sheet.save(log), Close=lambda keep: log.update(closed=keep),
                  Worksheets=Plain(Count=2, Item=lambda k: Settings() if k in (2, u"Settings") else sheet))
     app = Plain(Workbooks=Plain(Open=lambda *a: log.update(open=a) or book), Quit=lambda: log.update(quit=True))
     log["app"] = app
@@ -207,6 +232,21 @@ try:
         (u"05050", u"GRATING", u"Div 05"), (u"05051", u"PLATE", u"Div 05"), LIST[4], (u"06001", u"", u"Div 06"),
         (u"Div 07", u"THERMAL", u"1"), (u"07001", u"MEMBRANE", u"Div 07")], sheet.list()
     assert sheet.rows[10][u"D"]["formula"] and "v" not in sheet.rows[10][u"E"] and sheet.levels[10] == 2
+    assert out.lost == [] and E._folds(path, u"Keynotes")[u"05050"] == 2
+
+    def fresh():
+        X.write_tables(path, [{"name": n, "headers": [u"", u"", u""], "rows": LIST} for n in (u"Keynotes", u"Copy")])
+    fresh()
+    out, log = run(Sheet(LIST, no_folds=True), K.changes(rows))      # Excel won't talk about folds: the notes are kept
+    assert log["saved"] and len(out.lost) == 4 and u"05050 doesn't fold with its group (Unable" in u" ".join(out.lost), out.lost
+    fresh()
+    first = E.read(path).rows
+    try:
+        run(Sheet(LIST, spoiled=True), K.changes(rows))
+        raise AssertionError("no error")
+    except Exception as ex:
+        assert u"the backup was put back" in u"%s" % ex, ex
+    assert [(r.code, r.text) for r in E.read(path).rows] == [(r.code, r.text) for r in first]
     print("EXCEL WRITE PASSED")
 
     theirs = [x if x[0] != u"05048" else (u"05048", u"SOMEONE ELSE", u"Div 05") for x in LIST]

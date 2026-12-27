@@ -25,7 +25,7 @@ import poche_xlsx as X
 LETTERS = {1: u"A", 2: u"B", 3: u"C"}
 NO_MACROS, SHIFT_DOWN = 3, -4121
 BACKUPS = u"Keynote backups"
-WAY = 1                    # raise it when the steps in save() change, so every computer tries them on a copy again
+WAY = 2                    # raise it when the steps in save() change, so every computer tries them on a copy again
 
 
 class Stop(Exception):
@@ -54,12 +54,20 @@ def _grid(xml, shared):
     return out
 
 
+def _folds(path, sheet):
+    """{code: level of its row's fold} from the file."""
+    levels = {}
+    book = read(path, levels)
+    return dict((r.code, levels.get(r.place, 0)) for r in reversed(book.rows)) if book.sheet == sheet else {}
+
+
 def _shared(root):
     """the texts, without the reading aids that Excel adds to some languages."""
     return [u"".join(X._u(t.text) for t in si.iter("{%s}t" % X.NS)) for si in root.findall("{%s}si" % X.NS)]
 
 
-def read(path):
+def read(path, levels=None):
+    """levels: a dictionary that gets {row number: level of its fold}."""
     z = zipfile.ZipFile(path, "r")
     try:
         shared = _shared(ET.fromstring(z.read("xl/sharedStrings.xml"))) if "xl/sharedStrings.xml" in z.namelist() else []
@@ -80,6 +88,10 @@ def read(path):
             score = len([r for r in rows if r.under and r.under in codes])
             if score and (best is None or score > best[0]):          # the first of two equal ones: the list itself
                 best = score, name, rows
+                if levels is not None:
+                    levels.clear()
+                    levels.update((int(row.get("r")), int(row.get("outlineLevel") or 0))
+                                  for row in ET.fromstring(z.read(target)).iter("{%s}row" % X.NS))
     finally:
         z.close()
     if best is None:
@@ -229,14 +241,30 @@ def _put(sheet, row, column, text):
     cell.put("Value2", text)
 
 
-def _insert(sheet, after, values, like):
-    """a new row that looks like the note in row like, with its formulas."""
+def _row(sheet, row):
+    """a whole row. Excel gives the level of a fold only for Rows(5): for Range("5:5") it answered with an error
+    (first run in Revit, 26 Dec 2026)."""
+    return sheet.get("Rows").get("Item", row)
+
+
+def _entire_row(sheet, row):
+    return sheet.get("Range", u"A%d" % row).get("EntireRow")
+
+
+def _insert(sheet, after, values, like, said):
+    """a new row that looks like the note in row like, with its formulas. said: gets what Excel complained about."""
     row = after + 1
     sheet.get("Range", u"%d:%d" % (row, row)).call("Insert", SHIFT_DOWN)
     like = like + 1 if like >= row else like
     sheet.get("Range", u"%d:%d" % (like, like)).call("Copy", sheet.get("Range", u"%d:%d" % (row, row)).thing)
-    level = sheet.get("Range", u"%d:%d" % (like, like)).get("OutlineLevel")
-    sheet.get("Range", u"%d:%d" % (row, row)).put("OutlineLevel", level)
+    for whole in (_row, _entire_row):
+        try:
+            level = whole(sheet, like).get("OutlineLevel")
+            if whole(sheet, row).get("OutlineLevel") != level:
+                whole(sheet, row).put("OutlineLevel", level)
+            break
+        except Exception as ex:                                      # the note counts more than its fold. save() looks
+            said.append(u"%s" % ex)                                  # in the file whether the row folds
     used = sheet.get("UsedRange")
     for column in range(4, used.get("Column") + used.get("Columns").get("Count")):
         cell = sheet.get("Range", u"%s%d" % (X.col_letter(column - 1), row))
@@ -247,9 +275,10 @@ def _insert(sheet, after, values, like):
 
 
 class Saved(object):
-    """what happened: conflicts (then nothing was written), the backup, the rows as they are in the Excel now."""
+    """what happened: conflicts (then nothing was written), the backup, the rows as they are in the Excel now, and what
+    the change could not keep."""
     def __init__(self):
-        self.conflicts, self.backup, self.rows = [], None, []
+        self.conflicts, self.backup, self.rows, self.lost = [], None, [], []
 
 
 def save(path, sheet, changes, written=None, start=start_excel, release=let_go, missing=_nothing):
@@ -259,7 +288,7 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
     if who is not None:
         raise Stop(u"The Excel is open%s, or it can only be read. Save and close it there, then try again."
                    % (u" (%s)" % who if who else u""))
-    out, kept, app, book = Saved(), [], None, None
+    out, kept, app, book, saved, twins, said = Saved(), [], None, None, False, [], []
     try:
         app = start(kept)
         app.put("Visible", False)
@@ -283,11 +312,12 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
         for row, column, text in plan.sets:
             _put(tab, row, column, text)
         parents = K.titles(rows)
-        notes = [r.place for r in rows if r.under and r.code not in parents]
+        notes = [(r.place, r.code) for r in rows if r.under and r.code not in parents]
         for after, values in plan.inserts:
-            near = min(notes, key=lambda n: abs(n - after)) if notes else after
-            _insert(tab, after, values, near)
-            notes = [n + 1 if n > after else n for n in notes]
+            near, code = min(notes, key=lambda n: abs(n[0] - after)) if notes else (after, None)
+            _insert(tab, after, values, near, said)
+            twins.append((values[0], code))
+            notes = [(n + 1 if n > after else n, c) for n, c in notes]
         out.rows = _rows(tab)
         wrong = _missed(out.rows, changes)
         if wrong or len([r for r in out.rows if r.text]) != _expected(rows, changes):
@@ -295,10 +325,8 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
                             % (u" (%s)" % wrong if wrong else u""))
         if written:
             _remember(book, written(out.rows) if callable(written) else written)
-        book.call("Save")
-        if not book.get("Saved"):
-            raise Exception(u"Excel didn't save the file")
-        return out
+        book.call("Save")                                            # it raises an error when it can't
+        saved = True
     finally:
         for thing, name, values in ((book, "Close", (False,)), (app, "Quit", ())):
             try:
@@ -308,6 +336,26 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
                 continue
         book = app = tab = None
         release(kept)
+    if saved:
+        _check_file(path, sheet, changes, out)
+        fold = _folds(path, sheet)
+        for new, like in twins:
+            if like is not None and fold.get(new, 0) != fold.get(like, 0):
+                out.lost.append(u"%s doesn't fold with its group%s" % (new, u" (%s)" % said[0] if said else u""))
+    return out
+
+
+def _check_file(path, sheet, changes, out):
+    """reads the saved file itself. Excel's own Saved says no as soon as a formula works itself out again."""
+    try:
+        book = read(path)
+        good = book.sheet == sheet and [r.code for r in book.rows] == [r.code for r in out.rows] and \
+            _missed(book.rows, changes) is None
+    except Exception:
+        good = False
+    if not good:
+        shutil.copyfile(out.backup, path)
+        raise Exception(u"the saved Excel did not read back as it should, so the backup was put back")
 
 
 def _missed(rows, changes):

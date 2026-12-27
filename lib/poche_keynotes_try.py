@@ -137,6 +137,8 @@ def _run(path, out, save):
     excels = running()
     done = save(copy, book.sheet, wanted, written=K.fingerprint(after_text.text))
     out.add(True, u"Excel opened the copy, saved it and closed")
+    for what in done.lost:
+        out.add(False, u"Everything about the new row kept", what)
     if excels is not None:
         for _ in range(20):                                          # it takes a moment to close
             if running() <= excels:

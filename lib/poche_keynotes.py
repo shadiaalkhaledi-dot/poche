@@ -113,12 +113,15 @@ def last_of(rows, code):
 
 def free_code(rows, title):
     """the code a new note under this title gets: the first free one, else the next number this project would use."""
-    used = set(r.code for r in rows if r.text or r.was and r.was[0])
+    used, parents = _used(rows), titles(rows)
+    written = [r for r in rows if r.under == title and r.text and not r.gone and r.code not in parents]
+    own = prefix_of(written[-1].code) if written else None           # a team's own GL goes on, though ITL2 still waits
     for r in rows:
-        if r.under == title and r.code and not r.text and r.code not in used:
+        if r.under == title and r.code and not r.text and r.code not in used and own in (None, prefix_of(r.code)):
             return r.code
+    if own:
+        return next_code(rows, title, own)
     used |= set(r.code for r in rows)
-    parents = titles(rows)
     best = None
     for r in rows:
         m = re.match(u"^(.*?)([0-9]+)$", r.code)
@@ -138,6 +141,57 @@ def free_code(rows, title):
         code = best[0] + (u"%d" % number).rjust(len(best[1]), u"0")
         if code not in used:
             return code
+
+
+def _used(rows):
+    """codes that hold a note now, or held one when the file was read: a tag may still have it."""
+    return set(r.code for r in rows if r.text or r.was and r.was[0])
+
+
+def prefix_of(code):
+    """GL for GL12, W- for W-03, and nothing for 05049."""
+    return re.match(u"^(.*?)[0-9]*$", code).group(1)
+
+
+def next_code(rows, title, prefix):
+    """the next free code that starts with this prefix: one that waits under this title, else after the highest."""
+    used = _used(rows)
+    alike = [r for r in rows if r.code and prefix_of(r.code).upper() == prefix.upper() and r.code != prefix_of(r.code)]
+    for r in alike:
+        if r.under == title and not r.text and r.code not in used:
+            return r.code
+    if alike:                                                        # written the way this project writes it
+        top = max(alike, key=lambda r: int(r.code[len(prefix):]))
+        prefix, width = top.code[:len(prefix)], len(top.code) - len(prefix)
+        number = int(top.code[len(prefix):]) + 1
+    else:
+        near = [r.code for r in rows if r.under == title and prefix_of(r.code) and r.code != prefix_of(r.code)]
+        parents = titles(rows)
+        if not [r for r in rows if re.search(u"[a-z]", prefix_of(r.code)) and r.text and r.code not in parents]:
+            prefix = prefix.upper()
+        width, number = len(near[-1]) - len(prefix_of(near[-1])) if near else 1, 1
+    return prefix + (u"%d" % number).rjust(width, u"0")
+
+
+def own_code(rows, title, typed):
+    """(the code a new note gets when someone types this, what to say about it). Letters alone are a prefix."""
+    typed = clean(re.sub(u"[\\t\\r\\n]+", u" ", typed))
+    if not typed:
+        return free_code(rows, title), u"The next free code under this title."
+    if typed == prefix_of(typed):
+        code = next_code(rows, title, typed)
+        return code, u"%s is the next free one." % code
+    if prefix_of(typed):
+        typed = prefix_of(next_code(rows, title, prefix_of(typed))) + typed[len(prefix_of(typed)):]
+    there = [r for r in rows if r.code.upper() == typed.upper()]
+    used = _used(rows)
+    taken = [r for r in there if r.code in used or r.under != title]
+    if not taken:
+        return (there[0].code if there else typed), u"%s is free." % typed
+    prefix, r = prefix_of(typed), taken[0]
+    code = next_code(rows, title, prefix) if prefix else free_code(rows, title)
+    return code, u"%s is taken%s. This note gets %s." % (
+        r.code, u" by %s" % r.text if r.text else u", it was removed just now" if r.code in used else u" under %s" % r.under, code)
 
 
 # ---- faults -----------------------------------------------------------------------------
