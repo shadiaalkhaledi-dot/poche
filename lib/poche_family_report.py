@@ -49,24 +49,71 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=(), locks=(), unproven=()):
+                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=()):
     """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
     case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
-    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. The result is worked out here, so neither side can call a run better than it was."""
-    faults = [c for c in cases if c.get("faults")]
+    "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. by_hand = parts that a person
+    still has to tie to a family type parameter, see hand_step. late = sizes that were right only when Revit was asked twice.
+    When that is all that keeps a run from passing, they are in "look" too, and a person looks at them. The result is worked out here, so neither side can call a
+    run better than it was."""
+    faults, look = [c for c in cases if c.get("faults")], [l for l in late if l.get("kept")]
     if broke:
         result = BROKE
     elif faults:
         result = FAILED
     elif where != "revit":
-        result = INCOMPLETE if not_known else CLEAN      # the simulator never says PASS
+        result = INCOMPLETE if not_known or by_hand or look else CLEAN      # the simulator never says PASS
     else:
-        whole = cases and not refused and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
-        result = PASSED if whole else INCOMPLETE
+        whole = cases and not refused and not by_hand and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        result = PASSED if whole and not look else INCOMPLETE
+        look = look if whole else []
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
             "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
-            "output": [text_of(o) for o in output]}
+            "output": [text_of(o) for o in output], "by_hand": list(by_hand),
+            "late": list(late), "look": look if result == INCOMPLETE and not by_hand else []}
+
+
+def typed(l, which=u"value"):
+    """what a person types for a size of "late", such as "Plate Height 160 mm". which = "usual" for the way back."""
+    out = []
+    for s in l.get("sizes") or []:
+        v = s[which]
+        if s["kind"] == u"yesno":
+            out.append(u"%s %s" % (s["parameter"], u"ticked" if v else u"not ticked"))
+        elif v is not None:
+            out.append(u"%s %s%s" % (s["parameter"], (u"%.3f" % v).rstrip(u"0").rstrip(u"."),
+                                     {u"length": u" mm", u"angle": u"\u00b0"}.get(s["kind"], u"")))
+    return u", ".join(out)
+
+
+def look_step(r):
+    """[(title, lines)] of the sizes a person looks at before the family is saved."""
+    late = r.get("look") or []
+    if not late:
+        return []
+    lines = [u"Click Create > Family Types and move the window aside, so you see the 3D view."]
+    for l in late:
+        fixed = [s["parameter"] for s in l["sizes"] if s["fixed"]]
+        lines.append(u"Pick the type %s%s, then click Apply. Look whether every part follows.%s%s" % (
+            l["type"], u" and set " + typed(l) if l["sizes"] else u"", u" Then set it back: %s." % typed(l, u"usual") if l["sizes"] else u"",
+            u" %s has a fixed size as its formula. Clear it first, and put it back after." % u" and ".join(fixed) if fixed else u""))
+    return [(u"Look at %s before you save" % (u"one size" if len(late) == 1 else u"%d sizes" % len(late)), lines + [
+        u"If a part stays behind, close the family without saving, and say which one."])]
+
+
+def hand_step(r):
+    """[(title, lines)] of what only a person can do: tie the placed parts to the parameter that swaps them."""
+    out = []
+    for h in r.get("by_hand") or []:
+        n = len(h["parts"])
+        them, these = (u"it", u"the") if n == 1 else (u"them", u"these %d together: the" % n)
+        out.append((u"Tie the %s to %s (1 step)" % (u"part" if n == 1 else u"%d parts" % n, h["parameter"]), [
+            u"Select %s placed %s (%s)." % (these, u" and ".join(h["families"]), u", ".join(h["parts"])),
+            u"On the Options Bar, just under the ribbon, open the Label list and pick %s. Some versions of Revit have Label on the "
+            u"ribbon instead.%s" % (h["parameter"], u"" if n == 1 else u" If it is grey, select one part and do them one at a time."),
+            u"Click Build Family again and pick Check. Poch\u00e9 then checks %s before you save." % them]))
+    return out
 
 
 def template_lines(r):
@@ -95,8 +142,9 @@ NOT_YET = u"Don't tick Lock beside any parameter yet. This family isn't ready."
 
 
 def to_tick(r):
-    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed."""
-    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED else []
+    """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed, or
+    when a look at a few sizes is all that is left."""
+    return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED or r.get("look") else []
 
 
 def as_text(r):
@@ -121,12 +169,16 @@ def sections(r):
 
 def all_lines(r):
     """every line of the report. An empty one stands before each title."""
-    out = [u"%s: %s" % (r["job"], r["result"]),
+    out = [u"%s: %s%s" % (r["job"], r["result"], u" (the open family was checked, nothing was built)" if r.get("checked") else u""),
            u"%s, %s" % (u"Revit simulator" if r["where"] == "simulator" else u"Revit", r["when"]),
            u"Versions: " + u", ".join(u"%s %s" % (k, v) for k, v in sorted(r["versions"].items()))]
     if r["recipe"]:
         out.append(u"Recipe: %s version %s, family %s" % (r["recipe"].get("id"), r["recipe"].get("version"),
                                                            r["recipe"].get("family")))
+    if r.get("standards") and r["standards"]["written"] != r["standards"]["built"]:
+        out.append(u"Written for standards version %(written)s, built with version %(built)s" % r["standards"])
+    for title, lines in hand_step(r) + look_step(r):
+        out += [u"", title.upper()] + [u"%d. %s" % (i + 1, line) for i, line in enumerate(lines)]
     b = r["break"]
     if to_tick(r):
         out += [u"", u"PARAMETERS TO LOCK IN FAMILY TYPES, BEFORE YOU SAVE (%d)" % sum(len(names) for _, names in to_tick(r)),
@@ -150,6 +202,10 @@ def all_lines(r):
         out += template_lines(r)
         out.append(u"Everything was undone. The family was not changed." if b["undone"] else
                    u"NOT undone. Close the family without saving.")
+    if r.get("choices"):
+        out += [u"", u"FAMILY TYPE PARAMETERS, READ BACK FROM EVERY TYPE"]
+        out += [u"- %s in %s: %s%s" % (c["parameter"], c["type"], c["now"] or u"nothing", u"" if c["now"] == c["wanted"] else
+                                       u". It should be %s" % c["wanted"]) for c in r["choices"]]
     if r["refused"]:
         out += [u"", u"REFUSED, BUT THE SCRIPT CARRIED ON (%d)" % len(r["refused"])]
         for x in r["refused"]:
@@ -194,7 +250,10 @@ def all_lines(r):
         out += [u"- %s: %s" % (l["id"], l["why"]) for l in r["without"]]
     if r.get("late"):
         out += [u"", u"CAME RIGHT ONLY WHEN REVIT WAS ASKED TWICE (%d)" % len(r["late"])]
-        out += [u"- %s. First: %s" % (l["name"], l["first"]) for l in r["late"]]
+        out += [u"- %s%s. First: %s%s" % (l["name"], u" (%s)" % typed(l) if typed(l) else u"", l["first"], u"" if "kept" not in l else
+                                          u" It wasn't tested again after Revit kept the family." if l.get("untested") else
+                                          u" It was late again after Revit kept the family." if l["kept"] else
+                                          u" After Revit kept the family it was right at once.") for l in r["late"]]
     if r.get("dropped"):
         d = dict({"of": r["dropped"]["sizes"]}, **r["dropped"])      # engine 8 didn't write "of"
         bad = [c for c in r["cases"] if c["name"] == u"after Revit kept the changes" and c.get("faults")]
@@ -205,6 +264,8 @@ def all_lines(r):
             judged = len(d["locks"]) - len(d["not judged"])
             if judged and not [c for c in r["cases"] if c.get("faults")]:
                 out.append(u"- %d of them had to move in the tests, and their parts still did. So something else still holds them." % judged)
+        if d.get("doubles"):
+            out.append(u"- Revit took out %d locks that it had twice. The other one is still there: %s" % (len(d["doubles"]), u", ".join(d["doubles"])))
         if d["not judged"]:
             out.append(u"- NOT JUDGED, because their planes never move in the tests: " + u", ".join(d["not judged"]))
     if r.get("unused"):
@@ -246,12 +307,17 @@ def all_lines(r):
     return out
 
 
+def as_json(data, indent=1):
+    """text for a file. IronPython 2.7 can't write a letter such as \u00e9 or \u00b0 the usual way, as an escape, so they stay letters."""
+    return u"" + json.dumps(data, indent=indent, sort_keys=True, ensure_ascii=False)
+
+
 def save(r, folder, name):
     """write <name>.json and <name>.txt. Returns the path of the readable one."""
     if not os.path.isdir(folder):
         os.makedirs(folder)
     with io.open(os.path.join(folder, name + u".json"), "w", encoding="utf-8") as f:
-        f.write(u"" + json.dumps(r, indent=1, sort_keys=True))
+        f.write(as_json(r))
     path = os.path.join(folder, name + u".txt")
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(as_text(r))

@@ -17,8 +17,12 @@ assert u"%s" % made == SAMPLE and made == System.Guid(SAMPLE)
 with io.open(sys.argv[1], encoding="utf-8") as f:
     job = json.load(f)
 
+LETTERS = u"Poch\u00e9 45\u00b0 \u00bd \u00d7 \u2014"              # json.dumps fails on some of these in IronPython 2.7
+job["standards"]["letters"] = LETTERS                # goes into the note for the second click
+
 import behaviours
 import calls
+import poche_family_report as report
 import poche_family_run as run
 import standin
 
@@ -41,7 +45,7 @@ class Sim(standin.Sim):
 call_list = calls.CallList(job["calls"])
 with open(job["button"], "rb") as f:
     compile(f.read(), "button", "exec")              # its windows can't open here, but it has to be valid
-reports, finished = [], []
+reports, finished, notes = [], [], job["folder"] + "/check"
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(job["templates"][family["name"]])
     for name, nested in finished:
@@ -54,12 +58,18 @@ for family in job["recipe"]["families"]:
     sys.modules["pyrevit"] = pyrevit
     for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle", "poche_family_swap"):
         sys.modules.pop(name, None)                  # they keep the DB they were imported with
-    done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator")
+    done = run.run(sim.document, job["recipe"], job["standards"], family["name"], job["folder"], u"IronPython", u"simulator", notes=notes)
     r = done["report"]
+    if r["by_hand"]:                                 # a person ties the swapped parts, and the second click checks them
+        behaviours.tie_by_hand(sim.state, r["by_hand"][0]["parameter"])
+        r["second"] = run.check(sim.document, run.built_here(sim.document, notes), job["folder"], u"IronPython", u"simulator")["report"]
     r["said"] = [done["problems"], list(run.summary(done, job["recipe"], family["name"]))]
     reports.append(r)
     if r["break"]:
         break
     finished.append((family["name"], sim.state))
+report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
+with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:
+    assert json.load(f)["output"] == [LETTERS]
 with io.open(sys.argv[2], "w", encoding="utf-8") as f:
-    f.write(u"" + json.dumps(reports))
+    f.write(report.as_json(reports))
