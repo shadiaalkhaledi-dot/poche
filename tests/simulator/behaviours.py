@@ -34,7 +34,7 @@ SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DE
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
-                               "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId", "FOREGROUND": "Integer"},
+                               "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId", "FOREGROUND": "Integer", "SKETCH_PLANE_PARAM": None},
             "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
@@ -781,6 +781,8 @@ def new_plane(name, a, b, n, is_ref=12, origin=False):
 
 rule("call", "Plane.CreateByNormalAndOrigin", label="revit")(
     lambda sim, o, n, p: sim.make("Plane", _n=M.unit(n._v), _o=list(p._v)))
+rule("call", "Plane.CreateByOriginAndBasis", label="reference")(
+    lambda sim, o, p, x, y: sim.make("Plane", _n=M.unit(M.cross(x._v, y._v)), _o=list(p._v), _x=list(x._v)))
 rule("get", "Plane.Normal", label="reference")(lambda sim, p: sim.xyz(p._n))
 rule("get", "Plane.Origin", label="reference")(lambda sim, p: sim.xyz(p._o))
 
@@ -801,9 +803,10 @@ def _(sim, o, doc, on):
         if rec is None or rec.cls not in ("Level", "ReferencePlane"):
             sim.fail("ArgumentException", "A sketch plane needs a level or a reference plane.")
         n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
-    return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at), on=None if on._sim_type in ("Plane", "Reference") else rec.id))
+    return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at), x=getattr(on, "_x", None) or M.cross(up_in(n), n), on=None if on._sim_type in ("Plane", "Reference") else rec.id))
 
 
+rule("call", "SketchPlane.GetPlaneReference", label="reference")(lambda sim, p: sim.make("Reference", _ref=("sketch", sim.rec(p).id)))
 rule("call", "SketchPlane.GetPlane", label="reference")(lambda sim, p: sim.make("Plane", _n=list(sim.rec(p).n), _o=list(sim.rec(p).at)))
 
 
@@ -1912,13 +1915,26 @@ def _(sim, i, symbol):
 rule("get", "FamilySymbol.IsActive", label="reference")(lambda sim, s: sim.rec(s).active)
 rule("call", "FamilySymbol.Activate", label="reference", edits=True)(lambda sim, s: setattr(sim.rec(s), "active", True))
 rule("get", "Family.FamilyPlacementType", label="reference")(
-    lambda sim, f: sim.value("FamilyPlacementType", "ViewBased" if sim.rec(f).nested.flat else "OneLevelBased"))
+    lambda sim, f: placement_type(sim, sim.rec(f)))
+
+
+def placement_type(sim, fam):
+    """in a 3D family Revit said that a detail item is not ViewBased (2026-12-26). It hasn't said yet what it is."""
+    if not fam.nested.flat or sim.state.flat:
+        return sim.value("FamilyPlacementType", "ViewBased" if fam.nested.flat else "OneLevelBased")
+    sim.note("which placement type a detail item has in a 3D family", "Revit's own report says it after the next build with a 2D part")
+    return sim.value("FamilyPlacementType", "ViewBased" if "view" in sim.flat_ways else "WorkPlaneBased")
+
+
 rule("call", "Family.GetFamilySymbolIds", label="reference")(
     lambda sim, f: [sim.eid(s.id) for s in sim.state.all("FamilySymbol") if s.family == f._id])
 
 
 @rule("call", "ItemFactoryBase.NewFamilyInstance", label="revit", edits=True)
 def _(sim, o, point, symbol, where, *more):
+    if not sim.state.flat and sim.rec(symbol if point._sim_type == "XYZ" else more[0]).cls == "FamilySymbol" and sim.state.elements[
+            sim.rec(symbol if point._sim_type == "XYZ" else more[0]).family].nested.flat:
+        return flat_in_3d(sim, point, symbol, where, *more)
     if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
         where, more = more[0], ()
     if more or point._sim_type != "XYZ" or where._sim_type not in ("StructuralType",) and not sim.calls.is_a(
@@ -1937,16 +1953,99 @@ def _(sim, o, point, symbol, where, *more):
     inner = fam.nested.copy()
     inner.current = s.type_id
     rec = Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={}, visibility=None)
-    if fam.nested.flat and not sim.state.flat:       # it lies flat in the view, its own Y up
-        sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "The trial with a 2D part in a 3D family shows it")
-        rec.settings["FOREGROUND"] = 1
-        if sim.own_depth is not None:                # it goes in the plane of the view, whatever the point says
-            rec.point[M.main_axis(sim.rec(where).n)] = sim.own_depth / 304.8
-        n, up = M.main_axis(sim.rec(where).n), M.main_axis(up_in(sim.rec(where).n))
-        right = M.cross(up_in(sim.rec(where).n), sim.rec(where).n)
-        across = M.main_axis(right)
-        rec.frame = ((across, 1 if right[across] > 0 else -1), (up, 1), (n, 1))
     return sim.create(rec, fam.name)
+
+
+def flat_in_3d(sim, first, *more):
+    """a 2D part in a 3D family. Revit refused the view with these words on 2026-12-26. Which other way it takes nobody knows yet:
+    sim.flat_ways says which ones it takes here."""
+    if first._sim_type == "Reference":               # (reference, point, direction, symbol)
+        point, right, symbol = more
+        way, n = "face", sim.state.elements[first._ref[1]]
+        way, n = "own face" if n.cls == "SketchPlane" else "face", [0, 0, 1] if n.cls == "Level" else n.n
+    else:
+        point, symbol, where, right = first, more[0], more[1], None
+        if where._sim_type == "XYZ":
+            right, where = where, more[2]
+        way = {"SketchPlane": "direction" if right else "sketch", "Level": "level", "StructuralType": "point"}.get(where._sim_type, "view")
+        n = sim.rec(where).n if way in ("view", "sketch", "direction") else [0, 0, 1]
+        if way == "sketch" and sim.rec(where).on is not None:
+            way = "datum"
+        if way in ("sketch", "direction") and right is None:
+            right = sim.xyz(sim.rec(where).x)
+    s = sim.rec(symbol)
+    if not s.active:
+        sim.fail("ArgumentException", "The symbol is not active.")
+    if way not in sim.flat_ways:
+        sim.fail("ArgumentException", {
+            "view": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not ViewBased.",
+            "face": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not WorkPlaneBased."}.get(
+                way.split(" ")[-1], "The family symbol can't be placed this way."))
+    sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "By hand Revit offers a face or a work plane for it "
+             "(2026-12-26). The first build with a 2D part in a 3D family shows whether a script can")
+    fam = sim.state.elements[s.family]
+    inner = fam.nested.copy()
+    inner.current = s.type_id
+    rec = Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
+    if way in ("level", "point"):                    # it lies on the floor, whatever view it was meant for
+        return sim.create(rec, fam.name)
+    if sim.own_depth is not None:                    # it goes in the plane of the view, whatever the point says
+        rec.point[M.main_axis(n)] = sim.own_depth / 304.8
+    x = list(right._v) if right is not None else M.cross(up_in(n), n)
+    y = M.cross(n, x)
+    if sim.turned_2d:                                # Revit starts it a quarter turn off
+        x, y = y, [-v for v in x]
+    rec.frame = tuple(along(v) for v in (x, y, n))
+    return sim.create(rec, fam.name)
+
+
+def along(v):
+    axis = M.main_axis(v)
+    if axis is None:
+        raise NotKnown("a 2D part that doesn't run along X, Y or Z")
+    return axis, 1 if v[axis] > 0 else -1
+
+
+@rule("call", "ElementTransformUtils.RotateElement", label="reference", edits=True)
+def _(sim, o, doc, eid, axis, angle):
+    rec = sim.state.elements.get(eid._id)
+    if rec is None or rec.cls != "FamilyInstance":
+        raise NotKnown("turning this")
+    a = M.unit(M.sub(axis._b, axis._a))
+    if max(abs(p - q) for p, q in zip(axis._a, rec.point)) > 1e-9:
+        raise NotKnown("turning a part about another point than its own")
+    turned = []
+    for k, sign in getattr(rec, "frame", ((0, 1), (1, 1), (2, 1))):
+        v = [float(sign) if i == k else 0.0 for i in range(3)]
+        c, s, d = math.cos(angle), math.sin(angle), M.dot(a, v) * (1 - math.cos(angle))
+        turned.append(along([v[i] * c + M.cross(a, v)[i] * s + a[i] * d for i in range(3)]))
+    rec.frame = tuple(turned)
+    sim.state.stale = True
+
+
+@rule("get", "FamilyInstance.Host", label="reference")
+def _(sim, i):
+    return None
+
+
+def place_by_hand(state, family, points, turned=False, lock=True, type_name=None):
+    """what a person does with Annotate > Detail Component and Align in the view from the left. points = [(point in mm, the names of the two planes)].
+    lock = with both padlocks closed."""
+    fam = [f for f in state.all("Family") if f.name == family][0]
+    s = [s for s in state.all("FamilySymbol") if s.family == fam.id and type_name in (None, s.name)][0]
+    planes = dict((p.name, p) for p in state.all("ReferencePlane"))
+    for point, (across, up) in points:
+        inner = fam.nested.copy()
+        inner.current = s.type_id
+        rec = Rec("FamilyInstance", name=s.name, point=[v / 304.8 for v in point], type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
+        rec.frame = ((1, -1), (2, 1), (0, -1))
+        state.add(rec).fresh = False
+        for kind, name in ((1, across), (4, up)):
+            axis = planes[name].axis
+            rec.point[axis] = planes[name].pos
+            if lock:
+                state.add(Rec("Dimension", sub="align", axis=axis, refs=[("plane", planes[name].id), ("inst", rec.id, kind)], label=None, eq=False, locked=True)).fresh = False
+    state.stale = True
 
 
 @rule("call", "FamilyInstance.GetReferences", label="revit")
@@ -2138,7 +2237,11 @@ def tie_by_hand(state, parameter, parts=None):
 def load_family(state, name, nested):
     """what Insert > Load Family does by hand: a finished family and its types join the open one."""
     nested = nested.copy()
-    fam = state.add(Rec("Family", name=name, owner=False, category=state.family_category, nested=nested, settings={}))
+    category = state.family_category
+    if nested.flat and not state.flat:               # a detail item stays one in a 3D family
+        category = ([c.id for c in state.categories.values() if c.builtin == "OST_DetailComponents"] or [
+            add_category(state, "Detail Items", None, "OST_DetailComponents")])[0]
+    fam = state.add(Rec("Family", name=name, owner=False, category=category, nested=nested, settings={}))
     fam.fresh = False
     for t in nested.types or [Rec("FamilyType", id=None, name=name)]:
         state.add(Rec("FamilySymbol", name=t.name, family=fam.id, type_id=t.id, active=False)).fresh = False

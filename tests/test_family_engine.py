@@ -441,23 +441,59 @@ assert fine(r), report.as_text(r)
 r = with_part(no_foreground=True)[0]
 assert fine(r) and [x["why"] for x in r["refused"]] == ["Select the 2D part '%s' and tick Draw in Foreground in its Properties" % n for n in (
     "Upper Dot", "Side Dot", "Plan Dot")], report.as_text(r)
-r = with_part(deny=lambda member, args: "Not in a view of this type." if member.endswith("NewFamilyInstance") else None)[0]
-assert r["result"] == "BROKE" and r["break"]["undone"] and "Not in a view of this type." in report.as_text(r)
+# Revit takes one way or another, starts the part a quarter turn off, or lays it mirrored: it ends up in the same place
+def spots(state):
+    return [([round(v * 304.8, 6) for v in e.point], e.frame) for e in state.all("FamilyInstance")]
+for way, words in (("view", "placed in the view"), ("direction", "work plane, with a direction. Refused in the view: Family cannot be placed as hosted"), ("own face", "on that work plane as on a face")):
+    for turned in (False, True):
+        r, state = with_part(flat_ways=(way,), turned_2d=turned) if way != "view" or not turned else (r, state)
+        assert fine(r) and not r["to_place"] and words in str(r["log"]) and spots(state) == spots(holder_state), (way, turned, report.as_text(r))
+for way in ("datum", "face"):                           # the plane faces away from the view, so there it is mirrored: its left would be on the wrong side
+    r, state = with_part(flat_ways=(way,))
+    assert [p["part"] for p in r["to_place"]] == ["Side Dot"] and "It is mirrored there" in report.as_text(r) and "It lies mirrored in the view 'Left'" in str([m["what"] for m in r["log"]]), report.as_text(r)
+# no way at all, or no lock: the rest is built and tested, a person places the parts, and the report says how
+no_lock = lambda member, args: "No." if member.endswith("NewAlignment") and "inst" in (args[1]._ref[0], args[2]._ref[0]) else None
+for more, words in (({"flat_ways": ()}, "is not ViewBased"), ({"flat_ways": ("point", "level")}, "It doesn't lie in the view 'Left'."), ({"deny": no_lock}, "All four ways were refused. The first: No.")):
+    r, state = with_part(**more)
+    left = [p["part"] for p in r["to_place"]]
+    assert fine(r) and r["result"] == "INCOMPLETE" and not r["refused"] and left == ["Upper Dot", "Side Dot", "Plan Dot"][:2 if "point" in str(more) else 3], report.as_text(r)
+    assert len(state.all("FamilyInstance")) == 3 - len(left) and words in str([q["answer"] for q in r["learned"]]), r["learned"]
+    assert not [l for l in r["locks"] if l["id"].split("/")[0] in left] and not [d for d in state.all("Dimension") if d.sub == "align" and [
+        x for x in d.refs if x[1] not in state.elements]], r["locks"]
+text = report.as_text(r)
+for words in ("PLACE 3 2D PARTS", "Upper Dot: click Modify > Align, then the plane Bracket_Centre, then the level centre line of the part.",
+              "Side Dot: click Modify > Align, then the plane Plate_Front, then the left side of the part.", "Plan Dot: open the view Ref. Level", "Placement Plane is Reference Plane : Center (Left/Right)", "Placement Plane is Level : Ref. Level",
+              "tick only medium and fine", "Select all 3 and see that Draw in Foreground is ticked"):
+    assert words.lower() in text.lower(), (words, text)
+own = copy.deepcopy(flat_part)                         # the 2D family hides itself at Coarse, so nobody has to do it again
+own["families"][0]["lines"][0]["detail"] = ["medium", "fine"]
+assert [p["detail"] for p in with_part(given=own, loaded=((dot, build_family.build(own, standards, dot)[1]),), flat_ways=())[0]["to_place"]] == [None] * 3
+# an older 2D family is no reason to try another way, or to place it by hand
+older = copy.deepcopy(flat_part)
+older["sizes"]["Dot Width"]["value"] = 9
+older["families"][0]["types"][1]["set"] = {"Dot Width": 15}
+r = with_part(given=older)[0]
+assert r["result"] == "BROKE" and "Build and load its latest version" in r["break"]["error"], report.as_text(r)
 r = with_part(own_depth=500.0)[0]                     # Revit decides how deep a part lies in its view: written down, not judged, and no 0 in its place
 assert fine(r) and not r["refused"] and len([m for m in r["log"] if "another depth" in m["what"] and m["numbers"]["at"] == 500]) == 3, report.as_text(r)
 assert not [l for l in r["locks"] if l["id"].endswith("Dot/on")] and [k for k in sorted(r["cases"][0]["numbers"]) if k.startswith("nested:")] == [
     "nested:Plan Dot:x", "nested:Plan Dot:y", "nested:Side Dot:y", "nested:Side Dot:z", "nested:Upper Dot:y", "nested:Upper Dot:z"], sorted(r["cases"][0]["numbers"])
-# Revit gives the part's directions in a way nobody foresaw: no matter when its middle is held, a stop when a side is
+# Revit gives the part's directions in a way nobody foresaw: no matter when its middle is held, a step by hand when a side is
 middles = copy.deepcopy(flat_part)
 for n in middles["families"][1]["nested"]:
     n["holds"][0]["ref"] = "centre_lr"
-r = with_part(given=middles, odd_ways=True)[0]
-assert fine(r) and not r["refused"] and len([m for m in r["log"] if "can't be held along" in m["what"]]) == 6, report.as_text(r)
-r = with_part(odd_ways=True)[0]
-assert r["result"] == "BROKE" and "can't be held along Y by left" in report.as_text(r), report.as_text(r)
-for change, words in (
+r = with_part(given=middles, odd_ways=True, flat_ways=("view",))[0]
+assert fine(r) and not r["refused"] and not r["to_place"] and len([m for m in r["log"] if "can't be held along" in m["what"]]) == 6, report.as_text(r)
+r = with_part(odd_ways=True, flat_ways=("view",))[0]
+assert [p["part"] for p in r["to_place"]] == ["Side Dot", "Plan Dot"] and "can't be held along Y by left" in report.as_text(r), report.as_text(r)
+for change, words in (                                # a recipe that has the two references the wrong way round never comes out clean
         (lambda f: f["nested"][0]["holds"][0].update(ref="centre_fb"), "are not lined up"),
-        (lambda f: f["nested"][1]["holds"][0].update(ref="front"), "can't be held along Y by front"),
+        (lambda f: f["nested"][1]["holds"][0].update(ref="front"), "has no plane marked front")):
+    odd = copy.deepcopy(flat_part)
+    change(odd["families"][1])
+    r = with_part(given=odd)[0]
+    assert r["result"] == "INCOMPLETE" and len(r["to_place"]) == 1 and words in report.as_text(r), report.as_text(r)
+for change, words in (
         (lambda f: f["nested"][0].pop("on"), "is a 2D family, and the recipe doesn't say which plane it lies on"),
         (lambda f: f["nested"][0].update(on="Plate_Left"), "a 2D part on a plane that the recipe makes"),
         (lambda f: f["nested"][0].update(links=[{"host": "Plate Width", "nested": "Dot Width"}]), "links or a swap on a 2D part"),
@@ -1355,7 +1391,7 @@ if in_ironpython.console():
             assert not theirs["said"][0], theirs["said"]
             if name == holder:
                 asked = [q for q in theirs["learned"] if q["asked"].startswith(dot)]
-                assert len(asked) == 32 and all(q["answer"] == q["expected"] for q in asked), asked
+                assert len(asked) == 54 and all(q["answer"] == q["expected"] or q["expected"] is None or ", placing it " in q["asked"] for q in asked), asked
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

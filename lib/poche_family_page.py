@@ -29,7 +29,8 @@ def hand_step(r, selected):
         if selected:
             lines = [lines[0] + u" Poch\u00e9 did that for you. If nothing is blue, do it yourself."] + lines[1:]
         out += numbered(title, lines)
-    return out + u"".join(numbered(title, lines) for title, lines in report.look_step(r))
+    first = u"".join(numbered(title, lines) for title, lines in report.place_step(r))
+    return first + out + u"".join(numbered(title, lines) for title, lines in report.look_step(r))
 
 
 def numbered(title, lines):
@@ -93,7 +94,7 @@ def page(r, name, headline, steps, problems=(), selected=False):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
     out = [ui.header(u"Families", name, headline),
-           ui.stats([(u"1 step left" if r.get("by_hand") or r.get("look") else r["result"], u"Result", None),
+           ui.stats([(u"1 step left" if r.get("by_hand") or r.get("to_place") or r.get("look") else r["result"], u"Result", None),
                      (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)) if tested else u"None yet", u"Test sizes passed", None)]), hand_step(r, selected)]
     faults = wrong(r) + list(problems)
     broke = r["break"] or [c for c in r["cases"] if c.get("faults")]

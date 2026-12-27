@@ -3,14 +3,14 @@
 
 ask() tries a few formulas. hollow() builds a small tube with the family engine, tests it and undoes it.
 circles() draws a round part with a round hole, locks the hole's centre to a plane and moves the plane.
-flat_parts() places a loaded detail item in a view of a 3D family, locks it to planes, moves them and changes its type.
+flat_parts() places a loaded detail item in a view of a 3D family in every way that Revit has, locks it to planes, moves them and changes its type.
 Everything is rolled back, so the family stays as it was. A question that fails is an answer too.
 
 Calls checked against Poché's Revit 2025 reference: FamilyManager: AddParameter SetFormula NewType CurrentType,
 FamilyType: AsInteger, Transaction, SubTransaction, Arc.Create Center, FamilyItemFactory: NewExtrusion NewAlignment
 NewReferencePlane, Extrusion.Sketch, Sketch.GetAllElements, CurveElement: GeometryCurve CenterPointReference,
 BuiltInParameter.ARC_CENTER_MARK, CylindricalFace.Origin, ElementTransformUtils.MoveElement, ItemFactoryBase.NewFamilyInstance
-in a view, FamilyInstance: GetReferences Symbol Location GetTransform, FamilySymbol: Activate Duplicate,
+in a view, FamilyInstance: GetReferences Symbol Location GetTransform Host, BuiltInParameter.SKETCH_PLANE_PARAM, FamilySymbol: Activate Duplicate,
 Element: LookupParameter Parameters, View: ViewDirection RightDirection UpDirection, FamilyManager.CanElementParameterBeAssociated. "Draw in Foreground" of a placed
 part is only in Revit's Properties, not in the reference, so it is looked for by that name.
 """
@@ -18,7 +18,7 @@ import math
 
 from pyrevit import DB
 
-from poche_family_engine import LEVELS, switch_levels, undo
+from poche_family_engine import FRONT, IN_VIEW, LEVELS, mirrored, put_down, switch_levels, undo, upright, ways_in
 from poche_names import name_of
 
 STEP = u"which way roundup( ) and rounddown( ) go when the value lands exactly on a step"
@@ -243,7 +243,6 @@ def rename(thing, old, new):
 DETAIL = u"Detail Items"
 FLAT = u"whether a script can place a 2D family in a view of a 3D family and lock it to planes there"
 SPOT, GO = (60.0, 40.0), (7.0, 5.0)                  # mm along the view's right and up: where the part goes, how far its planes move
-FRONT = u"Draw in Foreground"
 
 
 def everything(doc, cls):
@@ -271,7 +270,7 @@ def flat_parts(doc, family, say):
                 say(u"%s, %s: %s: %s" % (n["family"], name_of(view), asked, answer))
                 out.append({"settles": FLAT, "asked": u"%s in the view %s, %s" % (n["family"], name_of(view), asked), "expected": expected, "answer": answer})
             with asking(told, u"the rest"):
-                in_view(doc, symbol[0], view, told)
+                in_view(doc, n, symbol[0], view, told)
             trial.RollBack()
     except Exception as ex:
         out.append({"settles": FLAT, "asked": u"all of it", "expected": u"no error", "answer": first_line(ex)})
@@ -289,20 +288,43 @@ def view_along(doc, axis):
     return sorted(views, key=lambda v: 0 if axis == u"Z" else getattr(v.ViewDirection, axis))[0] if views else None
 
 
-def in_view(doc, symbol, view, told):
+def in_view(doc, n, symbol, view, told):
+    """every way to put it there, each undone, and then the other questions about the first that lies in the view."""
     make, out, right, up = doc.FamilyCreate, view.ViewDirection, view.RightDirection, view.UpDirection
-    spot = right.Multiply(SPOT[0] / MM).Add(up.Multiply(SPOT[1] / MM))
-    planes = [make.NewReferencePlane(spot.Subtract(along.Multiply(2)), spot.Add(along.Multiply(2)), out, view) for along in (up, right)]
+    with asking(told, u"Revit's placement type for it"):
+        told(u"Revit's placement type for it", u"WorkPlaneBased", u"%s" % symbol.Family.FamilyPlacementType)
+    placed_already(doc, symbol, told)
+    on = [p for p in everything(doc, DB.ReferencePlane) + everything(doc, DB.Level) if name_of(p) == n["on"]]
+    levels = everything(doc, DB.Level)
+    if not levels:
+        return
     if not symbol.IsActive:
         symbol.Activate()
-    doc.Regenerate()
-    try:
-        part = make.NewFamilyInstance(spot, symbol, view)
         doc.Regenerate()
-    except Exception as ex:
-        told(u"placing it", u"placed", first_line(ex))
+    spot = right.Multiply(SPOT[0] / MM).Add(up.Multiply(SPOT[1] / MM))
+    ways, works = ways_in(doc, symbol, spot, view, (on or levels)[0], levels[0]), None
+    for how, put in ways:
+        trial = DB.SubTransaction(doc)
+        trial.Start()
+        try:
+            part = put_down(doc, put)
+            if how != IN_VIEW:
+                upright(doc, part, view)
+            answer = u"placed, but mirrored" if how != IN_VIEW and mirrored(part, view) else u"placed"
+            works = works or (how, put)
+        except Exception as ex:
+            answer = first_line(ex)
+        finally:
+            trial.RollBack()
+        told(u"placing it " + how, u"placed", answer)
+    if works is None:
         return
-    told(u"placing it", u"placed", u"placed")
+    planes = [make.NewReferencePlane(spot.Subtract(along.Multiply(2)), spot.Add(along.Multiply(2)), out, view) for along in (up, right)]
+    part = put_down(doc, works[1])
+    if works[0] != IN_VIEW:
+        upright(doc, part, view)
+    told(u"the way used for the questions below", ways[1][0], works[0])
+    work_plane(part, told)
     at = lambda: part.Location.Point.Subtract(spot)
     seen = lambda p: u"%g and %g mm" % (round(p.DotProduct(right) * MM, 2) + 0.0, round(p.DotProduct(up) * MM, 2) + 0.0)
     with asking(told, u"reading where it is"):
@@ -340,6 +362,29 @@ def in_view(doc, symbol, view, told):
         if locks:
             told(u"both planes moved back after that. It moved", u"%g and %g mm" % (-GO[0], -GO[1]), moved(doc, planes, (right, up), -1, at, seen))
     settings(doc, part, told)
+
+
+def placed_already(doc, symbol, told):
+    """a person may have placed one in the open family. How it sits there says what Revit wants."""
+    for part in [p for p in everything(doc, DB.FamilyInstance) if name_of(p.Symbol.Family) == name_of(symbol.Family)][:1]:
+        with asking(told, u"one that is there already"):
+            ways, at = part.GetTransform(), part.Location.Point
+            told(u"one that is there already, its own X and Y run along", None, u"%s and %s, at %g, %g, %g mm" % (
+                way(ways.BasisX), way(ways.BasisY), round(at.X * MM, 1) + 0.0, round(at.Y * MM, 1) + 0.0, round(at.Z * MM, 1) + 0.0))
+        work_plane(part, told, u"one that is there already, ")
+        with asking(told, u"one that is there already, " + FRONT):
+            front = part.LookupParameter(FRONT)
+            told(u"one that is there already, " + FRONT, None, u"it has no such setting" if front is None else u"%d" % front.AsInteger())
+
+
+def work_plane(part, told, before=u""):
+    """what Revit hangs a placed part on."""
+    with asking(told, before + u"its host"):
+        host = part.Host
+        told(before + u"its host", None, u"none" if host is None else u"%s, a %s" % (name_of(host) or u"no name", type(host).__name__))
+    with asking(told, before + u"its work plane"):
+        p = part.get_Parameter(DB.BuiltInParameter.SKETCH_PLANE_PARAM)
+        told(before + u"its work plane", None, u"it has no such setting" if p is None else u"%s" % p.AsString())
 
 
 class asking(object):

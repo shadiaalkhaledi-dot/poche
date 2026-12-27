@@ -49,29 +49,30 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=()):
+                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=(), to_place=()):
     """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
     case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
     "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. by_hand = parts that a person
-    still has to tie to a family type parameter, see hand_step. late = sizes that were right only when Revit was asked twice.
+    still has to tie to a family type parameter, see hand_step. to_place = 2D parts that only a person can place, see place_step. late = sizes that were right only when Revit was asked twice.
     When that is all that keeps a run from passing, they are in "look" too, and a person looks at them. The result is worked out here, so neither side can call a
     run better than it was."""
+    left = list(by_hand) + list(to_place)
     faults, look = [c for c in cases if c.get("faults")], [l for l in late if l.get("kept")]
     if broke:
         result = BROKE
     elif faults:
         result = FAILED
     elif where != "revit":
-        result = INCOMPLETE if not_known or by_hand or look else CLEAN      # the simulator never says PASS
+        result = INCOMPLETE if not_known or left or look else CLEAN      # the simulator never says PASS
     else:
-        whole = cases and not refused and not by_hand and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
+        whole = cases and not refused and not left and not [c for c in cases if c.get("no_answers")] and not [l for l in locks if l["held"] < l["tests"] or not l["tests"]]
         result = PASSED if whole and not look else INCOMPLETE
         look = look if whole else []
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
             "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
-            "output": [text_of(o) for o in output], "by_hand": list(by_hand),
-            "late": list(late), "look": look if result == INCOMPLETE and not by_hand else []}
+            "output": [text_of(o) for o in output], "by_hand": list(by_hand), "to_place": list(to_place),
+            "late": list(late), "look": look if result == INCOMPLETE and not left else []}
 
 
 def typed(l, which=u"value"):
@@ -100,6 +101,33 @@ def look_step(r):
             u" %s has a fixed size as its formula. Clear it first, and put it back after." % u" and ".join(fixed) if fixed else u""))
     return [(u"Look at %s before you save" % (u"one size" if len(late) == 1 else u"%d sizes" % len(late)), lines + [
         u"If a part stays behind, close the family without saving, and say which one."])]
+
+
+def place_step(r):
+    """[(title, lines)] for the 2D parts that Revit lets no script place in a 3D family."""
+    parts = r.get("to_place") or []
+    if not parts:
+        return []
+    one, first = len(parts) == 1, parts[0]
+    same = [p for p in parts if (p["family"], p["type"], p["view"], p["on"]) == (first["family"], first["type"], first["view"], first["on"])] == parts
+    begin = lambda p: [
+        u"open the view %s from the Project Browser. At the bottom of the view, set the detail level to Fine." % p["view"],
+        u"click Annotate > Detail Component and pick %s, type %s." % (p["family"], p["type"]),
+        u"on the ribbon pick Place on Work Plane. On the bar under it, see that Placement Plane is %s." % p["on"]]
+    lines = [] if not same else [l[0].upper() + l[1:] for l in begin(first)]
+    for p in parts:
+        if not same:
+            lines += [u"%s: %s" % (p["part"], l) for l in begin(p)]
+        lines.append(u"%s: click near where %s cross." % (p["part"], u" and ".join(h["plane"] for h in p["holds"])))
+        lines += [u"%s: click Modify > Align, then the plane %s, then the %s of the part. Click the open padlock to close it." % (
+            p["part"], h["plane"], h["by"]) for h in p["holds"]]
+        if p.get("detail"):
+            lines.append(u"%s: in its Properties, next to Visibility/Graphics Overrides, click Edit and tick only %s." % (p["part"], u" and ".join(p["detail"])))
+        if p.get("visible"):
+            lines.append(u"%s: in its Properties, click the small box beside Visible and pick %s." % (p["part"], p["visible"]))
+    lines += [u"Select %s and see that Draw in Foreground is ticked in Properties." % (u"it" if one else u"all %d" % len(parts)),
+              u"Click Build Family again and pick Check. Poch\u00e9 then checks every size before you save."]
+    return [(u"Place %s by hand" % (parts[0]["part"] if one else u"%d 2D parts" % len(parts)), lines)]
 
 
 def hand_step(r):
@@ -177,7 +205,7 @@ def all_lines(r):
                                                            r["recipe"].get("family")))
     if r.get("standards") and r["standards"]["written"] != r["standards"]["built"]:
         out.append(u"Written for standards version %(written)s, built with version %(built)s" % r["standards"])
-    for title, lines in hand_step(r) + look_step(r):
+    for title, lines in place_step(r) + hand_step(r) + look_step(r):
         out += [u"", title.upper()] + [u"%d. %s" % (i + 1, line) for i, line in enumerate(lines)]
     b = r["break"]
     if to_tick(r):
@@ -285,8 +313,8 @@ def all_lines(r):
     if r.get("learned"):
         out += [u"", u"WHAT REVIT ANSWERED"]
         for q in r["learned"]:
-            same = u"as expected" if q["answer"] == q["expected"] else u"expected %s" % q["expected"]
-            out.append(u"- %s: %s (%s)" % (q["asked"], q["answer"], same))
+            same = u"" if q["expected"] is None else u" (as expected)" if q["answer"] == q["expected"] else u" (expected %s)" % q["expected"]
+            out.append(u"- %s: %s%s" % (q["asked"], q["answer"], same))
     if r.get("swap_not_tried"):
         out += [u"", u"THE TRIAL THAT SWAPS A NESTED PART", u"- " + r["swap_not_tried"]]
     if r.get("tried"):
