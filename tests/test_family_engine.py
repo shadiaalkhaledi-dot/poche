@@ -990,8 +990,9 @@ second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra",
 second = build_family.build(second, standards, "GEN_Second Bracket")[1]
 
 
-def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None):
-    """(everything poche_family_run gives, the simulated Revit). With a sim from before it is the second click: check()."""
+def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None, spoil=u""):
+    """(everything poche_family_run gives, the simulated Revit). With a sim from before it is the second click: check().
+    spoil = lines that run first, to break something in the engine."""
     calls, templates = simulate.data()
     first = sim is None
     if first:
@@ -1002,7 +1003,7 @@ def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None):
     try:
         path = os.path.join(work, "launch.py")
         with io.open(path, "w", encoding="utf-8") as f:
-            f.write(u"import poche_family_run as run\nNOTES = FOLDER + u'/check'\n" + (
+            f.write(spoil + u"import poche_family_run as run\nNOTES = FOLDER + u'/check'\n" + (
                 u"OUT = run.run(DOC, RECIPE, STANDARDS, NAME, FOLDER, u'test', u'simulator', code=u'x', notes=NOTES)\n" if first else
                 u"NOTE = run.built_here(DOC, NOTES)\nOUT = NOTE and run.check(DOC, NOTE, FOLDER, u'test', u'simulator', code=u'x')\n"))
         done = hosts.run_script(path, sim, [build_family.LIB], {"DOC": sim.document, "RECIPE": recipe, "STANDARDS": standards,
@@ -1053,11 +1054,11 @@ inner = [(kinds[0], finished), (kinds[1], build_family.build(swapping, standards
 assert poche_family_run.needs(swapping["families"][2]) == sorted(kinds) and [f["name"] for f in poche_family_run.after(swapping, kinds[1])] == [name]
 
 
-def clicks(tie=None, prepare=None, meanwhile=None, r_=swapping, loaded=inner):
+def clicks(tie=None, prepare=None, meanwhile=None, r_=swapping, loaded=inner, spoil=u""):
     """[the report of each click]. tie = which placed parts a person ties, None = all. meanwhile(sim) = what else they do."""
     folder = tempfile.mkdtemp()
     try:
-        done, sim = button_run(r_, name, loaded, prepare, folder)
+        done, sim = button_run(r_, name, loaded, prepare, folder, spoil=spoil)
         out = [done]
         if done["report"]["by_hand"]:
             behaviours.tie_by_hand(sim.state, "Bracket Type", tie)
@@ -1137,6 +1138,22 @@ for change, words in (
         (lambda sim: first(sim, "Extrusion").settings.update(FAMILY_ELEM_SUBCATEGORY=-1), "The subcategory of Panel was")):
     two = clicks(meanwhile=change)[1]["report"]
     assert as_revit(two) in ("FAIL", "BROKE") and words in report.as_text(two), (words, report.as_text(two))
+# Revit has no such setting on a placed part, or can't list the parts to compare: the report is still there
+parts_have = behaviours.SETTINGS["FamilyInstance"]
+kept_setting, parts_have["GEOM_VISIBILITY_PARAM"] = parts_have["GEOM_VISIBILITY_PARAM"], None
+try:
+    one, two = [d["report"] for d in clicks()]
+    assert as_revit(one) == "INCOMPLETE" and as_revit(two) == "PASS", report.as_text(two)
+    for r in (one, two):
+        assert [q["asked"] for q in r["learned"] if ("%s" % q["answer"]).startswith("not readable")] == [
+            "The visibility setting of Bracket 1", "The visibility setting of Bracket 2"], r["learned"]
+    two = clicks(meanwhile=lambda sim: parts_have.update(GEOM_VISIBILITY_PARAM=kept_setting))[1]["report"]
+    assert as_revit(two) == "PASS", "what could not be read the first time is not compared"
+    out = clicks(spoil=u"import poche_family_engine\npoche_family_engine.Build.made = lambda self: None.UniqueId\n")
+    assert len(out) == 1 and out[0]["report"]["result"] == "BROKE" and not out[0]["report"]["break"]["undone"], out
+    assert out[0]["report"]["break"]["item"] == "writing down what was made, for the check" and len(out[0]["report"]["cases"]) == 45
+finally:
+    parts_have["GEOM_VISIBILITY_PARAM"] = kept_setting
 # swapping loses something: the build itself sees it, so nobody is asked to tie anything
 for what, words in (("locks", "NOT HELD"), ("links", "Plate Height inside Bracket")):
     out = clicks(prepare=lambda sim: setattr(sim.state, "swap_loses", what))
