@@ -136,9 +136,10 @@ def swap(doc, recipe, standards, family, where, when, versions, listen, say):
                      say=lambda text: say(u"swap, " + text), also=lambda b: there_and_back(b, small, other, told))
     if r["break"]:
         told(u"the whole trial", u"no error", u"%s: %s" % (r["break"]["item"], r["break"]["error"]))
-    bad = [c for c in r["cases"] if c.get("faults")]
-    if bad:
-        told(u"the trial before any swap", u"no faults", u"%s: %s" % (bad[0]["name"], bad[0]["faults"][0]))
+    for c in [c for c in r["cases"] if c.get("faults")]:
+        told(u"the trial before any swap, " + c["name"].split(u" / ")[-1], u"no faults", u" ".join(c["faults"]))
+    for l in r["late"]:
+        told(u"the trial before any swap, " + l["name"].split(u" / ")[-1], u"right at once", u"right when Revit was asked twice")
     return out, r["break"]["undone"] if r["break"] else True
 
 
