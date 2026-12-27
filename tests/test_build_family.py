@@ -333,9 +333,12 @@ try:
             (lambda sim: setattr(sim, "no_foreground", True), "it has no setting with that name. It has: "),
             (lambda sim: setattr(sim, "deny", lambda m, args: "Not in a view of this type." if m.endswith("NewFamilyInstance") else None), "placing it: Not in a view of this type."),
             (lambda sim: setattr(sim, "deny", lambda m, args: "No lock here." if m.endswith("NewAlignment") else None), "a lock on CenterFrontBack: No lock here."),
+            # one refusal doesn't hide the later answers
+            (lambda sim: setattr(sim, "deny", lambda m, args: "No references." if m.endswith("GetReferences") else None), "a lock on CenterLeftRight: No references."),
             (lambda sim: setattr(sim, "no_depth", True), "The report says where they are.")):
         page, _, state = press(["flat"], square, files=(), prepare=change)[1:]
         assert words in page and "hoped for" in page and ("Load into Project" in page) == bool(state.all("Extrusion")), page
+        assert ("can its Visible setting follow a parameter: yes" in page) == bool(state.all("Extrusion")), page
         assert state.all("Extrusion") or not state.all("FamilyInstance", "ReferencePlane")[2:], "nothing is left half done"
     assert not offered(press([None])[0]) and not offered(press([None], square, template="Detail Items")[0])
     assert not offered(press([None], [(bracket["name"], finished)])[0]), "a 3D family is not one to try"

@@ -312,31 +312,31 @@ def in_view(doc, symbol, view, told):
     told(u"placing it", u"placed", u"placed")
     at = lambda: part.Location.Point.Subtract(spot)
     seen = lambda p: u"%g and %g mm" % (round(p.DotProduct(right) * MM, 2) + 0.0, round(p.DotProduct(up) * MM, 2) + 0.0)
-    ways = part.GetTransform()
-    told(u"its own X and Y run along", u"%s and %s" % (way(right), way(up)), u"%s and %s" % (way(ways.BasisX), way(ways.BasisY)))
-    told(u"how far it is from where it was asked, right and up", u"0 and 0 mm", seen(at()))
+    with asking(told, u"reading where it is"):
+        ways = part.GetTransform()
+        told(u"its own X and Y run along", u"%s and %s" % (way(right), way(up)), u"%s and %s" % (way(ways.BasisX), way(ways.BasisY)))
+        told(u"how far it is from where it was asked, right and up", u"0 and 0 mm", seen(at()))
 
     locks = []
     for word, plane in zip((u"CenterLeftRight", u"CenterFrontBack"), planes):
-        refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, word)))
-        told(u"references called " + word, 1, len(refs))
-        try:
+        with asking(told, u"a lock on " + word):
+            refs = list(part.GetReferences(getattr(DB.FamilyInstanceReferenceType, word)))
+            told(u"references called " + word, 1, len(refs))
             lock = make.NewAlignment(view, plane.GetReference(), refs[0])
             if not lock.IsLocked:
                 lock.IsLocked = True
             locks.append(lock)
-            told(u"a lock on " + word, u"locked", u"locked")
-        except Exception as ex:
-            told(u"a lock on " + word, u"locked", first_line(ex))
-    doc.Regenerate()
-    if locks:
-        told(u"both planes moved %g and %g mm. It moved" % GO, u"%g and %g mm" % GO, moved(doc, planes, (right, up), 1, at, seen))
+            told(u"a lock on " + word, u"locked", u"locked" if lock.IsLocked else u"not locked")
+    with asking(told, u"moving both planes"):
+        doc.Regenerate()
+        if locks:
+            told(u"both planes moved %g and %g mm. It moved" % GO, u"%g and %g mm" % GO, moved(doc, planes, (right, up), 1, at, seen))
 
     # another type of the same family, as a bolt of another size would be
-    before = part.Symbol
-    others = [doc.GetElement(i) for i in before.Family.GetFamilySymbolIds()]
-    others = [s for s in others if name_of(s) != name_of(before)]
-    try:
+    with asking(told, u"changing its type"):
+        before = part.Symbol
+        others = [doc.GetElement(i) for i in before.Family.GetFamilySymbolIds()]
+        others = [s for s in others if name_of(s) != name_of(before)]
         other = others[0] if others else before.Duplicate("Poche Test")
         if not other.IsActive:
             other.Activate()
@@ -346,9 +346,21 @@ def in_view(doc, symbol, view, told):
         told(u"locks still there after that", len(locks), len([l for l in locks if l.IsValidObject and l.IsLocked]))
         if locks:
             told(u"both planes moved back after that. It moved", u"%g and %g mm" % (-GO[0], -GO[1]), moved(doc, planes, (right, up), -1, at, seen))
-    except Exception as ex:
-        told(u"changing its type", u"no error", first_line(ex))
     settings(doc, part, told)
+
+
+class asking(object):
+    """one question of the trial. If Revit refuses, its own words are the answer, and the next question is still asked."""
+    def __init__(self, told, what):
+        self.told, self.what = told, what
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, ex, trace):
+        if ex is not None:
+            self.told(self.what, u"no error", first_line(ex))
+        return True
 
 
 def way(v):
@@ -363,11 +375,11 @@ def way(v):
 THICK, OUTSIDE, LEAST = 40.0, 10.0, 60.0             # mm: the box from left to right, how far in front of it the lower part lies, the least room for a part
 
 
-def two_to_look_at(doc, symbol, say):
+def two_to_look_at(doc, symbol, say, listen=None):
     """leave a box with two of the parts in the family: the upper one inside the box and drawn in front, the lower one just outside
     its left face. Only a project shows whether a 2D part inside a solid is hidden. Gives (rows, kept). kept = "yes", "another depth" when they
-    aren't where that needs them, or None."""
-    out, kept, view = [], None, side_view(doc)
+    aren't where that needs them, or None. listen: see poche_family_engine.build."""
+    out, kept, view, heard = [], None, side_view(doc), []
 
     def told(asked, expected, answer):
         say(u"to look at: %s: %s" % (asked, answer))
@@ -375,6 +387,8 @@ def two_to_look_at(doc, symbol, say):
     change = DB.Transaction(doc, "Poche: a box with two 2D parts")
     try:
         change.Start()
+        if listen:
+            listen(change, heard, dict)
         make, front, right, up = doc.FamilyCreate, view.ViewDirection, view.RightDirection, view.UpDirection
         if not symbol.IsActive:
             symbol.Activate()
@@ -397,7 +411,6 @@ def two_to_look_at(doc, symbol, say):
                     told(u"the %s one, moved to that depth, is at" % which, u"%g mm" % want, u"%g mm" % depth(part))
                 except Exception as ex:
                     told(u"moving the %s one to that depth" % which, u"no error", first_line(ex))
-        right_depth = not [p for p, want in zip(parts, wants) if abs(depth(p) - want) > 0.01]
         box(doc, wide, 2 * high)
         for part, on in zip(parts, (1, 0)):
             p = part.LookupParameter(FRONT)
@@ -415,7 +428,9 @@ def two_to_look_at(doc, symbol, say):
             except Exception as ex:
                 told(u"a lock on " + word, u"locked", first_line(ex))
         if change.Commit() == DB.TransactionStatus.Committed:
-            kept = u"yes" if right_depth else u"another depth"
+            kept = u"another depth"                  # until both are read back where they belong
+            if not [p for p, want in zip(parts, wants) if abs(depth(p) - want) > 0.01]:
+                kept = u"yes"
             told(u"locks still there after Revit kept it", 2, len([l for l in locks if l.IsValidObject and l.IsLocked]))
         else:
             told(u"did Revit keep it", u"yes", u"no")
@@ -424,6 +439,8 @@ def two_to_look_at(doc, symbol, say):
     finally:
         if change.GetStatus() == DB.TransactionStatus.Started:
             undo(change)
+    for m in heard:
+        told(u"Revit said", u"nothing", m["text"])
     return out, kept
 
 
@@ -457,26 +474,28 @@ def moved(doc, planes, ways, sign, at, seen):
 
 def settings(doc, part, told):
     """can a script draw the part in front of the solids, show it at Fine only, and tie its Visible setting to a parameter?"""
-    front = part.LookupParameter(FRONT)
-    if front is None:
-        names = sorted(p.Definition.Name for p in part.Parameters if p.StorageType == DB.StorageType.Integer)
-        told(FRONT, u"a setting", u"it has no setting with that name. It has: " + (u", ".join(names) or u"none"))
-    else:
-        now = front.AsInteger()
-        told(u"%s to begin with" % FRONT, 1, now)
-        told(u"%s, turned to %d and back to 1, reads" % (FRONT, 1 - now), u"%d, then 1" % (1 - now), switched(doc, front, [1 - now, 1]))
-        told(u"the number behind %s" % FRONT, front.Id.ToString(), front.Id.ToString())      # for the engine
-    levels = part.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
-    if levels is None:
-        told(u"its detail levels", u"a setting", u"it has none")
-    else:
-        now = levels.AsInteger()
-        told(u"its detail levels to begin with, as Revit's number", u"all three on", u"all three on" if now & sum(LEVELS.values()) == sum(LEVELS.values()) else now)
-        fine = (now & ~sum(LEVELS.values())) | LEVELS[u"fine"]
-        told(u"its detail levels, set to Fine only, read", u"%d" % fine, switched(doc, levels, [fine]))
-    shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
-    told(u"can its Visible setting follow a parameter", u"yes", u"it has none" if shown is None else
-         u"yes" if doc.FamilyManager.CanElementParameterBeAssociated(shown) else u"no")
+    with asking(told, FRONT):
+        front = part.LookupParameter(FRONT)
+        if front is None:
+            names = sorted(p.Definition.Name for p in part.Parameters if p.StorageType == DB.StorageType.Integer)
+            told(FRONT, u"a setting", u"it has no setting with that name. It has: " + (u", ".join(names) or u"none"))
+        else:
+            now = front.AsInteger()
+            told(u"%s (Revit's number for it is %s) to begin with" % (FRONT, front.Id.ToString()), 1, now)       # the number is for the engine
+            told(u"%s, turned to %d and back to 1, reads" % (FRONT, 1 - now), u"%d, then 1" % (1 - now), switched(doc, front, [1 - now, 1]))
+    with asking(told, u"its detail levels"):
+        levels = part.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
+        if levels is None:
+            told(u"its detail levels", u"a setting", u"it has none")
+        else:
+            now, every = levels.AsInteger(), sum(LEVELS.values())
+            told(u"its detail levels to begin with, as Revit's number", u"all three on", u"all three on" if now & every == every else now)
+            fine = (now & ~every) | LEVELS[u"fine"]
+            told(u"its detail levels, set to Fine only, read", u"%d" % fine, switched(doc, levels, [fine]))
+    with asking(told, u"can its Visible setting follow a parameter"):
+        shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
+        told(u"can its Visible setting follow a parameter", u"yes", u"it has none" if shown is None else
+             u"yes" if doc.FamilyManager.CanElementParameterBeAssociated(shown) else u"no")
 
 
 def switched(doc, p, values):

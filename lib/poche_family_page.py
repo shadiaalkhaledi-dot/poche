@@ -97,8 +97,8 @@ def trial_steps(r):
     where = (u"The upper one lies inside the box. The lower one lies just outside its left side." if r["to_look_at"] == u"yes" else
              u"Revit didn't put both at the depth that was asked. The report says where they are.")
     return [u"This family now holds a box with two of the 2D parts. Open a new, empty project beside it.",
-            u"Come back to this family, click Load into Project, and place it once on Level 1.",
-            u"Open the West elevation. Set the detail level to Fine and the visual style to Hidden Line.",
+            u"Come back to this family, click Load into Project, and place it once on Level 1. Don't press Space before you click.",
+            u"Open the West elevation. Set the detail level to Fine and the visual style to Hidden Line. Zoom in close, because the 2D parts can be small.",
             where + u" Take a picture that shows which of them you see. Do the same in the East elevation.",
             u"Send both pictures and the report's .json file to Claude. The window in front opens the report's folder.", u"Close this family and the project without saving."]
 

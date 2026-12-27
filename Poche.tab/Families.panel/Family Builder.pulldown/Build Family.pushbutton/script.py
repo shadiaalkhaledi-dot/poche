@@ -77,7 +77,7 @@ def try_flat(symbols):
         if pick is None:
             script.exit()
         symbol = symbols[pick]
-    done = run.flat_trial(doc, symbol, os.path.join(home, "reports"), u"Poche button")
+    done = run.flat_trial(doc, symbol, os.path.join(home, "reports"), u"Poche button", listen=listen.listen)
     out = script.get_output()
     ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
     title = u"%s inside a 3D family" % name_of(symbol.Family)
@@ -117,7 +117,9 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
-flat = settle.flat_symbols(doc) if open_family and not DB.FilteredElementCollector(doc).OfClass(DB.Extrusion).GetElementCount() else []
+has = lambda cls: DB.FilteredElementCollector(doc).OfClass(cls).GetElementCount()
+empty = open_family and not [c for c in (DB.Extrusion, DB.Sweep, DB.Blend, DB.SweptBlend, DB.Revolution, DB.FamilyInstance) if has(c)]
+flat = settle.flat_symbols(doc) if empty else []
 if flat:
     options.append((FLAT, u"Trial: a 2D family inside this 3D one", u"Places a loaded detail item, tries to lock it, and leaves two to look at"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))

@@ -225,7 +225,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     return finish(doc, r, recipe, name, folder, say, problems)
 
 
-def flat_trial(doc, symbol, folder, how, where=u"revit", code=None):
+def flat_trial(doc, symbol, folder, how, where=u"revit", code=None, listen=None):
     """place a loaded 2D family in the open 3D one, try to lock it, and undo that. Then leave a box with two of them to look
     at in a project. Gives the same as run()."""
     import poche_family_settle as settle
@@ -236,7 +236,7 @@ def flat_trial(doc, symbol, folder, how, where=u"revit", code=None):
     rows, undone = settle.flat_part(doc, symbol, say)
     left = None
     if undone:
-        more, left = settle.two_to_look_at(doc, symbol, say)
+        more, left = settle.two_to_look_at(doc, symbol, say, listen)
         rows += more
     r = report.make_report(where, name, when, versions, recipe={"id": u"trial", "version": 1, "fingerprint": None, "family": name})
     r.update(learned=rows, part=name_of(symbol.Family), undone=undone, to_look_at=left)
