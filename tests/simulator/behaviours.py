@@ -755,7 +755,7 @@ def _(sim, o, doc, on):
         if rec is None or rec.cls not in ("Level", "ReferencePlane"):
             sim.fail("ArgumentException", "A sketch plane needs a level or a reference plane.")
         n, at = ([0, 0, 1], [0, 0, rec.elevation]) if rec.cls == "Level" else (rec.n, rec.bubble)
-    return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at)))
+    return sim.create(Rec("SketchPlane", name="", n=list(n), at=list(at), on=None if on._sim_type in ("Plane", "Reference") else rec.id))
 
 
 rule("call", "SketchPlane.GetPlane", label="reference")(lambda sim, p: sim.make("Plane", _n=list(sim.rec(p).n), _o=list(sim.rec(p).at)))
@@ -916,6 +916,11 @@ def _(sim, o, view, a, b):
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
         raise NotKnown("a lock on something slanted or curved")
+    drawn = [sim.state.elements[r[1]] for r in refs if sim.state.elements[r[1]].cls == "SymbolicCurve"]
+    if drawn:
+        sim.note("whether a symbolic line in a 3D family can be locked to planes from a script", "The first 3D family with one shows it")
+        if abs(M.dot(sim.rec(view).n, drawn[0].view_n)) < 0.999:
+            sim.fail("ArgumentException", "The line doesn't show in this view.")
     if at[0][0] != at[1][0] or abs(at[0][1] - at[1][1]) > 1e-6:
         sim.fail("ArgumentException", "The two references are not lined up, so they can't be aligned.")
     if abs(sim.rec(view).n[at[0][0]]) > 0.5:
@@ -1063,7 +1068,15 @@ def _(sim, o, view, c):
 
 @rule("call", "FamilyItemFactory.NewSymbolicCurve", "ItemFactoryBase.NewModelCurve", label="reference", edits=True)
 def _(sim, o, c, plane):
-    return sim.create(new_line("SymbolicCurve" if sim.now[-1].endswith("SymbolicCurve") else "ModelCurve", c, sim.rec(plane).n))
+    symbolic, sketch = sim.now[-1].endswith("SymbolicCurve"), sim.rec(plane)
+    if symbolic and sim.state.flat:
+        raise NotKnown("a symbolic line in a 2D family")
+    ax = M.main_axis(sketch.n)
+    if ax is not None and any(abs(p[ax] - sketch.at[ax]) > 1e-6 for p in [c._a, c._b] + [p for p in getattr(c, "_circle", None) or []]):
+        sim.fail("ArgumentException", "Curve must be in the plane")
+    rec = new_line("SymbolicCurve" if symbolic else "ModelCurve", c, sketch.n)
+    rec.on = sketch.on
+    return sim.create(rec)
 
 
 def new_line(cls, c, n):
@@ -1314,6 +1327,11 @@ for _n in ("IsShownInCoarse", "IsShownInMedium", "IsShownInFine", "IsShownInTopB
       "FamilyInstance.SetVisibility", label="reference", edits=True)
 def _(sim, e, vis):
     sim.rec(e).visibility = dict((k, v) for k, v in vis.__dict__.items() if k.startswith("_IsShown"))
+
+
+@rule("call", "SymbolicCurve.GetVisibility", label="reference")
+def _(sim, e):
+    return sim.make("FamilyElementVisibility", **(sim.rec(e).visibility or {}))
 
 
 # ================================================================== categories, subcategories and styles

@@ -173,7 +173,7 @@ odd["families"][1]["arrays"] = [{"name": "Row"}]
 breaks_with("can't build these yet: arrays", odd)
 odd = copy.deepcopy(recipe)
 odd["families"][1]["lines"] = [{"name": "Swing"}]
-breaks_with("can't build these yet: lines in a 3D family", odd)
+breaks_with("can't build these yet: a line that doesn't say which plane it lies on", odd)
 odd = sample_recipe.drawing()
 odd["families"][0]["fills"] = [{"name": "Hatch", "outline": {"centre": {}, "radius": "Depth"}}]
 got = build_family.build(odd, standards, odd["main"].replace("Section", "Square"))[0]
@@ -415,6 +415,59 @@ assert fine(r) and len(r["dropped"]["doubles"]) == 4 and not r["dropped"]["locks
 assert "took out 4 locks that it had twice" in report.as_text(r) and "took out" not in poche_family_page.page(
     dict(r, result="PASS"), "GEN", "", []).split("click a line to open it")[0]
 print("CIRCLES PASSED (built, followed, and noticed when they stay behind)")
+
+# ---- 5b2b. symbolic lines in a 3D family: a circle seen from the side, a line in plan, a slanted one on a plane that moves
+symbolic = sample_recipe.with_lines()
+
+
+def with_lines(folder=build_family.LIB, **more):
+    return build_family.build(symbolic, standards, symbolic["main"], engine_folder=folder, prepare=lambda sim: [setattr(sim, k, v) for k, v in more.items()])
+r, state = with_lines()
+n = dict((c["name"], c["numbers"]) for c in r["cases"])
+assert fine(r) and not r["refused"] and not r["without"] and len(r["locks"]) == 24, report.as_text(r)
+assert [n["Standard / normal"]["lock:" + k] for k in ("Dot/centre Y", "Dot/centre Z", "Across/line", "Across/end", "Brace/end Z")] == [-4, 80, -4, 40, 102.5]
+assert [n["Standard / Plate Height max"]["lock:" + k] for k in ("Dot/centre Z", "Brace/end Z")] == [100, 127.5]
+assert [n["Standard / normal"]["lock:%s/on" % k] for k in ("Dot", "Across", "Brace")] == [0, 0, -54]
+assert [l["held_by"] for l in R.locks(symbolic["families"][0])][-12:] == [
+    "sketch_plane", "centre", "centre", "sketch_plane", "line", "line_end", "line_end", "sketch_plane"] + ["line_end"] * 4
+assert n["Standard / normal"]["circle:Dot:radius"] == 4 and n["Standard / Arm Visible off"]["visible:Brace"] == 0
+seen = [e.visibility for e in state.all("SymbolicCurve")]
+assert seen == [{"_IsShownInCoarse": False, "_IsShownInMedium": False, "_IsShownInFine": True}] * 2 + [None], seen
+assert len(set(e.settings["FAMILY_ELEM_SUBCATEGORY"] for e in state.all("SymbolicCurve"))) == 1
+# a circle that can't be locked is left out, and becomes a step for a person. The rest of the family is built and tested
+centre = lambda member, args: "Invalid reference." if member.endswith("NewAlignment") and "centre" in (args[1]._ref[0], args[2]._ref[0]) else None
+r, state = with_lines(deny=centre)
+assert fine(r) and len(state.all("SymbolicCurve")) == 2 and not r["without"] and [x["why"][:44] for x in r["refused"]] == [
+    "Revit wouldn't lock the circle 'Dot', so it "], report.as_text(r)
+assert "radius of 4 mm on 'Center (Left/Right)', with its centre where Plate_Front and Bracket_Centre cross" in report.as_text(r)
+only_z = []                                          # the first of its two locks took, and goes with it
+r, state = with_lines(deny=lambda member, args: centre(member, args) and (only_z.append(1) or len(only_z) > 1 and "No." or None))
+assert fine(r) and len(r["refused"]) == 1 and len(state.all("SymbolicCurve")) == 2 and not r["dropped"]["locks"], report.as_text(r)
+# a straight line has to be locked. The call for its detail levels may be refused: then the number behind it does it
+r, _ = with_lines(deny=lambda member, args: "No." if member.endswith("NewAlignment") and "curve" in (args[1]._ref[0], args[2]._ref[0]) else None)
+assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == ["Across/line to Plate_Front"], report.as_text(r)
+r, state = with_lines(deny=lambda member, args: "No." if member == "SymbolicCurve.SetVisibility" else None)
+assert fine(r) and not r["refused"] and [e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")][:2] == [32830] * 2, [
+    e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")]
+# a line that stays where it was when the plane it is drawn on moves
+r = build_family.build(symbolic, standards, bracket["name"], prepare=lambda sim: setattr(sim.state, "lines_stay", True))[0]
+bad = [c["faults"] for c in r["cases"] if c["faults"]]
+assert r["result"] == "FAIL" and "Brace/on NOT HELD to its plane: it is 10.000 mm from Arm_Front." in str(bad), bad
+odd = copy.deepcopy(symbolic)
+odd["families"][0]["lines"][1].update({"on": "Plate_Top", "from": {"y": "Plate_Front", "z": "Plate_Top"}, "to": {"y": "Center (Front/Back)", "z": "Plate_Top"}})
+assert "is square to Z" in build_family.build(odd, standards, bracket["name"])[0]["break"]["error"]
+# an arc in the plane that moves, its centre above it
+bow = copy.deepcopy(symbolic)
+bow["sizes"]["Bow Radius"] = dict(bow["sizes"]["Dot Radius"], value=100, min=100, max=100)
+bow["families"][0]["lines"][2]["arc"] = {"radius": "Bow Radius", "centre": "+Z"}
+r = build_family.build(bow, standards, symbolic["main"])[0]
+assert fine(r) and [l["held_by"] for l in R.locks(bow["families"][0])][-6:] == ["sketch_plane"] + ["arc_end"] * 4 + ["arc"], report.as_text(r)
+# a pattern the template doesn't have: drawn solid, and named for a person to set
+dashed = copy.deepcopy(standards)
+dashed["object_styles"]["categories"]["Generic Models"]["subcategories"]["Sample Metal"]["pattern"] = "No Such Pattern"
+r = build_family.build(symbolic, dashed, bracket["name"])[0]
+assert fine(r) and [x["why"] for x in r["refused"]] == ["'Sample Metal' was drawn solid. In Manage > Object Styles, set its line pattern to No Such Pattern"], report.as_text(r)
+print("LINES IN A 3D FAMILY PASSED")
 
 # ---- 5b3. 2D: lines between planes, a sloped one, a nested part, a tick and detail levels
 drawing = sample_recipe.drawing()
@@ -1178,6 +1231,8 @@ if in_ironpython.console():
     for r in (one, two):
         assert not r["break"] and compare.compare_cases(clicks()[0]["report"]["cases"], r["cases"])[0] == [], report.as_text(r)
     assert one["by_hand"] and not two["by_hand"] and not one["said"][0], one["said"]
+    theirs = in_ironpython.reports(symbolic, standards)[0]
+    assert compare.compare_cases(with_lines()[0]["cases"], theirs["cases"])[0] == [] and not theirs["said"][0] and not theirs["refused"], report.as_text(theirs)
     for r in in_ironpython.reports(shared, standards):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     for r in (drawing, hatched):

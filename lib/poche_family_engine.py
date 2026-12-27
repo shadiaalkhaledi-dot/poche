@@ -37,6 +37,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
     FilledRegion: Create GetBoundaries SetLineStyleId GetValidLineStyleIdsForFilledRegion  FillPatternElement.Create
     FillPattern.SetFillGrids  FilledRegionType: ForegroundPatternId LineWeight  Element.GetDependentElements
     Curve: Reference GetEndPointReference  BuiltInParameter.GEOM_VISIBILITY_PARAM
+  Lines in a 3D family: FamilyItemFactory.NewSymbolicCurve  SketchPlane.Create(document, id)
+    SymbolicCurve: Subcategory SetVisibility GetVisibility  FamilyElementVisibility(ViewSpecific)
   A template with a wall: Opening: IsRectBoundary BoundaryRect BoundaryCurves  Dimension.References  Reference.ElementId
     Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
     SymbolicCurve.Subcategory  GraphicsStyle.GraphicsStyleCategory
@@ -53,7 +55,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"11"
+VERSION = u"12"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -865,7 +867,11 @@ class Build(object):
             return DB.LinePatternElement.GetSolidPatternId()
         hit = DB.LinePatternElement.GetLinePatternElementByName(self.doc, name)
         if hit is None:
-            raise BuildError(u"This template has no line pattern called '%s'." % name)
+            sub = self.item
+            self.refused.append({"call": u"The line pattern of " + sub, "error": u"This template has no line pattern called '%s'." % name,
+                                 "line": None, "step": self.step, "why": u"'%s' was drawn solid. In Manage > Object Styles, set its line "
+                                 u"pattern to %s" % (sub, name)})
+            return DB.LinePatternElement.GetSolidPatternId()
         return hit.Id
 
     def make_fill_types(self):
@@ -1051,14 +1057,21 @@ class Build(object):
         return out
 
     def make_lines(self):
-        """2D: a line or an arc runs between two crossings of planes. A circle sits on one."""
+        """a line or an arc runs between two crossings of planes. A circle sits on one. In a 3D family they are symbolic
+        lines: Revit shows one only in the views that look straight at its plane."""
         if not self.here("lines"):
             return
         self.doc.Regenerate()                        # the new subcategories need a line style first
         for l in self.here("lines"):
             self.start(7, l["name"])
-            line = self.make.NewDetailCurve(self.plan, self.curve_of(R.line_shape(l, self.at, self.recipe["sizes"])))
-            line.LineStyle = self.sub[l["subcategory"]].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            curve = self.curve_of(l, R.line_shape(l, self.at, self.recipe["sizes"]))
+            style = self.sub[l["subcategory"]].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            if l.get("on"):
+                line = self.make.NewSymbolicCurve(curve, self.sketch_on(l))
+                line.Subcategory = style
+            else:
+                line = self.make.NewDetailCurve(self.plan, curve)
+                line.LineStyle = style
             self.lines[l["name"]] = (l, line)
         self.start(7, u"measuring the new lines")
         self.doc.Regenerate()
@@ -1075,20 +1088,47 @@ class Build(object):
                 if max(abs(v - self.at[plane][1]) for v in spots[key]) > NEAR:
                     raise BuildError(u"'%s' came out at %s mm. It should be at %.3f, on '%s'." % (
                         key, [rounded(v) for v in spots[key]], self.at[plane][1], plane))
+            if l.get("on") and abs(self.depth_now(l, line, self.at) - self.at[l["on"]][1]) > NEAR:
+                raise BuildError(u"'%s' came out at %.3f mm. It should be at %.3f, on '%s'." % (
+                    l["name"], self.depth_now(l, line, self.at), self.at[l["on"]][1], l["on"]))
             radius, bent = self.bend_now(l, line, want)
             if want["radius"] and max(abs(radius - want["radius"]), bent) > NEAR:
                 raise BuildError(u"'%s' came out with a radius of %.3f mm, %.3f mm from its curve. The radius should be %s." % (
                     l["name"], radius, bent, flat(want["radius"])))
             told = dict(radius=rounded(radius)) if want["radius"] else {}
             for word, p in zip((u"from", u"to"), self.ends_of(l, line)) if want["ends"] else [(u"centre", want["centre"])]:
-                told.update({word + " x": p[0], word + " y": p[1]})
+                told.update(zip([word + u" " + a.lower() for a in R.line_axes(l)], p))
             self.note(u"Circle" if want["centre"] else u"Arc" if l.get("arc") else u"Line", l["name"], **told)
 
-    def curve_of(self, shape):
+    def sketch_on(self, l):
+        """a sketch plane made from the plane or the level itself, so the line should stay on it when it moves."""
+        axis = self.at[l["on"]][0]
+        if axis in R.line_axes(l):
+            raise BuildError(u"The points of '%s' use %s, but '%s' is square to %s." % (l["name"], axis, l["on"], axis))
+        return DB.SketchPlane.Create(self.doc, self.plane[l["on"]].Id)
+
+    def depth_now(self, l, line, at):
+        """where a line of a 3D family lies along the axis of the plane it is drawn on, in mm. Of its two ends, the worse."""
+        c, (axis, goal) = line.GeometryCurve, at[l["on"]]
+        spots = [c.Center] if l.get("circle") else [c.GetEndPoint(0), c.GetEndPoint(1)]
+        return max([{u"X": p.X, u"Y": p.Y, u"Z": p.Z}[axis] * MM for p in spots], key=lambda v: abs(v - goal))
+
+    def flat_spot(self, l, p):
+        """a point of Revit's in mm, in the line's own two axes."""
+        return tuple({u"X": p.X, u"Y": p.Y, u"Z": p.Z}[a] * MM for a in R.line_axes(l))
+
+    def curve_of(self, l, shape):
         """the line, arc or circle, for Revit."""
-        spot = lambda p: self.xyz((p[0], p[1], 0.0))
+        both = R.line_axes(l)
+
+        def spot(pair):
+            p = dict(zip(both, pair))
+            if l.get("on"):
+                p[self.at[l["on"]][0]] = self.at[l["on"]][1]
+            return self.xyz([p.get(a, 0.0) for a in R.AXES])
         if shape["centre"]:
-            return DB.Arc.Create(spot(shape["centre"]), shape["radius"] / MM, 0.0, 2 * math.pi, DB.XYZ.BasisX, DB.XYZ.BasisY)
+            x, y = [{u"X": DB.XYZ.BasisX, u"Y": DB.XYZ.BasisY, u"Z": DB.XYZ.BasisZ}[a] for a in both]
+            return DB.Arc.Create(spot(shape["centre"]), shape["radius"] / MM, 0.0, 2 * math.pi, x, y)
         a, b = shape["ends"]
         if shape["middle"]:
             return DB.Arc.Create(spot(a), spot(b), spot(shape["middle"]))
@@ -1097,7 +1137,7 @@ class Build(object):
     def ends_of(self, l, line):
         """its two ends in mm, in the recipe's order."""
         c = line.GeometryCurve
-        ends = [(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
+        ends = [self.flat_spot(l, p) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
         return ends[::-1] if l["name"] in self.reversed else ends
 
     def bend_now(self, l, line, want):
@@ -1107,22 +1147,22 @@ class Build(object):
         c = line.GeometryCurve
         if want["centre"]:
             return c.Radius * MM, 0.0
-        p = c.Evaluate(0.5, True)
-        return c.Radius * MM, max(abs(p.X * MM - want["middle"][0]), abs(p.Y * MM - want["middle"][1]))
+        return c.Radius * MM, max(abs(v - w) for v, w in zip(self.flat_spot(l, c.Evaluate(0.5, True)), want["middle"]))
 
     def line_now(self, l, line):
         """{lock id: where what it holds is now, in mm}. A whole line has two places, one for each end."""
+        both = R.line_axes(l)
         if l.get("circle"):
-            c = line.GeometryCurve.Center
-            return dict((key, [{u"X": c.X, u"Y": c.Y}[axis] * MM]) for key, _, _, axis in R.line_holds(l))
+            c = self.flat_spot(l, line.GeometryCurve.Center)
+            return dict((key, [c[both.index(axis)]]) for key, _, _, axis in R.line_holds(l))
         ends, out = self.ends_of(l, line), {}
         c = line.GeometryCurve.Center if l.get("arc") and l["arc"].get("about") else None
         for key, _, _, axis in R.line_holds(l):
             part = key.split(u"/")[-1].split(u" ")[0]
             if part == u"centre":
-                out[key] = [{u"X": c.X, u"Y": c.Y}[axis] * MM]
+                out[key] = [self.flat_spot(l, c)[both.index(axis)]]
                 continue
-            out[key] = [p[R.AXES.index(axis)] for p in {u"line": ends, u"start": ends[:1], u"end": ends[1:]}[part]]
+            out[key] = [p[both.index(axis)] for p in {u"line": ends, u"start": ends[:1], u"end": ends[1:]}[part]]
         return out
 
     def check_hollow(self, name, shape):
@@ -1306,11 +1346,14 @@ class Build(object):
         for l, line in self.in_layer(self.lines, "lines"):
             self.start(8, l["name"])
             self.doc.Regenerate()
+            before = len(self.without)
             for key, plane, how, axis in R.line_holds(l):
                 if l.get("circle") or how != u"centre":
-                    self.attempt(u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
+                    self.allow(key, u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
             if l.get("arc") and l["arc"].get("about"):
                 self.hold_centre(l, line)
+            if l.get("on") and l.get("circle") and self.without[before:]:
+                self.leave_out(l, line, before)
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
         self.check_planes(self.values, u"after the locks")
@@ -1392,20 +1435,37 @@ class Build(object):
         2026-12-25 tried both orders of the two references, with two kinds of reference to the plane, and didn't say
         which one Revit took."""
         c, part = line.GeometryCurve, key.split(u"/")[-1].split(u" ")[0]
-        if part == u"centre":
-            return self.lock_ways(axis, plane, self.centre_mark(line, key), key)
         first = part == (u"end" if l["name"] in self.reversed else u"start")
-        spot = c.Reference if part == u"line" else c.GetEndPointReference(0 if first else 1)
+        spot = self.centre_mark(line, key) if part == u"centre" else c.Reference if part == u"line" else c.GetEndPointReference(0 if first else 1)
         if spot is None:
             raise BuildError(u"Revit gives no reference for it.")
-        self.lock_ways(axis, plane, spot, key)
+        if not l.get("on"):
+            return self.lock_ways(axis, plane, spot, key)
+        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[self.at[l["on"]][0]]      # it shows in no other view
+        if facing is None:
+            raise BuildError(u"The template has no view that looks at '%s'." % l["on"])
+        self.lock_ways(axis, plane, spot, key, facing)
 
-    def lock_ways(self, axis, plane, spot, key):
+    def leave_out(self, l, line, before):
+        """a circle in a 3D family whose centre Revit won't lock would stay behind and spoil every size. The family can do
+        without the drawing of it, so it is taken out and becomes a step for a person."""
+        why, self.without = self.without[before:], self.without[:before]
+        self.doc.Delete(line.Id)
+        self.kept = [k for k in self.kept if not k[0].startswith(u"Lock %s/" % l["name"])]
+        del self.lines[l["name"]]
+        spot, size = l["circle"]["centre"], self.recipe["sizes"][l["circle"]["radius"]]["value"]
+        self.refused.append({"call": u"The lock on the centre of " + l["name"], "error": why[0]["why"], "line": None, "step": self.step,
+                             "why": u"Revit wouldn't lock the circle '%s', so it was left out. To add it, draw a symbolic circle with a radius of "
+                                    u"%s mm on '%s', with its centre where %s cross. Lock the centre to both, and set its subcategory to %s%s" % (
+                                        l["name"], R.short(size), l["on"], u" and ".join(spot[a.lower()] for a in R.line_axes(l)),
+                                        l["subcategory"], u" and its detail level to " + u", ".join(l["detail"]) if l.get("detail") else u"")})
+
+    def lock_ways(self, axis, plane, spot, key, view=None):
         first = None
         for how, turned, whole in ((u"the plane first", False, False), (u"the line first", True, False),
                                    (u"the whole plane first", False, True), (u"the line first and the whole plane", True, True)):
             try:
-                self.lock(axis, plane, spot, key, turned=turned, whole=whole)
+                self.lock(axis, plane, spot, key, view, turned, whole)
                 if first:
                     self.note(u"Locked with %s. The usual way was refused: %s" % (how, first), key)
                 return
@@ -1648,9 +1708,26 @@ class Build(object):
         fills = [(f, region) for f, _, region in self.in_order(self.fills, "fills")]
         for entry, element in fills + self.in_order(self.lines, "lines") + self.in_order(self.nested, "nested"):
             self.start(10, entry["name"])
-            if entry.get("detail") and len(entry["detail"]) < len(LEVELS):
+            if entry.get("detail") and len(entry["detail"]) < len(LEVELS) and not (entry.get("on") and self.set_levels(element, entry)):
                 self.show_at(element, entry)
             self.link_visible(element, entry)
+
+    def set_levels(self, line, entry):
+        """detail levels of a symbolic line, by the call Revit's reference has for it. True when it reads back as set."""
+        levels = [u"coarse" in entry["detail"], u"medium" in entry["detail"], u"fine" in entry["detail"]]
+        try:
+            show = DB.FamilyElementVisibility(DB.FamilyElementVisibilityType.ViewSpecific)
+            show.IsShownInCoarse, show.IsShownInMedium, show.IsShownInFine = levels
+            line.SetVisibility(show)
+            now = line.GetVisibility()
+            took = [now.IsShownInCoarse, now.IsShownInMedium, now.IsShownInFine] == levels
+            why = u"" if took else u"It reads back different from what was set."
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            took, why = False, first_line(ex)
+        self.note(u"Detail levels: " + u", ".join(entry["detail"]) if took else u"SetVisibility didn't do it: " + why, entry["name"])
+        return took
 
     def show_at(self, element, entry):
         """detail levels of a 2D line, a fill or a nested part. Revit has no call for them, only the number behind its Visibility
@@ -1946,6 +2023,8 @@ class Build(object):
             spots.update(self.fill_now(f, shape, region, want, numbers, faults))
         for l, line in self.in_order(self.lines, "lines"):
             self.check_visible(l, self.is_shown(line), params, numbers, faults)
+            if l.get("on"):
+                spots[l["name"] + u"/on"] = self.depth_now(l, line, want)
             goal = dict((key, want[plane][1]) for key, plane, _, _ in R.line_holds(l))
             for key, at in self.line_now(l, line).items():
                 spots[key] = max(at, key=lambda v: abs(v - goal[key]))
@@ -2105,10 +2184,10 @@ class Build(object):
         return out
 
     def check_locks(self, table, spots, hidden, want, numbers, faults, goals):
-        normal = self.goals(self.at)
+        normal, out = self.goals(self.at), [l["name"] for l in self.family.get("lines", []) if l["name"] not in self.lines]
         for l in table:
             key, line = l["id"], self.held[l["id"]]
-            if key.split(u"/")[0] in hidden:
+            if key.split(u"/")[0] in hidden + out:
                 continue
             line["tests"] += 1
             if goals[key] != normal[key]:
@@ -2155,7 +2234,8 @@ class Build(object):
         that Revit took out, and that the tests didn't miss, isn't looked for again."""
         ids, gone = lambda made: dict((n, e.UniqueId) for n, e in made), self.dropped["locks"] if self.dropped else []
         return {"planes": ids(self.plane.items()), "solids": ids((n, x[2]) for n, x in self.solids.items()),
-                "nested": ids((n, x[1]) for n, x in self.nested.items()), "values": self.values, "answers": self.answers,
+                "nested": ids((n, x[1]) for n, x in self.nested.items()), "lines": ids((n, x[1]) for n, x in self.lines.items()),
+                "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
                 "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
 
     def take_over(self, made):
@@ -2169,8 +2249,10 @@ class Build(object):
             self.solids[s["name"]] = (s, R.outline(s, self.recipe["sizes"]), self.doc.GetElement(made["solids"][s["name"]]))
         for n in self.family.get("nested", []):
             self.nested[n["name"]] = (n, self.doc.GetElement(made["nested"][n["name"]]))
+        self.lines = dict((l["name"], (l, self.doc.GetElement(made["lines"][l["name"]]))) for l in self.family.get("lines", []) if l["name"] in made["lines"])
+        self.reversed = set(made["reversed"])
         lose = [n for n, e in list(self.params.items()) + list(self.plane.items()) + [(n, x[2]) for n, x in self.solids.items()] + [
-            (n, x[1]) for n, x in self.nested.items()] if e is None]
+            (n, x[1]) for n, x in list(self.nested.items()) + list(self.lines.items())] if e is None]
         if lose:
             raise BuildError(u"These are gone from the open family, so it can't be checked: %s." % u", ".join(sorted(lose)))
         self.find_choices()

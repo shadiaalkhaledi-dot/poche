@@ -38,6 +38,7 @@ class State(object):
         self.params, self.param_order = {}, []
         self.types, self.current, self.values = [], None, {}
         self.unset = set()
+        self.lines_stay = False                      # True = symbolic lines don't go with the plane they are drawn on
         self.lines_apart = False                     # True = lines that lost a lock as a double don't stay together
         self.stiff_arcs = False                      # True = the middle of a drawn arc stays where it is when its ends move
         self.assoc = {}
@@ -641,7 +642,7 @@ def check_edges(state):
         for loop in rec.loops:
             for i, a in enumerate(loop["v"]):
                 check("a solid has an edge" if solid else "a fill has a side", length(sub(loop["v"][(i + 1) % len(loop["v"])], a)))
-    for rec in state.all("DetailCurve"):
+    for rec in state.all("DetailCurve", "SymbolicCurve"):
         if not rec.circle:
             check("a line has a length", length(sub(rec.b, rec.a)))
 
@@ -735,6 +736,19 @@ def drive(state, note):
             rec.settings[key[1]] = v
 
 
+def stay_on_plane(state, note):
+    """a symbolic line goes with the plane its sketch was made on (assumed)."""
+    for rec in state.all("SymbolicCurve"):
+        on = state.elements.get(getattr(rec, "on", None))
+        if on is None or state.lines_stay:
+            continue
+        ax, pos = (2, on.elevation) if on.cls == "Level" else (on.axis, on.pos)
+        if ax is not None and abs(rec.a[ax] - pos) > TOL:
+            note("whether a symbolic line follows the plane it is drawn on", "The first line on a plane that moves shows it")
+            for p in [rec.a, rec.b] + (rec.circle or []) + ([rec.mid] if rec.mid else []):
+                p[ax] = pos
+
+
 def regenerate(state, note):
     if state.current is not None:
         state.work_formulas(note)
@@ -746,6 +760,7 @@ def regenerate(state, note):
         for key, attr in (("EXTRUSION_START_PARAM", "start"), ("EXTRUSION_END_PARAM", "end")):
             if (rec.id, ("setting", key)) in state.assoc:
                 setattr(rec, attr, rec.settings[key])
+    stay_on_plane(state, note)
     follow(state, note)
     spread_arrays(state, note)
     check_edges(state)

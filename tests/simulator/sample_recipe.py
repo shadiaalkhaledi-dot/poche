@@ -147,6 +147,21 @@ def bolted():
     return r
 
 
+def with_lines():
+    """the bracket with symbolic lines: a circle seen from the side, a line in plan, and a slanted one on a plane that moves."""
+    r = recipe()
+    r["sizes"]["Dot Radius"] = size(4, 4, 4)
+    dot = {"name": "Dot", "on": "Center (Left/Right)", "circle": {"centre": {"y": "Plate_Front", "z": "Bracket_Centre"}, "radius": "Dot Radius"},
+           "subcategory": "Sample Metal", "detail": ["fine"]}
+    across = {"name": "Across", "on": "Ref. Level", "from": {"x": "Plate_Left", "y": "Plate_Front"}, "to": {"x": "Plate_Right", "y": "Plate_Front"},
+              "subcategory": "Sample Metal", "detail": ["fine"]}
+    brace = {"name": "Brace", "on": "Arm_Front", "from": {"x": "Plate_Left", "z": "Arm_Bottom"}, "to": {"x": "Plate_Right", "z": "Arm_Top"},
+             "subcategory": "Sample Metal", "visible": "Arm Visible"}
+    r["families"], r["main"] = r["families"][:1], r["families"][0]["name"]
+    r["families"][0].update(lines=[dot, across, brace], locks=[{"id": "Dot/*", "open": True, "reason": "a circle"}])
+    return r
+
+
 def swapping():
     """the panel with two kinds of bracket. Its types pick one, and both places swap together."""
     r = recipe()
