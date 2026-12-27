@@ -162,6 +162,28 @@ def let_go(kept):
     GC.WaitForPendingFinalizers()
 
 
+def _new_one(before, after):
+    """the process id of the Excel we just started, or None when it isn't certain which one that is."""
+    new = [i for i, title in after or [] if not title and i not in [b for b, _ in before or []]]
+    return new[0] if before is not None and len(new) == 1 else None
+
+
+def _make_sure(ours, wait=10):
+    """our own hidden Excel must be gone, or it would keep the file. One that a person sees is never ended."""
+    if ours is None:
+        return
+    for _ in range(wait * 4):
+        if ours not in [i for i, _ in excels() or []]:
+            return
+        time.sleep(0.25)
+    if (ours, u"") in (excels() or []):
+        try:
+            from System.Diagnostics import Process
+            Process.GetProcessById(ours).Kill()
+        except Exception:
+            return
+
+
 # ---- files ----------------------------------------------------------------------------------
 def busy(path):
     """None when nobody has the file open, else who does as far as Excel says: a name, or an empty text."""
@@ -181,6 +203,56 @@ def busy(path):
     except Exception:
         name = u""
     return name if locked or name else None
+
+
+def excels():
+    """[(process id, window title)] of every Excel on this computer, an empty title for one without a window. None when
+    that can't be told."""
+    try:
+        import clr
+        clr.AddReference("System.Diagnostics.Process")               # .NET 8 keeps it in a file of its own
+        from System.Diagnostics import Process
+        return [(p.Id, u"%s" % (p.MainWindowTitle or u"")) for p in Process.GetProcessesByName("EXCEL")]
+    except Exception:
+        return None
+
+
+def from_web(path):
+    """True when Windows still marks the file as a download."""
+    try:
+        with open(path + u":Zone.Identifier", "rb") as f:
+            return len(f.read(20)) > 0
+    except Exception:
+        return False
+
+
+def why_not(path, look=excels):
+    """None when the file can be changed, else the reason in words, and what to do."""
+    who = busy(path)
+    if who is None:
+        return None
+    name, stem = os.path.basename(path), os.path.splitext(os.path.basename(path))[0].lower()
+    if os.path.isfile(path) and not os.stat(path).st_mode & 0o200:
+        return (u"%s is marked read-only. In File Explorer, right-click it, choose Properties, untick Read-only and "
+                u"press OK. Then save again." % name)
+    note = os.path.isfile(os.path.join(os.path.dirname(path), u"~$" + os.path.basename(path)))
+    here = look()
+    titled = [t for _, t in here or [] if t]
+    if [t for t in titled if stem in t.lower()]:
+        return u"%s is open in Excel on this computer. Close it there, then save again." % name
+    if who:
+        return (u"%s has %s open%s. Save again when it is closed." % (
+            who, name, u", maybe in an Excel window on this computer" if titled else u" on another computer" if here == [] else u""))
+    if titled:
+        return (u"%s is in use, and Excel is running on this computer. Look through your Excel windows and close this file. "
+                u"If it isn't there, someone else has it open." % name)
+    if here:
+        return (u"%s is in use, and an Excel without a window is running on this computer. It may hold the file. Restart "
+                u"the computer, or end Microsoft Excel in Task Manager, then save again." % name)
+    if note:
+        return u"Someone else has %s open. Save again when it is closed." % name
+    return (u"Windows won't let Poch\u00e9 change %s. Another program may be using it, such as OneDrive, or you may only "
+            u"be allowed to read this folder." % name)
 
 
 def back_up(path):
@@ -284,13 +356,15 @@ class Saved(object):
 def save(path, sheet, changes, written=None, start=start_excel, release=let_go, missing=_nothing):
     """puts the changes in the Excel. written: the fingerprint of the text file, when that is written right after,
     or what works it out from the rows as they are now."""
-    who = busy(path)
-    if who is not None:
-        raise Stop(u"The Excel is open%s, or it can only be read. Save and close it there, then try again."
-                   % (u" (%s)" % who if who else u""))
+    reason = why_not(path)
+    if reason:
+        raise Stop(reason)
+    before = excels()
     out, kept, app, book, saved, twins, said = Saved(), [], None, None, False, [], []
+    ours = None
     try:
         app = start(kept)
+        ours = _new_one(before, excels())
         app.put("Visible", False)
         app.put("DisplayAlerts", False)
         app.put("EnableEvents", False)
@@ -299,7 +373,10 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
         # file, links, read only, format, password, write password, ignore "read only recommended", ..., tell me later
         book = app.get("Workbooks").call("Open", path, 0, False, no, u"", u"", True, no, no, no, False)
         if book.get("ReadOnly"):
-            raise Stop(u"Excel could only open the file to read, so someone else is using it. Nothing was changed.")
+            raise Stop(why_not(path) or (
+                u"Windows marks this Excel as a download, so it only opens to read. Right-click the file, choose Properties, "
+                u"tick Unblock and press OK. Then save again." if from_web(path) else
+                u"Excel could only open the file to read. Someone else may have it open."))
         tab = book.get("Worksheets").get("Item", sheet)
         if tab.get("ProtectContents"):
             raise Stop(u"The sheet %s is protected, so nothing was changed." % sheet)
@@ -336,6 +413,7 @@ def save(path, sheet, changes, written=None, start=start_excel, release=let_go, 
                 continue
         book = app = tab = None
         release(kept)
+        _make_sure(ours)
     if saved:
         _check_file(path, sheet, changes, out)
         fold = _folds(path, sheet)
