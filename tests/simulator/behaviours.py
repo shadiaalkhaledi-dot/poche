@@ -651,7 +651,7 @@ def setting(sim, p):
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": 0 if rec.cls == "FilledRegion" else 57406}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1}.get(rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -703,6 +703,9 @@ def _(sim, p, v):
         if p._key[1] == "GEOM_VISIBILITY_PARAM":
             sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
                      "Autodesk's Building Coder says so for detail lines. The build report shows it")
+            # seen in Revit 2025: -8193 became this number, all three levels on. all_ticked: a test lets the first number, or every one, do that
+            if v < 0 or sim.all_ticked == "always" or (sim.all_ticked == "first" and "GEOM_VISIBILITY_PARAM" not in rec.settings):
+                v = 57406
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True

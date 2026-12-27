@@ -18,7 +18,7 @@ import math
 
 from pyrevit import DB
 
-from poche_family_engine import LEVELS, undo
+from poche_family_engine import LEVELS, switch_levels, undo
 from poche_names import name_of
 
 STEP = u"which way roundup( ) and rounddown( ) go when the value lands exactly on a step"
@@ -489,9 +489,9 @@ def settings(doc, part, told):
             told(u"its detail levels", u"a setting", u"it has none")
         else:
             now, every = levels.AsInteger(), sum(LEVELS.values())
-            told(u"its detail levels to begin with, as Revit's number", u"all three on", u"all three on" if now & every == every else now)
-            fine = (now & ~every) | LEVELS[u"fine"]
-            told(u"its detail levels, set to Fine only, read", u"%d" % fine, switched(doc, levels, [fine]))
+            told(u"its detail levels to begin with (Revit's number is %d)" % now, u"all three on", u"all three on" if now & every == every else now)
+            for number, reads in switch_levels(doc, levels, LEVELS[u"fine"]):
+                told(u"its detail levels, set to %d for Fine only, read" % number, number, reads)
     with asking(told, u"can its Visible setting follow a parameter"):
         shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
         told(u"can its Visible setting follow a parameter", u"yes", u"it has none" if shown is None else

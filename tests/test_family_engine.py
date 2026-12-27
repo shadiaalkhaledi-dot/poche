@@ -514,6 +514,12 @@ assert r["result"] == "BROKE" and r["break"]["undone"] and len(r["refused"]) == 
 assert set(l["id"] for l in r["locks"] if l["held"] < l["tests"]) >= {"Mitre/end X", "Mitre/end Y", "Face/end", "Swing/end"}
 
 
+# Revit ticks all three levels at the first number: the second one does it. At every number: a hand step that names both
+r = draw(lambda sim: setattr(sim, "all_ticked", "first"))
+assert fine(r) and not r["refused"], report.as_text(r)
+r = draw(lambda sim: setattr(sim, "all_ticked", "always"))
+assert r["result"] == "INCOMPLETE" and fine(r) and len(r["refused"]) == 2 and "It was -1. Set to 49214, it reads 57406. Set to 49214, it reads 57406." in [
+    x["error"] for x in r["refused"]], r["refused"]
 # the number behind the detail levels can't be changed, or doesn't mean what Autodesk said: a hand step, never silence
 def frozen(sim):
     sim.deny = lambda m, args: "Read-only." if m == "Parameter.Set" and args[0] in (57344, 32768, 32768 + 62, 49152, 49152 + 62) else None

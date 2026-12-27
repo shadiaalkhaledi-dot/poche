@@ -68,6 +68,7 @@ NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right
 SWITCHES = ((u"work_plane_based", "FAMILY_WORK_PLANE_BASED", False), (u"always_vertical", "FAMILY_ALWAYS_VERTICAL", True),
             (u"shared", "FAMILY_SHARED", False))
 LEVELS = {u"coarse": 1 << 13, u"medium": 1 << 14, u"fine": 1 << 15}      # Autodesk's own answer for lines in a detail family
+ALL_ON = 57406                                       # Revit's own number when all three are ticked. A new line can read -1, which means the same
 NO_NUMBER = (u"material", u"text", u"family_type")    # kinds of parameter whose value isn't a number
 STEPS = report.STEPS
 TEMPLATE = report.TEMPLATE
@@ -1765,9 +1766,9 @@ class Build(object):
             before = p.AsInteger()
             if before & every != every:              # a new part shows at all three, so this number means something else here
                 raise BuildError(u"The number behind it is %s, which isn't known." % before)
-            p.Set((before & ~every) | want)
-            if p.AsInteger() & every != want:
-                why = u"It was %s and now reads %s." % (before, p.AsInteger())
+            tries = switch_levels(self.doc, p, want)
+            if tries[-1][1] & every != want:
+                why = u"It was %s. %s" % (before, u" ".join(u"Set to %s, it reads %s." % t for t in tries))
         except Exception as ex:
             why = first_line(ex)
         if why:
@@ -2500,6 +2501,20 @@ def lost(kept):
         elif wrong:
             rest.append(wrong)
     return locks, rest
+
+
+def switch_levels(doc, p, want):
+    """tick only the wanted detail levels in the number behind Visibility Settings: [(number set, number read)]. Revit answered -1
+    with one level taken off by ticking all three (2026-12-26), so a negative number is never set. A second try starts from
+    what Revit made of the first."""
+    every, tries = sum(LEVELS.values()), []
+    while len(tries) < 2 and (not tries or tries[-1][1] & every != want):
+        now = p.AsInteger()
+        number = ((ALL_ON if now < 0 else now) & ~every) | want
+        p.Set(number)
+        doc.Regenerate()
+        tries.append((number, p.AsInteger()))
+    return tries
 
 
 def undo(change):
