@@ -1,0 +1,616 @@
+# -*- coding: utf-8 -*-
+"""The Keynotes window without Revit: what the desk does, the real window's XAML with stand-in controls, and saving
+to made-up files, with and without an Excel.
+Run: python tests/test_keynotes_window.py     The part without a window runs again in IronPython when .NET is there."""
+from __future__ import print_function
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+import poche_keynotes as K            # noqa: E402
+import poche_keynotes_desk as N       # noqa: E402
+import poche_keynotes_excel as E      # noqa: E402
+import poche_keynotes_project as P    # noqa: E402
+import poche_xlsx as X                # noqa: E402
+
+LIST = [(u"1", u"SPECIFICATIONS", u""), (u"Div 05", u"METALS", u"1"), (u"05048", u"STEEL ANGLE", u"Div 05"),
+        (u"05049", u"", u"Div 05"), (u"Div 07", u"THERMAL", u"1"), (u"07001", u"VAPOUR MEMBRANE", u"Div 07"),
+        (u"07002", u"CONTINUOUS SEALANT.", u"Div 07"), (u"2", u"SHEET NOTES", u""), (u"200", u"PLAN NOTES", u"2"),
+        (u"201", u"EMERENCY SHOWER", u"200"), (u"202", u"LINE OF FLOOR ABOVE", u"200")]
+USES = {u"07001": [[(u"Detail", u"A5.01")], [(u"Elevation", u"A3.01")]], u"201": [[(u"Plan", u"A1.10"), (u"Plan", u"A1.2")]],
+        u"202": [[(u"Plan", u"")]]}
+PAGE = [{u"text": u"SILICONE SEALANT AT STONE JOINT", u"group": u"07"}, {u"text": u"VAPOUR MEMBRANE", u"group": u"07"},
+        {u"text": u"ALIGN WITH WALL BELOW", u"group": u"200"}]
+BANK = [u"STEEL ANGLE, GALVANIZED", u"STEEL ANGLE"]
+
+
+def rows(source=LIST):
+    return [K.Row(a, b, c, i) for i, (a, b, c) in enumerate(source)]
+
+
+def desk():
+    return N.Desk(rows(), USES, BANK, PAGE)
+
+
+def at(d, code):
+    return [r for r in d.rows if r.code == code][0]
+
+
+def codes(d):
+    return [r.code for _, some in d.shown()[0] for r in some]
+
+
+# ---- the desk ------------------------------------------------------------------------------
+d = desk()
+assert codes(d) == [u"05048", u"07001", u"07002", u"201", u"202"]
+assert [(x.Kind, x.Text, x.State) for x in d.side()] == [
+    (u"sec", u"All notes", u"5"), (u"sec", u"SPECIFICATIONS", u"3"), (u"grp", u"Div 05   METALS", u"1"),
+    (u"grp", u"Div 07   THERMAL", u"2"), (u"sec", u"SHEET NOTES", u"2"), (u"grp", u"200   PLAN NOTES", u"2")]
+assert d.views() == [N.ANY, u"Detail", u"Elevation", u"Plan"] and d.sheets() == [N.ANY, u"A1.2", u"A1.10", u"A3.01", u"A5.01"]
+assert [(x.Code, x.State, x.Mark) for x in d.lines() if x.Kind == u"note"] == [
+    (u"05048", u"not used", u""), (u"07001", u"2 tags", u"ok"), (u"07002", u"check", u"check"), (u"201", u"check", u"check"),
+    (u"202", u"1 tag", u"ok")]
+for name, value, want in (("group", u"1", [u"05048", u"07001", u"07002"]), ("view", u"Elevation", [u"07001"]),
+                          ("sheet", u"A1.2", [u"201"]), ("used", N.UNUSED, [u"05048", u"07002"]), ("used", N.USED, [u"07001", u"201", u"202"]),
+                          ("show", N.FIX, [u"07002", u"201"]), ("show", N.CHANGED, []), ("search", u"caulking", [u"07002"]),
+                          ("search", u"plan line", [u"202"])):
+    d.clear()
+    setattr(d, name, value)
+    assert codes(d) == want and d.filtered(), (name, value, codes(d))
+d.view, d.group, d.search = u"Detail", u"Div 07", u"membrane"
+assert codes(d) == [u"07001"]
+d.view, d.sheet = u"Detail", u"A3.01"                       # one tag must fit both, not one each
+assert codes(d) == []
+assert d.where(at(d, u"201")) == u"1 tag, on A1.2 (plan), A1.10 (plan)." and u"none on a sheet" in d.where(at(d, u"202"))
+print("FILTERS PASSED")
+
+d = desk()
+d.pick(at(d, u"07001"))
+for text in (u"V", u"VAPOUR", u"VAPOUR MEMBRANE, SELF ADHERED "):
+    d.write(text)
+assert [(c.kind, c.now[0]) for c in d.changes()] == [(K.CHANGED, u"VAPOUR MEMBRANE, SELF ADHERED")]
+d.undo()                                                    # the whole stretch of typing
+assert not d.changes() and not d.can_undo() and at(d, u"07001").text == u"VAPOUR MEMBRANE"
+d.pick(at(d, u"07002"))
+d.fix(d.faults[d.open][0])
+assert d.open.text == u"CONTINUOUS SEALANT" and d.open not in d.faults
+d.move(u"Div 05")
+assert d.open.code == u"07002" and d.open.under == u"Div 05"
+new = d.new()                                               # the free code first, then a row of its own
+assert new.code == u"05049" and new in d.notes()
+d.write(u"STEEL ANGLE, 50mm")
+assert [x[0] for x in d.nearest()][:1] == [u"Only the size differs, in this project as 05048"], d.nearest()
+d.move(u"200")
+assert d.open.code == u"203" and d.open.text == u"STEEL ANGLE, 50mm" and at(d, u"05049").text == u""
+assert d.rows.index(d.open) == d.rows.index(at(d, u"202")) + 1
+d.new(u"Div 05")
+assert d.open.code == u"05049"
+d.write(u"X ")
+d.remove()
+assert d.open is None and at(d, u"05049").text == u""
+count = len(d.rows)
+d.new(u"200")
+assert d.open.code == u"204" and len(d.rows) == count + 1
+d.pick(at(d, u"201"))
+assert len(d.rows) == count                                 # it stayed empty, so it went
+d.remove()
+assert d.open.gone and d.changes()[-1].kind in (K.REMOVED, K.ADDED) and u"201" in codes(d)
+d.remove()
+assert not d.open.gone
+assert [n[u"text"] for n in d.page] == [PAGE[0][u"text"], PAGE[2][u"text"]]     # one is in the project already
+d.add_page(0)
+assert (d.open.code, d.open.under) == (u"07003", u"Div 07") and len(d.page) == 1
+d.undo()
+assert len(d.page) == 2 and not [r for r in d.rows if r.code == u"07003"]
+d.add_page(1)
+assert d.open.under == u"200"
+twice = N.Desk(rows(LIST + [(u"201", u"ANOTHER", u"200")]))
+twice.pick(at(twice, u"201"))
+twice.write(u"CHANGED")
+assert len(twice.stopped()) == 1 and u"used twice" in twice.stopped()[0]
+assert N.Desk([]).new() is None
+print("WRITING PASSED")
+
+d = desk()
+for code, text in ((u"05048", u"OURS"), (u"07001", u"OURS TOO"), (u"202", u"AND THIS")):
+    d.pick(at(d, code))
+    d.write(text)
+three = [K.Conflict(c, t) for c, t in zip(d.changes(), ((u"THEIRS", u"Div 05"), (u"THEIRS", u"Div 07"), None))]
+d.settle(three[0], False)
+d.settle(three[1], True)
+d.settle(three[2], True)
+assert [(c.kind, c.code, c.was) for c in d.changes()] == [(K.CHANGED, u"07001", (u"THEIRS", u"Div 07")),
+                                                          (K.ADDED, u"202", (u"", u"200"))]
+assert at(d, u"05048").text == u"THEIRS"
+print("CONFLICTS PASSED")
+
+# ---- the files -------------------------------------------------------------------------------
+work = tempfile.mkdtemp()
+
+
+def write(name, data):
+    path = os.path.join(work, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def text_of(source):
+    return u"".join(u"\t".join(r) + u"\r\n" for r in source if r[1]).encode("cp1252")
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def excel(name, source):
+    path = os.path.join(work, name)
+    X.write_tables(path, [{"name": n, "headers": [u"", u"", u""], "rows": source} for n in (u"Keynotes", u"Copy")])
+    return path
+
+
+def plain_save(path, sheet, wanted, written=None):
+    """a save without Excel: it writes a plain workbook, so the rest is really done."""
+    out, now = E.Saved(), E.read(path).rows
+    plan = K.plan(now, wanted)
+    out.conflicts, out.rows = plan.conflicts, now
+    if out.conflicts:
+        return out
+    out.backup = E.back_up(path)
+    again = [K.Row(r.code, r.text, r.under) for r in now]
+    for row, column, text in plan.sets:
+        r = again[[x.place for x in now].index(row)]
+        r.text, r.under = (text, r.under) if column == 2 else (r.text, text)
+    for after, values in plan.inserts:
+        again.insert([x.place for x in now].index(after) + 1, K.Row(*values))
+    excel(os.path.basename(path), [(r.code, r.text, r.under) for r in again])
+    out.rows = E.read(path).rows
+    if written:
+        written(out.rows)
+    return out
+
+
+try:
+    # no Excel: only the changed lines of the team's own file move
+    team = u"Notes of this team\t\t\nW\tWalls\t\nW-01\tGypsum board, painted\tW\nW-02\tTile\tW\n"
+    path = write(u"team.txt", team.encode("ascii"))
+    p = P.Project(path, None)
+    d = N.Desk(p.rows())
+    assert p.target == u"text file" and u"no Excel" in p.about() and p.extra(d) == []
+    d.new()
+    assert d.open.code == u"W-03"
+    d.write(u"Steel stud")
+    out = p.save(d, True)
+    assert read(path).decode("ascii") == team + u"W-03\tSteel stud\tW\n" and out.wrote_text and not out.conflicts
+    assert len(os.listdir(os.path.join(work, E.BACKUPS))) == 1
+    p = P.Project(path, None)
+    d = N.Desk(p.rows())
+    d.pick(at(d, u"W-02"))
+    d.write(u"Tile, full height")
+    write(u"team.txt", team.replace(u"Tile", u"Stone").encode("ascii"))
+    out = p.save(d, True)
+    assert [c.theirs[0] for c in out.conflicts] == [u"Stone"] and b"Stone" in read(path)
+    d.settle(out.conflicts[0], True)
+    assert not p.save(d, True).conflicts and b"Tile, full height" in read(path)
+    try:
+        P.Project(write(u"empty.txt", b"nothing here"), None)
+        raise AssertionError("no stop")
+    except E.Stop:
+        pass
+    print("TEXT FILE PASSED")
+
+    # an Excel that is one note ahead of its text file
+    book, text = excel(u"Keynotes.xlsx", LIST), write(u"Keynotes.txt", text_of(LIST[:5] + LIST[6:]))
+    p = P.Project(text, book)
+    d = N.Desk(p.rows(), USES)
+    assert p.target == u"Excel" and [(c.kind, c.code) for c in p.extra(d)] == [(K.ADDED, u"07001")]
+    d.new(u"Div 05")
+    d.write(u"STEEL PLATE")
+    out = p.save(d, True, write=plain_save)
+    want = [x if x[0] != u"05049" else (u"05049", u"STEEL PLATE", u"Div 05") for x in LIST]
+    assert sorted(read(text).splitlines()) == sorted(text_of(want).splitlines()) and out.wrote_text and not out.problem
+    assert [r.text for r in E.read(book).rows if r.code == u"05049"] == [u"STEEL PLATE"]
+    p = P.Project(text, book)
+    d = N.Desk(p.rows())
+    d.pick(at(d, u"202"))
+    d.write(u"LINE OF ROOF ABOVE")
+    before = read(text)
+    assert not p.save(d, False, write=plain_save).wrote_text and read(text) == before     # the Excel alone
+    p = P.Project(text, book)
+    d = N.Desk(p.rows())
+    assert [c.code for c in p.extra(d)] == [u"202"] and p.save(d, True).wrote_text and b"ROOF" in read(text)
+    write(u"Keynotes.txt", before)
+    try:
+        p.save(d, True)
+        raise AssertionError("no stop")
+    except E.Stop as ex:
+        assert u"Someone changed the text file" in u"%s" % ex and read(text) == before
+    os.remove(text)                                          # none yet: the whole list
+    p = P.Project(None, book)
+    assert p.text == text and p.save(N.Desk(p.rows()), True).wrote_text and read(text).count(b"\r\n") == 11
+    print("EXCEL AND TEXT FILE PASSED")
+
+    assert N.beside(text) == book and N.beside(path) == book and N.beside(os.path.join(work, u"none", u"a.txt")) is None
+    excel(u"Old keynotes.xlsx", LIST)
+    assert N.beside(path) is None and N.beside(text) == book  # two could be it: ask
+    m = N.Memory(os.path.join(work, u"poche", u"projects.json"))
+    m.keep(u"a model", text=text, excel=u"")
+    m.tried(1)
+    m = N.Memory(m.path)
+    assert m.get(u"a model") == {u"text": text, u"excel": u""} and m.tried() == 1 and m.get(u"other") == {}
+    for name, data in ((u"Poche keynotes 1.json", {u"format": u"poche-keynotes", u"notes": [{u"text": u" A  B ", u"group": u"07"}, {}]}),
+                       (u"keynote bank v1.json", {u"notes": [{u"t": u"ONE"}, {u"t": u""}]})):
+        with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps(data))
+    write(u"Poche keynotes 2.json", b"not json")
+    assert N.page_notes([work]) == [{u"text": u"A B", u"group": u"07"}] and N.bank_notes([work]) == [u"ONE"]
+    print("FINDING FILES PASSED")
+finally:
+    shutil.rmtree(work)
+
+if sys.platform == "cli":
+    import time
+    big = [(u"1", u"SPEC", u"")] + [(u"G%d" % (i // 40), u"GROUP %d" % (i // 40), u"1") if i % 40 == 0 else
+                                    (u"%05d" % i, u"STEEL PLATE %d WITH SEALANT AT WALL TYPE %d" % (i, i % 7), u"G%d" % (i // 40))
+                                    for i in range(900)]
+    d, began = N.Desk(rows(big), {}, [u"NOTE %d OF THE BANK, PAINTED" % i for i in range(575)]), time.time()
+    d.pick(at(d, u"00005"))
+    d.nearest()
+    began = time.time()
+    for i in range(5):
+        d.write(u"STEEL PLATE, NUMBER %d" % i)
+        d.nearest()
+        d.lines()
+        d.side()
+    print("900 NOTES: %d ms for each stop in typing" % ((time.time() - began) * 200))
+    sys.stdout.flush()
+    os._exit(0)                                              # what follows needs Python 3
+
+# ---- the window, with stand-in controls ------------------------------------------------------------
+import test_dialogs as T              # noqa: E402   (runs its own tests first)
+import poche_dialogs as D             # noqa: E402
+
+
+class List(list):
+    def Refresh(self):
+        self.refreshed = getattr(self, "refreshed", 0) + 1
+
+
+Plain = T.El
+
+
+class Control(Plain):
+    """also lists that take their lines from the script."""
+    def __init__(self, node):
+        Plain.__init__(self, node)
+        self._one, self.IsChecked = None, False
+
+    @property
+    def ItemsSource(self):
+        return self.Items
+
+    @ItemsSource.setter
+    def ItemsSource(self, some):
+        self.Items, had, self._one = List(some), self._one, None
+        if had is not None:
+            self.SelectionChanged.fire(self, None)
+
+    @property
+    def SelectedItem(self):
+        return self._one
+
+    @SelectedItem.setter
+    def SelectedItem(self, item):
+        assert item is None or item in self.Items, item
+        if item is not self._one:
+            self._one = item
+            self.SelectionChanged.fire(self, None)
+
+    @property
+    def SelectedIndex(self):
+        return self.Items.index(self._one) if self._one is not None else -1
+
+    @SelectedIndex.setter
+    def SelectedIndex(self, i):
+        self.SelectedItem = self.Items[i] if i >= 0 else None
+
+
+T.El = Control
+import poche_keynotes_window as W     # noqa: E402
+
+
+def seen(el):
+    return el.Visibility == T.Vis.Visible
+
+
+def choose(w, code):
+    w.list_lb.SelectedItem = [x for x in w.list_lb.Items if x.Code == code][0]
+
+
+def type_in(w, text):
+    w.note_tb.Text = text
+    assert w.timer.on
+    w.timer.Tick.fire()
+
+
+def use(w):
+    assert seen(w.none_tb) and not seen(w.edit_p) and w.save_b.IsEnabled and u"behind the Excel by 1" in w.foot_tb.Text
+    assert w.fix_b.Content == u"To fix 2" and w.page_b.Content == u"From your page 2" and w.sum_tb.Text == u"5 notes"
+    choose(w, u"07001")
+    assert seen(w.edit_p) and w.code_tb.Text == u"07001" and w.note_tb.Text == u"VAPOUR MEMBRANE"
+    assert w.group_cb.Items[w.group_cb.SelectedIndex] == u"Div 07   THERMAL" and u"A5.01 (detail)" in w.where_tb.Text
+    assert w.fault_t_0.Text == u"No faults found" and not seen(w.fault_1)
+    type_in(w, u"VAPOUR MEMBRANE, SELF ADHERED.")
+    assert w.fault_t_0.Text == u"Ends with a full stop" and seen(w.fault_f_0) and w.foot_tb.Text.startswith(u"1 change waiting")
+    assert [x.State for x in w.list_lb.Items if x.Code == u"07001"] == [u"changed"] and w.list_lb.Items.refreshed
+    T.click(w.fault_f_0)
+    assert w.note_tb.Text == u"VAPOUR MEMBRANE, SELF ADHERED" and w.fault_t_0.Text == u"No faults found"
+    w.search_tb.Text = u"caulking"
+    assert [x.Code for x in w.list_lb.Items] == [u"", u"07002"] and u"by meaning" in w.sum_tb.Text and seen(w.clear_b)
+    T.click(w.new_b)
+    assert w.search_tb.Text == u"" and w.code_tb.Text == u"07003" and w.note_tb.Text == u""
+    type_in(w, u"STEEL ANGLE")
+    assert u"05048" in w.near_s_0.Text and seen(w.near_o_0) and u"galvanized" in w.near_t_1.Text.lower() and not seen(w.near_o_1)
+    T.click(w.near_u_1)
+    assert w.note_tb.Text == u"STEEL ANGLE, GALVANIZED"
+    w.group_cb.SelectedIndex = 0
+    assert w.code_tb.Text == u"05049" and w.desk.open.under == u"Div 05"
+    T.click(w.near_o_0)
+    assert w.code_tb.Text == u"05048"
+    w.side_lb.SelectedItem = [x for x in w.side_lb.Items if x.key == u"2"][0]
+    assert [x.Code for x in w.list_lb.Items] == [u"", u"201", u"202"]
+    w.view_cb.SelectedItem = u"Detail"
+    assert w.sum_tb.Text.startswith(u"Nothing here")
+    T.click(w.clear_b)
+    assert w.view_cb.SelectedItem == N.ANY and len(w.list_lb.Items) == 9, len(w.list_lb.Items)
+    T.click(w.page_b)
+    assert w.page_b.Tag == u"on" and [x.Kind for x in w.list_lb.Items] == [u"page", u"page"]
+    w.list_lb.SelectedItem = w.list_lb.Items[0]
+    assert w.code_tb.Text == u"07003" and w.page_b.Content == u"From your page 1" and w.desk.show == N.ALL
+    T.click(w.undo_b)
+    assert w.page_b.Content == u"From your page 2"
+    choose(w, u"202")
+    T.click(w.remove_b)
+    assert w.remove_b.Content == u"Bring it back" and not w.note_tb.IsEnabled
+    T.SCRIPT.append(lambda n: T.click(n.ok_b))
+    T.click(w.how_b)
+    T.SCRIPT.append(lambda n: T.click(n.no_b))
+    T.press(w, T.Key.Escape)
+    assert not w.closed
+    T.click(w.save_b)
+    assert seen(w.review_g) and not seen(w.desk_g) and [(x.Code, x.State) for x in w.diff_lb.Items] == [
+        (u"05049", u"New"), (u"07001", u"Changed"), (u"202", u"Removed"), (u"9", u"In the Excel already. New in the text file")]
+    T.press(w, T.Key.Escape)                                 # one step back, not out
+    assert seen(w.desk_g) and not w.closed
+    T.click(w.save_b)
+    w.text_ck.IsChecked = False
+    T.click(w.save_b)
+    assert w.closed
+
+
+extra = [K.Change(K.ADDED, u"9", None, (u"NINE", u"200"))]
+T.SCRIPT.append(use)
+d = desk()
+assert W.show(d, u"about", habits=K.habits(d.rows), extra=lambda _: extra) == (W.SAVE, False)
+assert [(c.kind, c.code) for c in d.changes()] == [(K.ADDED, u"05049"), (K.CHANGED, u"07001"), (K.REMOVED, u"202")]
+
+
+def again(w):
+    assert seen(w.review_g)
+    T.click(w.back_b)
+    T.SCRIPT.append(lambda n: T.click(n.ok_b))
+    T.click(w.file_b)
+
+
+T.SCRIPT.append(again)
+assert W.show(d, u"about", review=True) == (W.FILES, False)
+T.SCRIPT.append(lambda w: (seen(w.edit_p) or w.save_b.IsEnabled or w.foot_tb.Text != u"No changes") and 1 / 0 or T.press(w, T.Key.Escape))
+assert W.show(N.Desk([]), u"about", target=u"text file") == (None, False)
+assert not T.SCRIPT
+print("WINDOW PASSED")
+
+# ---- the button, in a stand-in Revit ----------------------------------------------------------------
+import types                          # noqa: E402
+NS = types.SimpleNamespace
+log = []
+
+
+class Id(object):
+    InvalidElementId = None
+
+    def __init__(self, n):
+        self.n = n
+
+    def ToString(self):
+        return u"%s" % self.n
+
+
+class Said(object):
+    def __init__(self, text):
+        self.text = text
+
+    def ToString(self):
+        return self.text
+
+
+class Transaction(object):
+    def __init__(self, doc, name):
+        self.on = False
+
+    def Start(self):
+        self.on = True
+
+    def Commit(self):
+        log.append("commit")
+        self.on = False
+        return "Committed"
+
+    def RollBack(self):
+        log.append("rollback")
+
+    def HasStarted(self):
+        return True
+
+    def HasEnded(self):
+        return not self.on
+
+
+class Sheet(object):
+    ViewType, SheetNumber = Said("DrawingSheet"), u"A1.01"
+
+
+class Collector(object):
+    def __init__(self, doc):
+        self.doc = doc
+
+    def OfClass(self, kind):
+        return self.doc.ports
+
+    def OfCategory(self, kind):
+        return self
+
+    def WhereElementIsNotElementType(self):
+        return self.doc.tags
+
+
+def tag(key, view, text=u""):
+    return NS(get_Parameter=lambda p: NS(AsString=lambda: key), TagText=text, OwnerViewId=Id(view))
+
+
+class Table(object):
+    status = "Success"
+
+    def __init__(self, path):
+        self.path = path
+
+    def IsExternalFileReference(self):
+        return self.path is not None
+
+    def GetExternalFileReference(self):
+        return NS(GetAbsolutePath=lambda: self.path)
+
+    def GetExternalResourceReferences(self):
+        raise Exception("not linked")
+
+    def Reload(self, results):
+        log.append("reload")
+        return Said(self.status)
+
+    def LoadFrom(self, place, results):
+        log.append(("link", place))
+        return Said("Success")
+
+
+def view(kind, primary=None):
+    return NS(ViewType=Said(kind), GetPrimaryViewId=lambda: primary)
+
+
+none = NS(GetFileReadErrors=list, GetFileSyntaxErrors=list, GetFailureMessages=lambda: [NS(GetDescriptionText=lambda: u"a warning")])
+T.pyrevit.DB.__dict__.update(
+    KeynoteTable=NS(GetKeynoteTable=lambda doc: doc.table), ElementId=Id, Transaction=Transaction, ViewSheet=Sheet, Viewport=1,
+    KeyBasedTreeEntriesLoadResults=lambda: none, FilteredElementCollector=Collector, BuiltInCategory=NS(OST_KeynoteTags=1),
+    BuiltInParameter=NS(KEY_VALUE=1), TransactionStatus=NS(Committed="Committed"), PathType=NS(Absolute=1),
+    ModelPathUtils=NS(ConvertModelPathToUserVisiblePath=lambda p: p, ConvertUserVisiblePathToModelPath=lambda p: p),
+    ExternalResourceTypes=NS(BuiltInExternalResourceTypes=NS(KeynoteTable=1)),
+    ExternalResourceReference=NS(CreateLocalResource=lambda doc, kind, path, how: path))
+picked = []
+T.pyrevit.forms.pick_file = lambda **k: picked.pop(0)
+T.pyrevit.script = NS()
+work = tempfile.mkdtemp()
+os.environ["POCHE_EXCHANGE"], os.environ["HOME"] = os.path.join(work, u"exchange"), work
+book, text = excel(u"Keynotes.xlsx", LIST), write(u"Keynotes.txt", text_of(LIST))
+views = {u"1": view("Detail"), u"2": view("FloorPlan"), u"3": view("FloorPlan", Id(2)), u"9": Sheet()}
+doc = NS(IsFamilyDocument=False, IsModelInCloud=False, IsWorkshared=False, PathName=u"C:/model.rvt", Title=u"model", table=Table(text),
+         GetElement=lambda i: views.get(i.ToString()), ports=[NS(SheetId=Id(9), ViewId=Id(1)), NS(SheetId=Id(9), ViewId=Id(3))],
+         tags=[tag(u"07001", 1), tag(u"07001", 2), tag(None, 2, u"201"), tag(None, 1, u"SOME WORDS"), tag(u"202", 9)])
+T.pyrevit.revit = NS(doc=doc)
+import poche_keynotes_revit as R      # noqa: E402
+assert R.tags(doc, set(x[0] for x in LIST)) == {
+    u"07001": [[(u"Detail", u"A1.01")], [(u"Plan", u"A1.01")]], u"201": [[(u"Plan", u"A1.01")]], u"202": [[(u"Sheet", u"A1.01")]]}
+assert R.linked_file(doc) == text and R.linked_file(NS(table=Table(None))) is None
+SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Keynotes.pushbutton", "script.py")
+E.save, tries = plain_save, []
+
+
+def button(*steps):
+    """presses the button. Each step is what the person does in the next window. Everything has to be used."""
+    del log[:]
+    T.SCRIPT.extend(steps)
+    with io.open(SCRIPT_FILE, encoding="utf-8") as f:
+        source = f.read().split(u"\nmain()\n")[0]
+    space = {"__file__": SCRIPT_FILE, "__name__": "button"}
+    exec(compile(source, SCRIPT_FILE, "exec"), space)
+    space["T"] = NS(run=lambda path, home: (tries.append(path), os.path.isdir(home) or os.makedirs(home),
+                                            NS(folder=home, as_text=lambda: u"report", good=lambda: good[0], lines=[(False, u"A check", u"")]))[2])
+    # its save was bound before the stand-in took Excel's place
+    keep = P.Project.save
+    P.Project.save = lambda self, desk, publish: keep(self, desk, publish, write=plain_save)
+    try:
+        space["main"]()
+    finally:
+        P.Project.save = keep
+    assert not T.SCRIPT and not picked, T.SCRIPT
+
+
+def write_one(words):
+    def step(w):
+        T.click(w.new_b)
+        type_in(w, words)
+        T.click(w.save_b)
+        T.click(w.save_b)
+    return step
+
+
+try:
+    good, ok, no = [False], (lambda w: T.click(w.ok_b)), (lambda w: T.click(w.no_b))
+    # confirm the Excel beside it, the test on a copy fails, then works, then it is saved
+    button(lambda w: T.click(w.opt_0), write_one(u"STEEL PLATE"), ok, no,
+           lambda w: (good.__setitem__(0, True), T.click(w.save_b)), ok, ok)
+    assert log == ["reload", "commit"] and len(tries) == 2 and b"STEEL PLATE" in read(text), log
+    assert [r.text for r in E.read(book).rows if r.code == u"05049"] == [u"STEEL PLATE"]
+    # it remembers both answers. Revit refuses: said so, and rolled back
+    doc.table.status = "Failure"
+    button(write_one(u"STEEL TUBE"), ok)
+    assert log == ["reload", "rollback"] and len(tries) == 2 and u"Revit could not reload" in T.SHOWN[-1].message_tb.Text
+    doc.table.status = "Success"
+
+    # a colleague changed the same note: ask, then review again
+    def edit_one(w):
+        choose(w, u"202")
+        type_in(w, u"OURS")
+        source = [(r.code, r.text if r.code != u"202" else u"THEIRS", r.under) for r in E.read(book).rows]
+        excel(u"Keynotes.xlsx", source)
+        T.click(w.save_b)
+        T.click(w.save_b)
+    button(edit_one, lambda w: T.click(w.opt_1), lambda w: T.click(w.save_b), ok)
+    assert [r.text for r in E.read(book).rows if r.code == u"202"] == [u"OURS"] and b"OURS" in read(text)
+    # another file: a text file only, not linked yet
+    doc.table, team = Table(None), write(u"team.txt", b"W\tWalls\t\r\nW-01\tTile\tW\r\n")
+    picked.append(team)
+    button(lambda w: T.click(w.file_b), lambda w: T.click(w.opt_1), write_one(u"Stone"), ok)
+    assert log == [("link", team), "commit"] and b"W-02\tStone\tW" in read(team), log
+    doc.table = Table(os.path.join(work, u"gone.txt"))
+    button(lambda w: T.press(w, T.Key.Escape))              # remembered, so it opens. Closed again: nothing happens
+    assert not log
+    doc.IsFamilyDocument = True
+    button(ok)
+    print("BUTTON PASSED")
+finally:
+    shutil.rmtree(work)
+
+sys.path.insert(0, os.path.join(HERE, "simulator"))
+import subprocess                     # noqa: E402
+import in_ironpython                  # noqa: E402
+if in_ironpython.console() is None:
+    print("IronPython skipped: no .NET here")
+else:
+    done = subprocess.run(["dotnet", in_ironpython.console(), os.path.abspath(__file__)], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, universal_newlines=True)
+    print("\n".join("IronPython: " + x for x in done.stdout.strip().splitlines()))
+    assert done.returncode == 0
