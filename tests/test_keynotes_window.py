@@ -678,7 +678,7 @@ try:
     def refused(w):
         assert w.message_tb.Text == u"It is open over there." and read(book) == was and len(tries) == 2
         T.click(w.ok_b)
-    button(write_one(u"STEEL ROD"), refused, lambda w: (T.click(w.back_b), T.click(w.back_b)))
+    button(write_one(u"STEEL ROD"), refused, lambda w: (T.click(w.back_b), T.click(w.back_b)), ok)
     assert not log and read(book) == was
     E.why_not = real
     # it remembers both answers. Revit refuses: said so, and rolled back
