@@ -289,7 +289,7 @@ try:
     assert "The open family isn't as it was built." in page and "Panel Height is 950" in page and "Put right what is named above" in page, page
     assert press([None], stay=stay, files=())[1] == ""
     shown, page, _, _ = press(["build", 0, panel["name"], True], stay=stay, files=())
-    assert "already has parts or planes in it" in page and "Nothing in the family was changed." in page, page
+    assert "This family isn't empty. It has the planes " in page.replace("&#39;", "'") and " and 2 placed GEN_Sample Bracket. Delete that, or start from a new family." in page and "Nothing in the family was changed." in page, page
     print("TWO CLICKS PASSED")
 
     # a 2D file: the inner detail, then the outer one, each in an empty detail item template
@@ -321,10 +321,13 @@ try:
         rows = [q for q in told["learned"] if q["asked"].startswith("DET_Sample Dot in the view ")]
         return page, told, dict((q["asked"].split("in the view ")[1], q["answer"]) for q in rows), [q for q in rows if q["answer"] != q["expected"]], state
     page, told, said, off, state = answers()
-    assert "test sizes passed" in page and not told["refused"] and not off and len(state.all("FamilyInstance")) == 3, (page, off)
+    odd = dict((q["asked"].split("in the view ")[1], q["answer"]) for q in off)
+    assert sorted(k.split(", ", 1)[1] for k in odd if k.startswith("Left")) == sorted(["its host", "its work plane"] + ["placing it " + w for w in ("in the view", "on the plane as its work plane", "on a work plane, with a direction",
+        "on that work plane as on a face", "on the plane as on a face", "at a point", "on the level")]), odd
+    assert "test sizes passed" in page and not told["refused"] and not told["to_place"] and len(state.all("FamilyInstance")) == 3, (page, off)
     assert page.index("Tick Lock beside") < page.index("Before you save: load it into a new, empty project") < page.index("Save it as %s.rfa" % name), page
     assert "If Upper Dot and Side Dot can't be seen, don't save the family." in page.replace("&#39;", "'"), page
-    assert len(said) == 32 and "swap" not in page and not [q for q in told["learned"] if "trial itself" in q["asked"]], said
+    assert len(said) == 54 and "swap" not in page and not [q for q in told["learned"] if "trial itself" in q["asked"]], said
     for view in ("Left", "Ref. Level"):
         assert said["%s, both planes moved 7 and 5 mm. It moved" % view] == "7 and 5 mm", said
         assert said["%s, locks still there after that" % view] == 2, said
@@ -334,11 +337,43 @@ try:
              "Not in a view of this type.", "Not in a view of this type."),
             (lambda sim: setattr(sim, "deny", lambda m, args: "No references." if m.endswith("GetReferences") else None), "No references.", "No references.")):
         page, told, said, off, state = answers(change)
-        assert [q for q in off if view_says in str(q["answer"])] and words in json.dumps(told["break"] or told["refused"]), (off, told["break"])
-        assert bool(told["break"]) == (not state.all("Extrusion")) and (not told["break"] or told["break"]["undone"]), told["break"]
-        assert ("Before you save" in page) == (not told["break"]), page
+        assert [q for q in off if view_says in str(q["answer"])] and words in json.dumps([told["refused"], told["learned"]]), (off, told["break"])
+        assert not told["break"] and state.all("Extrusion") and "Before you save" in page or told["to_place"], page
         if "Not in" not in words:                    # one refusal doesn't hide the later answers
             assert said["Left, can its Visible setting follow a parameter"] == "yes", said
+
+    # Revit lets no script place it: the rest is built, a person places the three, and the second click checks the same family
+    stay, mid = {}, (0, 0, 0)
+    _, page, files, state = press([0, name, True], dot, stay=stay, files=files_in, prepare=lambda sim: setattr(sim, "flat_ways", ()))
+    top = page.split("click a line to open it")[0]
+    assert "1 step left" in top and "No script can place Upper Dot and Side Dot and Plan Dot, so you do that by hand." in top and "Tick Lock beside" not in top, top
+    order = [top.index(w) for w in ("Place 3 2D parts by hand", "set the detail level to Fine", "Click Build Family again and pick Check", "Do the step above")]
+    assert order == sorted(order) and "Save the family after the check has passed, not before." in top and "What went wrong" not in top, top
+    shown, page, _, _ = press(["check"], stay=stay, files=())
+    assert "Check it once you have placed Upper Dot and Side Dot and Plan Dot." in shown[0][1] and "Still to do: place Upper Dot and Side Dot and Plan Dot." in page, page
+    # only the two in the side view are missing here. The first time a padlock is left open, and one has the wrong type
+    side = copy.deepcopy(holder)
+    side["families"][1]["nested"] = [n for n in side["families"][1]["nested"] if n["name"] != "Plan Dot"]
+    for n in side["families"][1]["nested"]:
+        n["holds"][0]["ref"] = "centre_lr"
+    for key in ("tables_approved", "check_stamp"):
+        side["approval"][key] = {"fingerprint": R.fingerprint(side)}
+    planes = [(mid, (h[0]["plane"], h[1]["plane"])) for h in [n["holds"] for n in side["families"][1]["nested"]]]
+
+    def by_hand(**more):
+        stay = {}
+        press([0, name, True], dot, stay=stay, files=[("downloads", "h.json", dict(build_file, recipe=side))], prepare=lambda sim: setattr(sim, "flat_ways", ()))
+        behaviours.place_by_hand(stay["sim"].state, "DET_Sample Dot", planes, **more)
+        before = sorted(stay["sim"].state.elements)
+        page = press(["check"], stay=stay, files=())[1]
+        assert before == sorted(stay["sim"].state.elements)
+        return page.split("click a line to open it")[0]
+    top = by_hand(type_name="Large")
+    assert "PASS" in top and "all 12 test sizes passed" in top and "Tick Lock beside these parameters (" in top and "Save it as %s.rfa" % name in top, top
+    top = by_hand(type_name="Large", lock=False)
+    assert "Upper Dot and Side Dot didn't follow at" in top.replace("&#39;", "'") and "close the padlock both times" in top and "Close the family without saving" not in top, top
+    top = by_hand(type_name="Small")
+    assert "Upper Dot has the type Small. Pick Large in the Type Selector." in top and "Put right what is named above" in top, top
     print("2D IN 3D PASSED")
 
     # a family in a template that brings its own wall and opening

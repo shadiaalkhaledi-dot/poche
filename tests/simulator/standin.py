@@ -299,6 +299,8 @@ class Sim(object):
         self.no_edges = None                # "ever" or "border" = a fill gives nothing to lock, or not once its border is set
         self.no_centre = None               # "mark" or "ever" = a circle gives no centre until its mark is on, or never
         self.own_depth = None               # mm: Revit puts a 2D part there along its view, whatever a script asks
+        self.flat_ways = ("sketch",)        # how Revit takes a 2D part in a 3D family: view, sketch, datum, direction, own face, face, point, level
+        self.turned_2d = False              # True = it starts a quarter turn off
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
         self.all_ticked = None              # "first" or "always" = setting detail levels ticks all three, the first time or every time
         self.may_delete = False             # True = Revit lets a script delete what a template brought

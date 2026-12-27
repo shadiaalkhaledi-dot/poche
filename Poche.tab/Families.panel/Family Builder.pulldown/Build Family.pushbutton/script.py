@@ -9,7 +9,8 @@ It builds only what was approved: the yes to the tables and the page's check sta
 this recipe. It never loads or saves a family: nested families are loaded, and the result is saved, by hand.
 
 A family with a part that swaps takes two clicks. After the first one a person ties the parts to their parameter, which no
-script can do. The second one finds the same family open and offers to check it, without building anything.
+script can do. The second one finds the same family open and offers to check it, without building anything. So does a family with
+a 2D part that Revit lets no script place.
 """
 __title__ = "Build\nFamily"
 __doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save.")
@@ -73,10 +74,13 @@ open_family = doc is not None and doc.IsFamilyDocument
 note = run.built_here(doc, notes) if open_family else None
 if note:
     swap = u" and ".join(p["name"] for p in R.swaps(R.family_of(note["recipe"], note["name"])))
+    by_hand = u" and ".join(p["part"] for p in note["made"].get("to_place") or [])
     choice = D.choose(u"Check %s?" % note["name"], [
-        (u"check", u"Check this family", u"Tries every test size, with %s doing the swapping. Nothing is changed" % swap),
+        (u"check", u"Check this family", u"Tries every test size%s. Nothing is changed" % (
+            u", with %s doing the swapping" % swap if swap else u"")),
         (u"build", u"Build another family", u"Open a new, empty family for it first")],
-        eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once its parts are tied to %s." % (note["when"], swap))
+        eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once %s." % (
+            note["when"], u" and ".join(([u"you have placed " + by_hand] if by_hand else []) + ([u"its parts are tied to " + swap] if swap else []))))
     if choice is None:
         script.exit()
     if choice == u"check":

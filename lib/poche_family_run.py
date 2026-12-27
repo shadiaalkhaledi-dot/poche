@@ -272,15 +272,22 @@ def summary(done, recipe, name):
         return u"%s. Step %s of %s, %s: %s" % (u"The check stopped" if checked else u"Not built", b["step_number"], b["steps"], b["step"], b["error"]), [stay, upload]
     if [c for c in bad if checked and c["name"] == u"the open family"]:
         return u"The open family isn't as it was built.", [u"Put right what is named above, then click Build Family and check it again.", upload]
+    if bad and checked and r.get("placed") and not [f for c in bad for f in c["faults"] if not f.startswith(tuple(p + u"/" for p in r["placed"]))]:
+        return u"%s didn't follow at %d of %d test sizes." % (u" and ".join(r["placed"]), len(bad), len(cases)), [
+            u"Align each one to its two planes again, and close the padlock both times. The planes are named under What went wrong.",
+            u"Then click Build Family and check it again. Don't save it before the check has passed.", upload]
     if bad:
         return u"It was built, but %d of %d test sizes went wrong." % (len(bad), len(cases)), [
             u"Close the family without saving.", upload]
     steps = [upload]
-    if r.get("by_hand"):
-        left = [u"%s to %s" % (u", ".join(h["parts"]), h["parameter"]) for h in r["by_hand"]]
+    if r.get("to_place") or r.get("by_hand"):
+        place = u"place %s" % u" and ".join(p["part"] for p in r.get("to_place") or [])
+        left = ([place] if r.get("to_place") else []) + [u"%s to %s" % (u", ".join(h["parts"]), h["parameter"]) for h in r.get("by_hand") or []]
         steps.insert(0, u"Do the step above. Save the family after the check has passed, not before.")
         steps[1:1] = [u"%s." % x["why"] for x in r["refused"] if x.get("why")]
-        return (u"Nothing was tested yet. Still to tie: %s." % u"; ".join(left) if checked else
+        if r.get("to_place") and not checked:
+            return u"Revit built the rest, and all %d test sizes passed. No script can %s, so you do that by hand." % (len(cases), place), steps
+        return (u"Nothing was tested yet. Still to %s: %s." % (u"do" if r.get("to_place") else u"tie", u"; ".join(left)) if checked else
                 u"Revit built it, and all %d test sizes passed. One step is left for you." % len(cases)), steps
     if r["result"] != report.PASSED and not r.get("look"):
         steps.insert(0, u"Don't use it in a project yet.")
