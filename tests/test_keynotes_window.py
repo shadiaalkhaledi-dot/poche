@@ -49,8 +49,8 @@ def codes(d):
 d = desk()
 assert codes(d) == [u"05048", u"07001", u"07002", u"201", u"202"]
 assert [(x.Kind, x.Text, x.State) for x in d.side()] == [
-    (u"sec", u"All notes", u"5"), (u"sec", u"SPECIFICATIONS", u"3"), (u"grp", u"Div 05   METALS", u"1"),
-    (u"grp", u"Div 07   THERMAL", u"2"), (u"sec", u"SHEET NOTES", u"2"), (u"grp", u"200   PLAN NOTES", u"2")]
+    (u"sec", u"All notes", u"5"), (u"sec", u"Specs", u"3"), (u"grp", u"Div 05   METALS", u"1"),
+    (u"grp", u"Div 07   THERMAL", u"2"), (u"sec", u"Drawings", u"2"), (u"grp", u"200   PLAN NOTES", u"2")]
 assert d.views() == [N.ANY, u"Detail", u"Elevation", u"Plan"] and d.sheets() == [N.ANY, u"A1.2", u"A1.10", u"A3.01", u"A5.01"]
 assert [(x.Code, x.State, x.Mark) for x in d.lines() if x.Kind == u"note"] == [
     (u"05048", u"not used", u""), (u"07001", u"2 tags", u"ok"), (u"07002", u"check", u"check"), (u"201", u"check", u"check"),
@@ -115,6 +115,34 @@ twice.write(u"CHANGED")
 assert len(twice.stopped()) == 1 and u"used twice" in twice.stopped()[0]
 assert N.Desk([]).new() is None
 print("WRITING PASSED")
+
+# ---- section, title, code ----
+GLASS = LIST + [(u"3", u"FINISHES", u""), (u"IGL", u"GLASS", u"3"), (u"IGL1", u"", u"IGL"), (u"IGL2", u"", u"IGL"), (u"IFL", u"FLOORS", u"3"),
+                (u"GL3", u"OLD GLASS", u"IFL"), (u"W-07", u"WALL", u"IFL")]
+d = N.Desk(rows(GLASS), {}, [], [{u"text": u"MIRROR", u"group": u"IGL", u"prefix": u"gl"}])
+assert [N.section_name(s) for s in d.sections()] == [u"Specs", u"Drawings", u"Materials"]
+assert [g.code for g in d.groups_in(d.sections()[2])] == [u"IGL", u"IFL"] and d.groups_in(None) == []
+d.new(u"IGL")
+d.write(u"GLASS, CLEAR")
+assert d.open.code == u"IGL1" and d.section_of(d.open).code == u"3"
+for typed, code, words in ((u"G", u"G1", u"next free"), (u"gl", u"GL4", u"GL4 is the next free one."), (u"GL3", u"GL4", u"GL3 is taken by OLD GLASS"),
+                           (u"gl9", u"GL9", u"free"), (u"IGL2", u"IGL2", u"free"), (u"201", u"IGL1", u"taken by EMERENCY"),
+                           (u"w-", u"W-08", u"next free"), (u"", u"IGL1", u"next free"), (u"GL", u"GL4", u"")):
+    said = d.recode(typed)
+    assert d.open.code == code and words in said and d.open.text == u"GLASS, CLEAR" and d.open.under == u"IGL", (typed, d.open.code, said)
+assert [(c.kind, c.code) for c in d.changes()] == [(K.ADDED, u"GL4")] and not d.stopped()
+assert [r.code for r in d.rows if r.under == u"IGL"] == [u"IGL1", u"IGL2", u"GL4"]
+d.pick(None)
+assert d.new(u"IGL").code == u"GL5"                         # the team's own prefix goes on
+d.add_page(0)
+assert (d.open.code, d.open.text) == (u"GL5", u"MIRROR")    # the empty one before it is gone
+d.undo()
+assert len(d.page) == 1
+flat = N.Desk(rows([(u"W", u"Walls", u""), (u"W-01", u"Tile", u"W"), (u"D", u"Doors", u""), (u"D-01", u"Door", u"D")]))
+assert flat.sections() == [] and [g.code for g in flat.groups_in(None)] == [u"W", u"D"] and flat.new(u"D").code == u"D-02"
+flat.recode(u"X-")
+assert flat.open.code == u"X-01"
+print("SECTION, TITLE AND CODE PASSED")
 
 d = desk()
 for code, text in ((u"05048", u"OURS"), (u"07001", u"OURS TOO"), (u"202", u"AND THIS")):
@@ -249,7 +277,7 @@ try:
         with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
             f.write(u"" + json.dumps(data))
     write(u"Poche keynotes 2.json", b"not json")
-    assert N.page_notes([work]) == [{u"text": u"A B", u"group": u"07"}] and N.bank_notes([work]) == [u"ONE"]
+    assert N.page_notes([work]) == [{u"text": u"A B", u"group": u"07", u"prefix": u""}] and N.bank_notes([work]) == [u"ONE"]
     print("FINDING FILES PASSED")
 finally:
     shutil.rmtree(work)
@@ -289,7 +317,8 @@ class Control(Plain):
     """also lists that take their lines from the script."""
     def __init__(self, node):
         Plain.__init__(self, node)
-        self._one, self.IsChecked = None, False
+        self._one, self.IsChecked, self.IsDropDownOpen = None, False, False
+        self.DropDownClosed, self.LostFocus = T.Event(), T.Event()
 
     @property
     def ItemsSource(self):
@@ -359,10 +388,29 @@ def use(w):
     assert u"05048" in w.near_s_0.Text and seen(w.near_o_0) and u"galvanized" in w.near_t_1.Text.lower() and not seen(w.near_o_1)
     T.click(w.near_u_1)
     assert w.note_tb.Text == u"STEEL ANGLE, GALVANIZED"
+    assert w.what_tb.Text == u"New note" and w.code_tb.IsEnabled and [w.section_0.Content, w.section_0.Tag, w.section_1.Content] == [
+        u"Specs", u"on", u"Drawings"] and not seen(w.section_2)
+    assert w.group_cb.Items == [u"Div 05   METALS", u"Div 07   THERMAL"]
+    w.code_tb.Text = u"g"
+    w.code_tb.Text = u"gl"
+    w.timer.Tick.fire()
+    assert w.desk.open.code == u"GL1" and w.code_tb.Text == u"gl" and w.code_s.Text == u"GL1 is the next free one."
+    w.code_tb.LostFocus.fire()
+    assert w.code_tb.Text == u"GL1" and [x.Code for x in w.list_lb.Items if x.key is w.desk.open] == [u"GL1"]
+    w.code_tb.Text = u"05048"                                # used already, and the person goes straight on
+    w.code_tb.LostFocus.fire()
+    assert w.code_tb.Text == u"07003" and u"05048 is taken by STEEL ANGLE" in w.code_s.Text and w.note_tb.Text == u"STEEL ANGLE, GALVANIZED"
+    T.click(w.section_1)                                     # one title there: no second step
+    assert w.desk.open.under == u"200" and w.code_tb.Text == u"203" and w.section_1.Tag == u"on"
+    T.click(w.section_0)
+    assert w.group_cb.IsDropDownOpen and w.group_cb.SelectedIndex == -1 and w.desk.open.under == u"200"
+    w.group_cb.DropDownClosed.fire()                         # no title chosen: back to where it is
+    assert w.section_1.Tag == u"on" and w.group_cb.SelectedIndex == 0
+    T.click(w.section_0)
     w.group_cb.SelectedIndex = 0
     assert w.code_tb.Text == u"05049" and w.desk.open.under == u"Div 05"
     T.click(w.near_o_0)
-    assert w.code_tb.Text == u"05048"
+    assert w.code_tb.Text == u"05048" and not w.code_tb.IsEnabled and w.what_tb.Text == u"05048"
     w.side_lb.SelectedItem = [x for x in w.side_lb.Items if x.key == u"2"][0]
     assert [x.Code for x in w.list_lb.Items] == [u"", u"201", u"202"]
     w.view_cb.SelectedItem = u"Detail"

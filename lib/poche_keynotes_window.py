@@ -12,8 +12,9 @@ import poche_keynotes as K
 import poche_keynotes_desk as N
 
 SAVE, FILES = u"save", u"files"
-CLOSE, FAULTS = 5, 4                                    # how many close notes and faults have a place
+CLOSE, FAULTS, SECTIONS = 5, 4, 8                       # how many close notes, faults and sections have a place
 
+CODE = u"The next free code. For your own, type a prefix such as GL, and Poch\u00e9 adds the next free number."
 LOOK = u"""
 <Style x:Key="Small" TargetType="TextBlock"><Setter Property="Foreground" Value="#5D6168"/><Setter Property="FontSize" Value="12"/>
   <Setter Property="TextWrapping" Value="Wrap"/></Style>
@@ -42,7 +43,7 @@ LOOK = u"""
       <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#F3ECE3"/></Trigger>
     </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
 <Style TargetType="ComboBox"><Setter Property="Foreground" Value="#1B2430"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-  <Setter Property="MaxDropDownHeight" Value="320"/><Setter Property="Height" Value="34"/>
+  <Setter Property="MaxDropDownHeight" Value="380"/><Setter Property="MinHeight" Value="34"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox"><Grid>
     <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand"
         IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
@@ -51,7 +52,8 @@ LOOK = u"""
           <Path Data="M0,0 L4,4 L8,0" Stroke="#8A8E95" StrokeThickness="1.3" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/></Border>
         <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tb" Property="BorderBrush" Value="#BDB6AA"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template></ToggleButton>
-    <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="11,0,28,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    <TextBlock Text="{Binding SelectionBoxItem, RelativeSource={RelativeSource TemplatedParent}}" TextWrapping="Wrap" Margin="11,8,28,8"
+        VerticalAlignment="Center" IsHitTestVisible="False"/>
     <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
         IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}">
       <Border Background="#FFFDF9" BorderBrush="#D6D0C6" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,3,0,0"
@@ -130,6 +132,7 @@ def _filter(name, text, column):
 def body(height):
     chips = u"".join(u'<Button x:Name="%s_b" Content="%s" Style="{StaticResource Chip}"/>' % x for x in (
         (u"all", u"All"), (u"fix", u"To fix"), (u"chg", u"Changed"), (u"page", u"From your page")))
+    sections = u"".join(u'<Button x:Name="section_%d" Style="{StaticResource Chip}"/>' % i for i in range(SECTIONS))
     faults = u"".join(
         u'<Grid x:Name="fault_%d" Margin="0,0,0,5"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>'
         u'<ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="fault_d_%d" Style="{StaticResource Dot}"/>'
@@ -145,7 +148,7 @@ def body(height):
     return (
         u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources>'
         u'<Grid x:Name="desk_g"><Grid.ColumnDefinitions><ColumnDefinition Width="216"/><ColumnDefinition Width="*"/>'
-        u'<ColumnDefinition Width="330"/></Grid.ColumnDefinitions>%s'
+        u'<ColumnDefinition Width="350"/></Grid.ColumnDefinitions>%s'
         # the list
         u'<Grid Grid.Column="1" Margin="18,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>'
         u'<RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>'
@@ -162,9 +165,10 @@ def body(height):
         # the note
         u'<ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto"><Grid Margin="0,0,8,0">'
         u'<TextBlock x:Name="none_tb" Text="Choose a note to change it, or write a new one." Style="{StaticResource Small}" Margin="2,8,0,0"/>'
-        u'<StackPanel x:Name="edit_p"><Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/>'
-        u'</Grid.ColumnDefinitions><StackPanel>%s<TextBlock x:Name="code_tb" FontSize="15" Margin="2,6,0,0"/></StackPanel>'
-        u'<StackPanel Grid.Column="1">%s<ComboBox x:Name="group_cb"/></StackPanel></Grid>'
+        u'<StackPanel x:Name="edit_p"><TextBlock x:Name="what_tb" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" Margin="2,0,0,10"/>'
+        u'<StackPanel x:Name="section_p">%s<WrapPanel Margin="0,0,0,4">%s</WrapPanel></StackPanel>'
+        u'%s<ComboBox x:Name="group_cb" Margin="0,0,0,10"/>'
+        u'%s<TextBox x:Name="code_tb" Style="{StaticResource Area}"/><TextBlock x:Name="code_s" Style="{StaticResource Small}" Margin="2,5,0,10"/>'
         u'%s<TextBox x:Name="note_tb" Style="{StaticResource Area}" TextWrapping="Wrap" Height="104" SpellCheck.IsEnabled="True" xml:lang="en-CA"/>'
         u'<TextBlock x:Name="where_tb" Style="{StaticResource Small}" Margin="2,7,0,10"/>%s'
         u'<Button x:Name="remove_b" Content="Remove this note" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>'
@@ -180,7 +184,7 @@ def body(height):
         u'<TextBlock x:Name="stop_tb" Style="{StaticResource Small}" Margin="0,6,0,0"/></StackPanel></Grid></Grid>'
         % (height, LOOK, _list(u"side_lb", SIDE, 5),
            _filter(u"view_cb", u"Drawing type", 0), _filter(u"sheet_cb", u"Sheet", 1), _filter(u"used_cb", u"In this model", 2),
-           chips, _list(u"list_lb", NOTE, 7), _label(u"Code"), _label(u"Belongs to"), _label(u"Note"), faults, near,
+           chips, _list(u"list_lb", NOTE, 7), _label(u"Section"), sections, _label(u"Title"), _label(u"Code"), _label(u"Note"), faults, near,
            _list(u"diff_lb", DIFF, 0)))
 
 
@@ -202,7 +206,7 @@ def _see(control, yes):
 class _Keynotes(D.PocheWindow):
     def __init__(self, desk, about, target, habits, extra, review):
         self.desk, self.target, self.habits, self.extra = desk, target, habits, extra
-        self.reviewing, self._busy, self.behind = False, True, len(extra(desk))
+        self.reviewing, self._busy, self._recoded, self.behind = False, True, False, len(extra(desk))
         width, height = _room()
         links = (u'<Button x:Name="undo_b" Content="Undo" Style="{StaticResource Link}"/>'
                  u'<Button x:Name="how_b" Content="How this project writes its notes" Style="{StaticResource Link}"/>'
@@ -234,6 +238,11 @@ class _Keynotes(D.PocheWindow):
         for box, name in ((self.view_cb, "view"), (self.sheet_cb, "sheet"), (self.used_cb, "used")):
             box.SelectionChanged += self._filter(box, name)
         self.group_cb.SelectionChanged += self._move
+        self.group_cb.DropDownClosed += self._no_title
+        self.code_tb.TextChanged += self._code
+        self.code_tb.LostFocus += self._code_done
+        for i in range(SECTIONS):
+            getattr(self, "section_%d" % i).Click += self._section(i)
         for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
             button.Click += self._show(what)
         self.clear_b.Click += self._clear
@@ -304,19 +313,35 @@ class _Keynotes(D.PocheWindow):
         _see(self.none_tb, r is None)
         _see(self.edit_p, r is not None)
         if r is not None:
-            self.groups = self.desk.groups()
-            names = [u"%s   %s" % (g.code, g.text) for g in self.groups]
-            at = [i for i, g in enumerate(self.groups) if g.code == r.under]
-            self.group_cb.ItemsSource = names
-            self.group_cb.SelectedIndex = at[0] if at else -1
+            new = self.desk.is_new(r)
+            self.what_tb.Text = u"New note" if new else r.code
+            self._titles(self.desk.section_of(r), r.under)
             self.code_tb.Text = r.code
+            self.code_tb.IsEnabled = new
+            self.code_s.Text = CODE if new else u"The code stays, so tags keep their note."
             self.note_tb.Text = r.text
-            self.note_tb.IsEnabled = self.group_cb.IsEnabled = not r.gone
-            self.where_tb.Text = u"" if self.desk.is_new(r) else self.desk.where(r) + (
-                u" The code stays, so the tags keep their note." if self.desk.uses.get(r.code) else u"")
+            self.note_tb.IsEnabled = self.group_cb.IsEnabled = self.section_p.IsEnabled = not r.gone
+            self.where_tb.Text = u"" if self.desk.is_new(r) else self.desk.where(r)
             self.remove_b.Content = u"Bring it back" if r.gone else u"Remove this note"
         self._busy = False
         self.assist()
+
+    def _titles(self, section, code=None):
+        """the sections as buttons, and only the titles of this one in the list. Nothing is chosen without a code."""
+        busy, self._busy = self._busy, True
+        self.sections = self.desk.sections()[:SECTIONS]
+        _see(self.section_p, len(self.sections) > 0)
+        for i in range(SECTIONS):
+            button = getattr(self, "section_%d" % i)
+            _see(button, i < len(self.sections))
+            if i < len(self.sections):
+                button.Content = N.section_name(self.sections[i])
+                button.Tag = u"on" if self.sections[i] is section else u""
+        self.groups = self.desk.groups_in(section)
+        self.group_cb.ItemsSource = [u"%s   %s" % (g.code, g.text) for g in self.groups]
+        at = [i for i, g in enumerate(self.groups) if g.code == code]
+        self.group_cb.SelectedIndex = at[0] if at else -1
+        self._busy = busy
 
     def assist(self):
         """faults and close notes, while typing too."""
@@ -345,10 +370,15 @@ class _Keynotes(D.PocheWindow):
         """a letter typed just now counts before anything else happens. True when there was one."""
         self.timer.Stop()
         r = self.desk.open
-        before = r.text if r is not None else u""
-        if r is not None and not r.gone:
-            self.desk.write(self.note_tb.Text)
-        return r is not None and r.text != before
+        if r is None or r.gone:
+            return False
+        before = r.text
+        self.desk.write(self.note_tb.Text)
+        if self._recoded:
+            self._recoded = False
+            self.code_s.Text = self.desk.recode(self.code_tb.Text)
+            return True
+        return r.text != before
 
     def _do(self, action, *values):
         self._settle()
@@ -358,8 +388,12 @@ class _Keynotes(D.PocheWindow):
 
     def _typed(self, sender=None, args=None):
         try:                                                         # an error in a timer would reach Revit itself
-            self._settle()
-            self.repaint()
+            if self._recoded:
+                self._settle()
+                self.relist()
+            else:
+                self._settle()
+                self.repaint()
             self.assist()
         except Exception as ex:
             self.foot_tb.Text = u"%s" % ex
@@ -368,6 +402,45 @@ class _Keynotes(D.PocheWindow):
         if not self._busy:
             self.timer.Stop()
             self.timer.Start()
+
+    def _code(self, sender, args):
+        if not self._busy:
+            self._recoded = True
+            self.timer.Stop()
+            self.timer.Start()
+
+    def _code_done(self, sender=None, args=None):
+        """the box shows the code the note really got, once the person moves on."""
+        if self._recoded:
+            self._settle()
+            self.relist()
+        r = self.desk.open
+        if r is not None and self.code_tb.Text != r.code:
+            busy, self._busy = self._busy, True
+            self.code_tb.Text = r.code
+            self._busy = busy
+
+    def _section(self, i):
+        def click(sender, args):
+            if self.desk.open is None or i >= len(self.sections):
+                return
+            section = self.sections[i]
+            groups = self.desk.groups_in(section)
+            if len(groups) == 1:
+                self._do(self.desk.move, groups[0].code)
+            elif section is not self.desk.section_of(self.desk.open):
+                self._settle()
+                self._titles(section)
+                self.group_cb.IsDropDownOpen = True                  # the next step
+            else:
+                self.edit()
+        return click
+
+    def _no_title(self, sender, args):
+        """closed without choosing a title: the note is still where it was, so show that."""
+        if not self._busy and self.group_cb.SelectedIndex < 0 and self.desk.open is not None:
+            self._settle()
+            self.edit()
 
     def _search(self, sender, args):
         _see(self.hint_tb, not self.search_tb.Text)
@@ -393,6 +466,10 @@ class _Keynotes(D.PocheWindow):
             self._do(self._from_page, item.key)
             return
         typed, count = self._settle(), len(self.desk.rows)
+        if item.key not in self.desk.rows:                           # the open note itself, which got another code just now
+            self.relist()
+            self.edit()
+            return
         self.desk.pick(item.key)
         if len(self.desk.rows) != count:
             self.relist()

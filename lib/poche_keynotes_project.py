@@ -103,6 +103,7 @@ class Project(object):
             rows = done.rows
             out.said.append(u"%d note%s written to the Excel and read back" % (len(wanted), u"" if len(wanted) == 1 else u"s"))
             out.said.append(u"The Excel as it was: %s" % done.backup)
+            out.said += done.lost
         if publish:
             try:
                 self._write(out, made.get(u"text") or self._text_for(rows or E.read(self.excel).rows))

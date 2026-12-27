@@ -25,6 +25,14 @@ def natural(text):
     return [(0, int(x), u"") if x.isdigit() else (1, 0, x) for x in re.findall(u"[0-9]+|[^0-9]+", text.upper())]
 
 
+SHORT = {u"SPECIFICATIONS": u"Specs", u"SHEET NOTES": u"Drawings", u"FINISHES": u"Materials"}
+
+
+def section_name(row):
+    """what a section is called in the window."""
+    return SHORT.get(row.text.upper(), row.text if row.text != row.text.upper() else row.text[:1] + row.text[1:].lower())
+
+
 class Line(object):
     """one line on the screen. The window reads these names, so they are plain texts."""
     def __init__(self, kind, code=u"", text=u"", state=u"", mark=u"", key=None):
@@ -68,6 +76,29 @@ class Desk(object):
         holds = set(r.under for r in self.rows if r.code in parents and r.under and not r.gone)
         plain = set(r.under for r in self.rows if r.code not in parents and not r.gone)
         return [r for _, r in self.titles() if r.code not in holds or r.code in plain]
+
+    def sections(self):
+        """the first step of a new note: the titles that hold other titles. Empty when this project has none."""
+        parents = K.titles(self.rows)
+        holds = set(r.under for r in self.rows if r.code in parents and r.under and not r.gone)
+        return [r for depth, r in self.titles() if not depth and r.code in holds]
+
+    def section_of(self, row):
+        """the section a note is in, or None."""
+        for s in self.sections():
+            if row.under in self.family(s.code):
+                return s
+        return None
+
+    def groups_in(self, section):
+        """the second step: the titles of one section. Without a section, the ones that are in none."""
+        if section is not None:
+            family = self.family(section.code)
+            return [g for g in self.groups() if g.code in family]
+        inside = set()
+        for s in self.sections():
+            inside |= self.family(s.code)
+        return [g for g in self.groups() if g.code not in inside]
 
     def family(self, code):
         """the title and every title under it."""
@@ -154,7 +185,7 @@ class Desk(object):
         out = [Line(u"sec", u"", u"All notes", u"%d" % len(notes), key=u"")]
         for depth, t in self.titles():
             family = self.family(t.code)
-            out.append(Line(u"grp" if depth else u"sec", t.code, u"%s   %s" % (t.code, t.text) if depth else t.text,
+            out.append(Line(u"grp" if depth else u"sec", t.code, u"%s   %s" % (t.code, t.text) if depth else section_name(t),
                             u"%d" % len([r for r in notes if r.under in family]), key=t.code))
         return out
 
@@ -216,9 +247,9 @@ class Desk(object):
         self._place(code, text)
         return self.open
 
-    def _place(self, group, text):
-        code = K.free_code(self.rows, group)
-        free = [r for r in self.rows if r.code == code and not r.text]
+    def _place(self, group, text, code=None):
+        code = code or K.free_code(self.rows, group)
+        free = [r for r in self.rows if r.code == code and not r.text and r.under == group]
         if free:
             row = free[0]
             row.gone = False
@@ -242,14 +273,30 @@ class Desk(object):
         self._typing = None
         if self.is_new(r):
             text = r.text
-            if r.was is None:
-                self.rows = [x for x in self.rows if x is not r]
-            else:
-                r.text, r.under = r.was
+            self._lift(r)
             self._place(group, text)
         else:
             r.under = group
             self.look()
+
+    def _lift(self, r):
+        """takes a new note off its row, which goes away or waits for a note again."""
+        if r.was is None:
+            self.rows = [x for x in self.rows if x is not r]
+        else:
+            r.text, r.under = r.was
+
+    def recode(self, typed):
+        """the third step: a prefix such as GL, or a whole code, for a new note. Returns what to say about it."""
+        r = self.open
+        text, group = r.text, r.under
+        if self._typing != u"code":
+            self._keep()
+        self._lift(r)
+        code, said = K.own_code(self.rows, group, typed)
+        self._place(group, text, code)
+        self._typing = u"code"
+        return said
 
     def fix(self, fault):
         self._keep()
@@ -280,8 +327,13 @@ class Desk(object):
     def add_page(self, i):
         """a note from the keynotes page, under the title that fits its division or series."""
         n = self.page[i]
-        group = [g.code for g in self.groups() if n.get(u"group") and n[u"group"] in re.findall(u"[0-9]+", g.code)]
+        want = n.get(u"group")
+        group = [g.code for g in self.groups() if want and (g.code == want or want in re.findall(u"[0-9]+", g.code))]
         self.new(group[0] if group else None, n[u"text"])
+        if self.open is not None and n.get(u"prefix"):
+            self._typing = u"code"                                   # one undo takes both back
+            self.recode(n[u"prefix"])
+            self._typing = None
         self.page = [x for j, x in enumerate(self.page) if j != i]
 
     def nearest(self):
@@ -397,10 +449,11 @@ def _newest(folders, pattern):
 
 
 def page_notes(folders):
-    """[{"text", "group"}] from the newest file the keynotes page saved."""
+    """[{"text", "group", "prefix"}] from the newest file the keynotes page saved."""
     for data in _newest(folders, u"Poche keynotes*.json"):
         if isinstance(data, dict) and data.get(u"format") == u"poche-keynotes":
-            return [{u"text": K.clean(n.get(u"text")), u"group": u"%s" % (n.get(u"group") or u"")}
+            return [{u"text": K.clean(n.get(u"text")), u"group": u"%s" % (n.get(u"group") or u""),
+                     u"prefix": K.clean(n.get(u"prefix"))}
                     for n in data.get(u"notes", []) if K.clean(n.get(u"text"))]
     return []
 
