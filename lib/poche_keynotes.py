@@ -115,7 +115,8 @@ def free_code(rows, title):
     """the code a new note under this title gets: the first free one, else the next number this project would use."""
     used, parents = _used(rows), titles(rows)
     written = [r for r in rows if r.under == title and r.text and not r.gone and r.code not in parents]
-    own = prefix_of(written[-1].code) if written else None           # a team's own GL goes on, though ITL2 still waits
+    written = [prefix_of(r.code) for r in written if prefix_of(r.code) != r.code]     # AHU has no number to go on from
+    own = written[-1] if written else None                           # a team's own GL goes on, though ITL2 still waits
     for r in rows:
         if r.under == title and r.code and not r.text and r.code not in used and own in (None, prefix_of(r.code)):
             return r.code
@@ -174,30 +175,27 @@ def next_code(rows, title, prefix):
 
 
 def own_code(rows, title, typed):
-    """(the code a new note gets when someone types this, what to say about it). Letters alone are a prefix."""
+    """(code, what to say, offer) when someone types a code for a new note. What they typed is never changed: AHU stays
+    AHU, and AHU1 is only an offer. code is None when it is taken."""
     typed = clean(re.sub(u"[\\t\\r\\n]+", u" ", typed))
     if not typed:
-        return free_code(rows, title), u"The next free code under this title."
-    if typed == prefix_of(typed):
-        code = next_code(rows, title, typed)
-        return code, u"%s is the next free one." % code
-    if prefix_of(typed):
-        typed = prefix_of(next_code(rows, title, prefix_of(typed))) + typed[len(prefix_of(typed)):]
+        return free_code(rows, title), u"The next free code under this title.", None
+    prefix, used = prefix_of(typed), _used(rows)
     there = [r for r in rows if r.code.upper() == typed.upper()]
-    used = _used(rows)
-    taken = [r for r in there if r.code in used or r.under != title]
+    taken = [r for r in there if r.code in used or r.under != title or r.code in titles(rows)]
     if not taken:
-        return (there[0].code if there else typed), u"%s is free." % typed
-    prefix, r = prefix_of(typed), taken[0]
-    code = next_code(rows, title, prefix) if prefix else free_code(rows, title)
-    return code, u"%s is taken%s. This note gets %s." % (
-        r.code, u" by %s" % r.text if r.text else u", it was removed just now" if r.code in used else u" under %s" % r.under, code)
+        return there[0].code if there else typed, u"%s is free." % typed, next_code(rows, title, prefix) if prefix == typed else None
+    r = taken[0]
+    return None, u"%s is taken%s." % (
+        r.code, u" by %s" % r.text if r.text else u", it was removed just now" if r.code in used else u" under %s" % r.under
+        ), next_code(rows, title, prefix) if prefix else free_code(rows, title)
 
 
 # ---- faults -----------------------------------------------------------------------------
 class Fault(object):
-    def __init__(self, level, text, fix=None):
+    def __init__(self, level, text, fix=None, word=None):
         self.level, self.text, self.fix = level, text, fix      # fix is the note as it should read
+        self.word = word                                        # the word that may be misspelled
 
 
 TYPOS = {u"EMERENCY": u"EMERGENCY", u"REFVER": u"REFER", u"EXISITNG": u"EXISTING", u"EXSITING": u"EXISTING",
@@ -232,7 +230,7 @@ def odd_character(text):
     return None
 
 
-def faults(rows, wording=True):
+def faults(rows, wording=True, speller=None):
     """{index: [Fault]}. STOP is what the text file can't take, CHECK is worth a look."""
     found, parents = {}, titles(rows)
     live = [(i, r) for i, r in enumerate(rows) if not r.gone and (r.text or not r.code)]
@@ -262,7 +260,7 @@ def faults(rows, wording=True):
             if r.text.upper() == u"X":
                 out.append(Fault(CHECK, u"A placeholder, not a note yet"))
             else:
-                out += _wording(r, caps)
+                out += _wording(r, caps, speller)
                 others = [c for c in same[(r.text.upper(), r.under)] if c != r.code]
                 if others:
                     out.append(Fault(CHECK, u"Same wording as %s" % others[0]))
@@ -271,13 +269,16 @@ def faults(rows, wording=True):
     return found
 
 
-def _wording(r, caps):
+def _wording(r, caps, speller=None):
     out = []
     stop = full_stop(r.text)
     if stop != r.text:
         out.append(Fault(CHECK, u"Ends with a full stop" if len(stop) < len(r.text) else
                          u"Two sentences, so end with a full stop", stop))
-    for wrong in TYPOS:
+    for word, right in speller.check(r.text) if speller else ():
+        out.append(Fault(CHECK, u"Is %s meant to be %s?" % (word, right) if right else u"%s is not in the word list" % word,
+                         re.sub(u"\\b%s\\b" % word, right, r.text) if right else None, word))
+    for wrong in () if speller else TYPOS:
         if re.search(u"\\b%s\\b" % wrong, r.text.upper()):
             right = TYPOS[wrong] if caps else TYPOS[wrong].lower()
             out.append(Fault(CHECK, u"Check the spelling of %s" % wrong,

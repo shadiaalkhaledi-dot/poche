@@ -27,6 +27,7 @@ import poche_keynotes_project as P
 import poche_keynotes_revit as R
 import poche_keynotes_try as T
 import poche_keynotes_window as W
+import poche_spelling as S
 import poche_ui as ui
 from poche_sheetcheck_revit import model_key, model_path
 
@@ -148,7 +149,8 @@ def work(project, linked):
     """one window, opened again until it is saved or closed. True to choose another file."""
     rows = project.rows()
     folders = [home, os.path.join(os.path.expanduser(u"~"), u"Downloads")]
-    desk = N.Desk(rows, R.tags(doc, set(r.code for r in rows if r.code)), N.bank_notes(folders), N.page_notes(folders))
+    desk = N.Desk(rows, R.tags(doc, set(r.code for r in rows if r.code)), N.bank_notes(folders), N.page_notes(folders),
+                  S.open_speller(os.path.join(home, u"known words.txt")))
     review = False
     while True:
         what, publish = W.show(desk, project.about(), project.target, K.habits(desk.rows), project.extra, review)

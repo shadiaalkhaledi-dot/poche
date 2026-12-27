@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """What the Keynotes window knows and does, without a window, Revit or Excel.
 
-    Desk(rows, uses, bank, page)       the list, the filters, the note that is open, undo, what will change
+    Desk(rows, uses, bank, page, speller)    the list, the filters, the note that is open, undo, what will change
     Memory(path)                       which Excel belongs to which model, on this computer
     beside(text)                       the Excel that most likely writes this text file
     page_notes(folders), bank_notes(folders)    notes saved from the keynotes page, and the bank
@@ -16,7 +16,7 @@ import re
 
 import poche_keynotes as K
 
-ALL, FIX, CHANGED, PAGE = u"all", u"fix", u"changed", u"page"
+ALL, FIX, SPELL, CHANGED, PAGE = u"all", u"fix", u"spell", u"changed", u"page"
 ANY, USED, UNUSED = u"Any", u"Used", u"Not used"
 
 
@@ -40,7 +40,10 @@ class Line(object):
 
 
 class Desk(object):
-    def __init__(self, rows, uses=None, bank=(), page=()):
+    def __init__(self, rows, uses=None, bank=(), page=(), speller=None):
+        self.speller = speller
+        if speller:
+            speller.learn(r.text for r in rows)
         have = set(r.text.upper() for r in rows)
         self.rows, self.uses, self.bank = rows, uses or {}, list(bank)
         self.page = [n for n in page if n[u"text"].upper() not in have]          # not the ones added before
@@ -50,7 +53,7 @@ class Desk(object):
 
     def look(self):
         """works the faults out again."""
-        self.faults, found = {}, K.faults(self.rows)
+        self.faults, found = {}, K.faults(self.rows, speller=self.speller)
         for i in found:
             self.faults[self.rows[i]] = found[i]
 
@@ -134,7 +137,8 @@ class Desk(object):
             uses = self.uses.get(r.code, ())
             if family is not None and r.under not in family:
                 continue
-            if self.show == FIX and r not in self.faults or self.show == CHANGED and not r.change():
+            if self.show == FIX and r not in self.faults or self.show == CHANGED and not r.change() or (
+                    self.show == SPELL and not self.misspelled(r)):
                 continue
             if self.used != ANY and bool(uses) != (self.used == USED):
                 continue
@@ -188,6 +192,17 @@ class Desk(object):
             out.append(Line(u"grp" if depth else u"sec", t.code, u"%s   %s" % (t.code, t.text) if depth else section_name(t),
                             u"%d" % len([r for r in notes if r.under in family]), key=t.code))
         return out
+
+    def misspelled(self, r):
+        return [f for f in self.faults.get(r, ()) if f.word]
+
+    def to_spell(self):
+        return len([r for r in self.notes() if self.misspelled(r)])
+
+    def know(self, word):
+        """this word is right, in every project from now on."""
+        self.speller.know(word)
+        self.look()
 
     def to_fix(self):
         return len([r for r in self.notes() if r in self.faults])
@@ -287,16 +302,17 @@ class Desk(object):
             r.text, r.under = r.was
 
     def recode(self, typed):
-        """the third step: a prefix such as GL, or a whole code, for a new note. Returns what to say about it."""
+        """the third step: a code of their own for a new note, kept as typed. Returns what to say about it, and a code to offer.
+        A note keeps the code it had when the typed one is taken."""
         r = self.open
-        text, group = r.text, r.under
+        text, group, before = r.text, r.under, r.code
         if self._typing != u"code":
             self._keep()
         self._lift(r)
-        code, said = K.own_code(self.rows, group, typed)
-        self._place(group, text, code)
+        code, said, offer = K.own_code(self.rows, group, typed)
+        self._place(group, text, code or before)
         self._typing = u"code"
-        return said
+        return said if code else u"%s This note still has %s." % (said, before), offer
 
     def fix(self, fault):
         self._keep()
@@ -332,7 +348,9 @@ class Desk(object):
         self.new(group[0] if group else None, n[u"text"])
         if self.open is not None and n.get(u"prefix"):
             self._typing = u"code"                                   # one undo takes both back
-            self.recode(n[u"prefix"])
+            _, offer = self.recode(n[u"prefix"])
+            if self.open.code.upper() != n[u"prefix"].upper() and offer:
+                self.recode(offer)                                   # AHU is taken, so AHU1
             self._typing = None
         self.page = [x for j, x in enumerate(self.page) if j != i]
 

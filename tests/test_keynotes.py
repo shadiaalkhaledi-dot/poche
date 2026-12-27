@@ -222,14 +222,14 @@ try:
     by(rows, u"05049").text = u"=NOT A FORMULA"
     by(rows, u"05048").text = u"STEEL ANGLE, 50mm"
     by(rows, u"06001").gone = True
-    rows += [K.Row(u"05050", u"GRATING", u"Div 05", new=True), K.Row(u"05051", u"PLATE", u"Div 05", new=True),
+    rows += [K.Row(u"05050", u"GRATING", u"Div 05", new=True), K.Row(u"AHU", u"PLATE", u"Div 05", new=True),
              K.Row(u"Div 07", u"THERMAL", u"1", new=True), K.Row(u"07001", u"MEMBRANE", u"Div 07", new=True)]
     sheet = Sheet(LIST)
     out, log = run(sheet, K.changes(rows))
     assert out.conflicts == [] and log["saved"] and os.path.isfile(out.backup) and log[u"B1"].k["Value2"] == u"5-1-1"
     assert sheet.list() == [
         LIST[0], LIST[1], (u"05048", u"STEEL ANGLE, 50mm", u"Div 05"), (u"05049", u"=NOT A FORMULA", u"Div 05"),
-        (u"05050", u"GRATING", u"Div 05"), (u"05051", u"PLATE", u"Div 05"), LIST[4], (u"06001", u"", u"Div 06"),
+        (u"05050", u"GRATING", u"Div 05"), (u"AHU", u"PLATE", u"Div 05"), LIST[4], (u"06001", u"", u"Div 06"),
         (u"Div 07", u"THERMAL", u"1"), (u"07001", u"MEMBRANE", u"Div 07")], sheet.list()
     assert sheet.rows[10][u"D"]["formula"] and "v" not in sheet.rows[10][u"E"] and sheet.levels[10] == 2
     assert out.lost == [] and E._folds(path, u"Keynotes")[u"05050"] == 2
