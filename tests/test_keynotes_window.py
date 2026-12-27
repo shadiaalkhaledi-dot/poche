@@ -33,8 +33,8 @@ def rows(source=LIST):
     return [K.Row(a, b, c, i) for i, (a, b, c) in enumerate(source)]
 
 
-def desk():
-    return N.Desk(rows(), USES, BANK, PAGE)
+def desk(speller=None):
+    return N.Desk(rows(), USES, BANK, PAGE, speller)
 
 
 def at(d, code):
@@ -125,24 +125,60 @@ assert [g.code for g in d.groups_in(d.sections()[2])] == [u"IGL", u"IFL"] and d.
 d.new(u"IGL")
 d.write(u"GLASS, CLEAR")
 assert d.open.code == u"IGL1" and d.section_of(d.open).code == u"3"
-for typed, code, words in ((u"G", u"G1", u"next free"), (u"gl", u"GL4", u"GL4 is the next free one."), (u"GL3", u"GL4", u"GL3 is taken by OLD GLASS"),
-                           (u"gl9", u"GL9", u"free"), (u"IGL2", u"IGL2", u"free"), (u"201", u"IGL1", u"taken by EMERENCY"),
-                           (u"w-", u"W-08", u"next free"), (u"", u"IGL1", u"next free"), (u"GL", u"GL4", u"")):
-    said = d.recode(typed)
-    assert d.open.code == code and words in said and d.open.text == u"GLASS, CLEAR" and d.open.under == u"IGL", (typed, d.open.code, said)
+for typed, code, words, offer in (
+        (u"AHU", u"AHU", u"AHU is free.", u"AHU1"), (u"G", u"G", u"free", u"G1"), (u"GL", u"GL", u"GL is free.", u"GL4"),
+        (u"GL3", u"GL", u"GL3 is taken by OLD GLASS. This note still has GL.", u"GL4"), (u"gl9", u"gl9", u"free", None),
+        (u"IGL2", u"IGL2", u"free", None), (u"igl", u"IGL2", u"IGL is taken by GLASS", u"IGL1"), (u"201", u"IGL2", u"taken by EMERENCY", u"IGL1"),
+        (u"w-", u"w-", u"free", u"W-08"), (u"", u"IGL1", u"next free", None), (u"GL4", u"GL4", u"free", None)):
+    said, more = d.recode(typed)
+    assert (d.open.code, more) == (code, offer) and words in said, (typed, d.open.code, said, more)
+    assert d.open.text == u"GLASS, CLEAR" and d.open.under == u"IGL"
 assert [(c.kind, c.code) for c in d.changes()] == [(K.ADDED, u"GL4")] and not d.stopped()
 assert [r.code for r in d.rows if r.under == u"IGL"] == [u"IGL1", u"IGL2", u"GL4"]
 d.pick(None)
 assert d.new(u"IGL").code == u"GL5"                         # the team's own prefix goes on
 d.add_page(0)
-assert (d.open.code, d.open.text) == (u"GL5", u"MIRROR")    # the empty one before it is gone
+assert (d.open.code, d.open.text) == (u"gl", u"MIRROR")     # as typed on the page, and the empty one before it is gone
 d.undo()
 assert len(d.page) == 1
+d.new(u"IGL")
+d.write(u"AIR UNIT")
+d.recode(u"GL")
+d.pick(None)
+d.add_page(0)
+assert d.open.code == u"GL5"                                # GL is taken by now
+d.pick(None)
+assert d.new(u"IGL").code == u"GL6"
+back = K.read_text(K.new_text(d.rows).data()).rows()        # a code without a number, in the file and back
+assert [(r.code, r.text, r.under) for r in back if r.code == u"GL"] == [(u"GL", u"AIR UNIT", u"IGL")]
+assert u"GL" not in [g.code for g in N.Desk(rows([(r.code, r.text, r.under) for r in back])).groups()]
 flat = N.Desk(rows([(u"W", u"Walls", u""), (u"W-01", u"Tile", u"W"), (u"D", u"Doors", u""), (u"D-01", u"Door", u"D")]))
 assert flat.sections() == [] and [g.code for g in flat.groups_in(None)] == [u"W", u"D"] and flat.new(u"D").code == u"D-02"
 flat.recode(u"X-")
-assert flat.open.code == u"X-01"
+assert flat.open.code == u"X-" and flat.recode(flat.open.code)[1] == u"X-01"
 print("SECTION, TITLE AND CODE PASSED")
+
+# ---- spelling ----
+import poche_spelling as S           # noqa: E402
+known = os.path.join(tempfile.mkdtemp(), "keynotes", "known words.txt")
+sp = S.open_speller(known)
+for text, wrong in (
+        (u"FLASHNG, PREFINISHED, COLOR TO MATCH CLADDING", [(u"FLASHNG", u"FLASHING"), (u"COLOR", u"COLOUR")]),
+        (u"GWB ON HSS, EPDM, ACM PANEL, 19MM O.C. AT GL3 AND TL-4, U.N.O.", []), (u"ALUMINUM LOUVRE, GALVANIZED, CENTRED", []),
+        (u"Shedule of flashng", [(u"Shedule", u"Schedule"), (u"flashng", u"flashing")]), (u"DOOR'S CAN'T", []),
+        (u"STEELANGLE, INTUMESENT PAINT", [(u"STEELANGLE", u"STEEL ANGLE"), (u"INTUMESENT", u"INTUMESCENT")]),
+        (u"INSULATOIN, MEMBRNE, SEALENT", [(u"INSULATOIN", u"INSULATION"), (u"MEMBRNE", u"MEMBRANE"), (u"SEALENT", u"SEALANT")]),
+        (u"KLORVEX PANEL", [(u"KLORVEX", None)])):
+    assert sp.check(text) == wrong, sp.check(text)
+sp.know(u"Klorvex")
+assert sp.check(u"KLORVEX PANEL") == [] and S.open_speller(known).check(u"KLORVEX") == []
+d = N.Desk(rows(), USES, BANK, PAGE, sp)
+d.show = N.SPELL
+assert [r.code for _, some in d.shown()[0] for r in some] == [u"201"] and d.to_spell() == 1 and not d.stopped()
+d.pick(at(d, u"201"))
+d.fix(d.misspelled(d.open)[0])
+assert d.open.text == u"EMERGENCY SHOWER" and d.to_spell() == 0
+print("SPELLING PASSED")
 
 d = desk()
 for code, text in ((u"05048", u"OURS"), (u"07001", u"OURS TOO"), (u"202", u"AND THIS")):
@@ -317,7 +353,7 @@ class Control(Plain):
     """also lists that take their lines from the script."""
     def __init__(self, node):
         Plain.__init__(self, node)
-        self._one, self.IsChecked, self.IsDropDownOpen = None, False, False
+        self._one, self.IsChecked, self.IsDropDownOpen, self.IsKeyboardFocused = None, False, False, False
         self.DropDownClosed, self.LostFocus = T.Event(), T.Event()
 
     @property
@@ -391,15 +427,28 @@ def use(w):
     assert w.what_tb.Text == u"New note" and w.code_tb.IsEnabled and [w.section_0.Content, w.section_0.Tag, w.section_1.Content] == [
         u"Specs", u"on", u"Drawings"] and not seen(w.section_2)
     assert w.group_cb.Items == [u"Div 05   METALS", u"Div 07   THERMAL"]
-    w.code_tb.Text = u"g"
-    w.code_tb.Text = u"gl"
+    assert not seen(w.code_u)
+    w.code_tb.Text = u"AH"
+    w.code_tb.Text = u"AHU"
     w.timer.Tick.fire()
-    assert w.desk.open.code == u"GL1" and w.code_tb.Text == u"gl" and w.code_s.Text == u"GL1 is the next free one."
-    w.code_tb.LostFocus.fire()
-    assert w.code_tb.Text == u"GL1" and [x.Code for x in w.list_lb.Items if x.key is w.desk.open] == [u"GL1"]
+    w.code_tb.LostFocus.fire()                               # what they typed stays, the number is an offer
+    assert w.desk.open.code == u"AHU" and w.code_tb.Text == u"AHU" and w.code_s.Text == u"AHU is free." and w.code_u.Content == u"Use AHU1"
+    assert [x.Code for x in w.list_lb.Items if x.key is w.desk.open] == [u"AHU"] and seen(w.code_u)
+    T.click(w.code_u)
+    assert w.desk.open.code == u"AHU1" and w.code_tb.Text == u"AHU1" and not seen(w.code_u) and not w.timer.on
+    w.note_tb.IsKeyboardFocused = True
+    type_in(w, u"STEEL FLASHNG ANGLE, GALVANIZD")            # not the word they are in the middle of
+    assert w.fault_t_0.Text == u"Is FLASHNG meant to be FLASHING?" and not seen(w.fault_1) and seen(w.fault_k_0)
+    w.note_tb.IsKeyboardFocused = False
+    w.note_tb.LostFocus.fire()
+    assert seen(w.fault_1) and w.spell_b.Content == u"Spelling 2" and seen(w.spell_b)
+    T.click(w.fault_f_1)
+    T.click(w.fault_k_0)
+    assert w.note_tb.Text == u"STEEL FLASHNG ANGLE, GALVANIZED" and w.fault_t_0.Text == u"No faults found" and not seen(w.fault_k_0)
+    type_in(w, u"STEEL ANGLE, GALVANIZED")
     w.code_tb.Text = u"05048"                                # used already, and the person goes straight on
     w.code_tb.LostFocus.fire()
-    assert w.code_tb.Text == u"07003" and u"05048 is taken by STEEL ANGLE" in w.code_s.Text and w.note_tb.Text == u"STEEL ANGLE, GALVANIZED"
+    assert w.code_tb.Text == u"AHU1" and w.code_u.Content == u"Use 07003" and u"05048 is taken by STEEL ANGLE" in w.code_s.Text and w.note_tb.Text == u"STEEL ANGLE, GALVANIZED"
     T.click(w.section_1)                                     # one title there: no second step
     assert w.desk.open.under == u"200" and w.code_tb.Text == u"203" and w.section_1.Tag == u"on"
     T.click(w.section_0)
@@ -444,7 +493,7 @@ def use(w):
 
 extra = [K.Change(K.ADDED, u"9", None, (u"NINE", u"200"))]
 T.SCRIPT.append(use)
-d = desk()
+d = desk(S.open_speller(known))
 assert W.show(d, u"about", habits=K.habits(d.rows), extra=lambda _: extra) == (W.SAVE, False)
 assert [(c.kind, c.code) for c in d.changes()] == [(K.ADDED, u"05049"), (K.CHANGED, u"07001"), (K.REMOVED, u"202")]
 

@@ -14,7 +14,7 @@ import poche_keynotes_desk as N
 SAVE, FILES = u"save", u"files"
 CLOSE, FAULTS, SECTIONS = 5, 4, 8                       # how many close notes, faults and sections have a place
 
-CODE = u"The next free code. For your own, type a prefix such as GL, and Poch\u00e9 adds the next free number."
+CODE = u"The next free code. You can type your own, such as GL or AHU."
 LOOK = u"""
 <Style x:Key="Small" TargetType="TextBlock"><Setter Property="Foreground" Value="#5D6168"/><Setter Property="FontSize" Value="12"/>
   <Setter Property="TextWrapping" Value="Wrap"/></Style>
@@ -131,14 +131,15 @@ def _filter(name, text, column):
 
 def body(height):
     chips = u"".join(u'<Button x:Name="%s_b" Content="%s" Style="{StaticResource Chip}"/>' % x for x in (
-        (u"all", u"All"), (u"fix", u"To fix"), (u"chg", u"Changed"), (u"page", u"From your page")))
+        (u"all", u"All"), (u"fix", u"To fix"), (u"spell", u"Spelling"), (u"chg", u"Changed"), (u"page", u"From your page")))
     sections = u"".join(u'<Button x:Name="section_%d" Style="{StaticResource Chip}"/>' % i for i in range(SECTIONS))
     faults = u"".join(
         u'<Grid x:Name="fault_%d" Margin="0,0,0,5"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>'
         u'<ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="fault_d_%d" Style="{StaticResource Dot}"/>'
-        u'<TextBlock x:Name="fault_t_%d" Grid.Column="1" TextWrapping="Wrap" FontSize="12.5"/>'
+        u'<StackPanel Grid.Column="1"><TextBlock x:Name="fault_t_%d" TextWrapping="Wrap" FontSize="12.5"/>'
+        u'<Button x:Name="fault_k_%d" Content="Add to known words" Style="{StaticResource Quiet}" Margin="0,1,0,3"/></StackPanel>'
         u'<Button x:Name="fault_f_%d" Grid.Column="2" Content="Fix" Style="{StaticResource Quiet}" Margin="10,0,0,0"/></Grid>'
-        % (i, i, i, i) for i in range(FAULTS))
+        % (i, i, i, i, i) for i in range(FAULTS))
     near = u"".join(
         u'<StackPanel x:Name="near_%d" Margin="0,0,0,12"><TextBlock x:Name="near_t_%d" TextWrapping="Wrap"/>'
         u'<TextBlock x:Name="near_s_%d" Style="{StaticResource Small}" Margin="0,1,0,3"/><StackPanel Orientation="Horizontal">'
@@ -168,8 +169,9 @@ def body(height):
         u'<StackPanel x:Name="edit_p"><TextBlock x:Name="what_tb" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" Margin="2,0,0,10"/>'
         u'<StackPanel x:Name="section_p">%s<WrapPanel Margin="0,0,0,4">%s</WrapPanel></StackPanel>'
         u'%s<ComboBox x:Name="group_cb" Margin="0,0,0,10"/>'
-        u'%s<TextBox x:Name="code_tb" Style="{StaticResource Area}"/><TextBlock x:Name="code_s" Style="{StaticResource Small}" Margin="2,5,0,10"/>'
-        u'%s<TextBox x:Name="note_tb" Style="{StaticResource Area}" TextWrapping="Wrap" Height="104" SpellCheck.IsEnabled="True" xml:lang="en-CA"/>'
+        u'%s<TextBox x:Name="code_tb" Style="{StaticResource Area}"/><TextBlock x:Name="code_s" Style="{StaticResource Small}" Margin="2,5,0,3"/>'
+        u'<Button x:Name="code_u" Style="{StaticResource Quiet}" Margin="2,0,0,0"/><Border Height="8"/>'
+        u'%s<TextBox x:Name="note_tb" Style="{StaticResource Area}" TextWrapping="Wrap" Height="104"/>'
         u'<TextBlock x:Name="where_tb" Style="{StaticResource Small}" Margin="2,7,0,10"/>%s'
         u'<Button x:Name="remove_b" Content="Remove this note" Style="{StaticResource Quiet}" Margin="0,4,0,0"/>'
         u'<Border BorderBrush="#E6E0D7" BorderThickness="0,1,0,0" Margin="0,14,0,10"/>'
@@ -241,9 +243,11 @@ class _Keynotes(D.PocheWindow):
         self.group_cb.DropDownClosed += self._no_title
         self.code_tb.TextChanged += self._code
         self.code_tb.LostFocus += self._code_done
+        self.code_u.Click += self._use_code
+        self.note_tb.LostFocus += self._note_done
         for i in range(SECTIONS):
             getattr(self, "section_%d" % i).Click += self._section(i)
-        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
+        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.spell_b, N.SPELL), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
             button.Click += self._show(what)
         self.clear_b.Click += self._clear
         self.new_b.Click += self._new
@@ -255,6 +259,7 @@ class _Keynotes(D.PocheWindow):
         self.save_b.Click += self._save
         for i in range(FAULTS):
             getattr(self, "fault_f_%d" % i).Click += self._fix(i)
+            getattr(self, "fault_k_%d" % i).Click += self._know(i)
         for i in range(CLOSE):
             getattr(self, "near_o_%d" % i).Click += self._near(i, False)
             getattr(self, "near_u_%d" % i).Click += self._near(i, True)
@@ -295,10 +300,12 @@ class _Keynotes(D.PocheWindow):
     def _counts(self):
         desk, n = self.desk, len(self.desk.changes())
         self.fix_b.Content = u"To fix %d" % desk.to_fix()
+        self.spell_b.Content = u"Spelling %d" % desk.to_spell()
+        _see(self.spell_b, desk.to_spell() > 0 or desk.show == N.SPELL)
         self.chg_b.Content = u"Changed %d" % n
         self.page_b.Content = u"From your page %d" % len(desk.page)
         _see(self.page_b, len(desk.page) > 0 or desk.show == N.PAGE)
-        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
+        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.spell_b, N.SPELL), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
             button.Tag = u"on" if desk.show == what else u""
         self.undo_b.IsEnabled = desk.can_undo() and not self.reviewing
         _see(self.undo_b, desk.can_undo() and not self.reviewing)
@@ -318,6 +325,7 @@ class _Keynotes(D.PocheWindow):
             self._titles(self.desk.section_of(r), r.under)
             self.code_tb.Text = r.code
             self.code_tb.IsEnabled = new
+            self._offer(None)
             self.code_s.Text = CODE if new else u"The code stays, so tags keep their note."
             self.note_tb.Text = r.text
             self.note_tb.IsEnabled = self.group_cb.IsEnabled = self.section_p.IsEnabled = not r.gone
@@ -343,18 +351,22 @@ class _Keynotes(D.PocheWindow):
         self.group_cb.SelectedIndex = at[0] if at else -1
         self._busy = busy
 
-    def assist(self):
+    def assist(self, typing=False):
         """faults and close notes, while typing too."""
         r = self.desk.open
         if r is None:
             return
-        said = [] if r.gone else self.desk.faults.get(r, [])[:FAULTS]
+        said = [] if r.gone else self.desk.faults.get(r, [])
+        if typing:                                                   # not the word they are in the middle of
+            said = [f for f in said if not (f.word and r.text.endswith(f.word))]
+        self.said = said = said[:FAULTS]
         for i in range(FAULTS):
             fault = said[i] if i < len(said) else None
             _see(getattr(self, "fault_%d" % i), fault is not None or i == 0 and bool(r.text) and not r.gone)
             getattr(self, "fault_t_%d" % i).Text = fault.text if fault else u"No faults found"
             getattr(self, "fault_d_%d" % i).Tag = fault.level if fault else u"ok"
             _see(getattr(self, "fault_f_%d" % i), fault is not None and fault.fix is not None)
+            _see(getattr(self, "fault_k_%d" % i), fault is not None and fault.word is not None)
         self.near = self.desk.nearest()[:CLOSE]
         self.near_tb.Text = u"" if self.near else (
             u"Nothing close. This looks like a new note." if r.text else u"Start typing, and close notes show here.")
@@ -376,7 +388,8 @@ class _Keynotes(D.PocheWindow):
         self.desk.write(self.note_tb.Text)
         if self._recoded:
             self._recoded = False
-            self.code_s.Text = self.desk.recode(self.code_tb.Text)
+            self.code_s.Text, offer = self.desk.recode(self.code_tb.Text)
+            self._offer(offer)
             return True
         return r.text != before
 
@@ -394,7 +407,7 @@ class _Keynotes(D.PocheWindow):
             else:
                 self._settle()
                 self.repaint()
-            self.assist()
+            self.assist(bool(self.note_tb.IsKeyboardFocused))
         except Exception as ex:
             self.foot_tb.Text = u"%s" % ex
 
@@ -408,6 +421,21 @@ class _Keynotes(D.PocheWindow):
             self._recoded = True
             self.timer.Stop()
             self.timer.Start()
+
+    def _offer(self, code):
+        """a code to take with one click. Never put in the box by itself."""
+        self.offer = code
+        _see(self.code_u, code is not None)
+        self.code_u.Content = u"Use %s" % code
+
+    def _use_code(self, sender, args):
+        if self.offer:
+            self.code_tb.Text, self._recoded = self.offer, True
+            self._code_done()
+
+    def _note_done(self, sender, args):
+        if self.desk.open is not None and not self._busy:
+            self.assist()
 
     def _code_done(self, sender=None, args=None):
         """the box shows the code the note really got, once the person moves on."""
@@ -532,9 +560,19 @@ class _Keynotes(D.PocheWindow):
     def _fix(self, i):
         def click(sender, args):
             self._settle()
-            said = self.desk.faults.get(self.desk.open, [])
-            if i < len(said) and said[i].fix is not None:
-                self._do(self.desk.fix, said[i])
+            now = self.desk.faults.get(self.desk.open, [])           # worked out again, if a letter was typed just now
+            fault = ([f for f in now if i < len(self.said) and f.text == self.said[i].text] or [None])[0]
+            if fault is not None and fault.fix is not None:
+                self._do(self.desk.fix, fault)
+        return click
+
+    def _know(self, i):
+        def click(sender, args):
+            if i < len(self.said) and self.said[i].word:
+                try:
+                    self._do(self.desk.know, self.said[i].word)
+                except (IOError, OSError) as ex:
+                    self.foot_tb.Text = u"The word counts for now, but it couldn't be kept: %s" % ex
         return click
 
     def _near(self, i, use):
