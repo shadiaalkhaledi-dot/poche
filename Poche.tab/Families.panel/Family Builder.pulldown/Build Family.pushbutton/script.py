@@ -10,6 +10,9 @@ this recipe. It never loads or saves a family: nested families are loaded, and t
 
 A family with a part that swaps takes two clicks. After the first one a person ties the parts to their parameter, which no
 script can do. The second one finds the same family open and offers to check it, without building anything.
+
+With a detail item loaded in an empty 3D family it also offers a trial: can a script place that 2D family in a view, lock it there,
+and does it show inside a solid? It leaves a box with two of them, to look at in a project. That family isn't meant to be saved.
 """
 __title__ = "Build\nFamily"
 __doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save.")
@@ -23,11 +26,13 @@ import poche_family_listen as listen
 import poche_family_page as page
 import poche_family_recipe as R
 import poche_family_run as run
+import poche_family_settle as settle
 import poche_ui as ui
 
 SEC = "families"                                     # Verdigris
 TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 TRY_SWAP = True                                      # the trial before a family with parts, when a second one is loaded
+FLAT = u"flat"                                        # the trial that is offered when a detail item is loaded in an empty 3D family
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -49,6 +54,11 @@ def show(done, recipe, name):
     headline, steps = run.summary(done, recipe, name)
     selected = bool(r["by_hand"]) and select([i for h in r["by_hand"] for i in h["ids"]])
     out.print_html(page.page(r, name, headline, steps, done["problems"], selected))
+    offer(done, headline)
+
+
+def offer(done, headline):
+    """the last window: where the report is."""
     if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
                                   yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
                                   eyebrow=u"Families", section=SEC):
@@ -56,6 +66,23 @@ def show(done, recipe, name):
             os.startfile(os.path.dirname(done["file"]))
         except Exception as ex:
             stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (os.path.dirname(done["file"]), ex))
+
+
+def try_flat(symbols):
+    """the trial with a 2D family inside this 3D one."""
+    symbol = symbols[0]
+    if symbols[1:]:
+        pick = D.choose(u"Which 2D family?", [(i, name_of(s.Family), u"Loaded in this family") for i, s in enumerate(symbols)],
+                        eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 places it and tries to lock it. Then it leaves two of them to look at.")
+        if pick is None:
+            script.exit()
+        symbol = symbols[pick]
+    done = run.flat_trial(doc, symbol, os.path.join(home, "reports"), u"Poche button", listen=listen.listen)
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    title = u"%s inside a 3D family" % name_of(symbol.Family)
+    out.print_html(page.trial(done["report"], title, page.trial_steps(done["report"]), done["problems"]))
+    offer(done, u"Revit answered.")
 
 
 def select(ids):
@@ -90,10 +117,18 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
+has = lambda cls: DB.FilteredElementCollector(doc).OfClass(cls).GetElementCount()
+empty = open_family and not [c for c in (DB.Extrusion, DB.Sweep, DB.Blend, DB.SweptBlend, DB.Revolution, DB.FamilyInstance) if has(c)]
+flat = settle.flat_symbols(doc) if empty else []
+if flat:
+    options.append((FLAT, u"Trial: a 2D family inside this 3D one", u"Places a loaded detail item, tries to lock it, and leaves two to look at"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
 choice = D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                   message=u"Pick the file from the family page. These are the newest in your Downloads folder.")
 if choice is None:
+    script.exit()
+if choice == FLAT:
+    try_flat(flat)
     script.exit()
 if choice == u"pick":
     path = forms.pick_file(files_filter=u"Family build file (*.json)|*.json", init_dir=downloads)

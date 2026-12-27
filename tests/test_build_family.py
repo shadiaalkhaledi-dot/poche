@@ -11,6 +11,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")]
+import model as M
 import poche_family_recipe as R
 import poche_family_run as run
 import sample_recipe
@@ -304,6 +305,44 @@ try:
     assert "test sizes passed" in page and len(state.all("DetailLine") or state.all("DetailCurve")) == 4, (page[:2000], shown)
     page = press([0, "DET_Sample Square", True], **flat)[1]              # the wrong template is open
     assert "This recipe needs 'Detail Items'" in page and "Nothing in the family was changed." in page, page[:2000]
+
+    # the trial with a 2D family inside a 3D one: offered when one is loaded in an empty 3D family, and undone
+    offered = lambda shown: [o[1] for o in shown[0][3][-2:] if o[1].startswith("Trial")]
+    stay = {}
+    shown, page, files, state = press(["flat"], square, stay=stay, files=())
+    assert offered(shown) and len(shown) == 1 and "Answers as we hoped" in page and "Load into Project" in page and "hoped for" not in page, page
+    assert "The upper one lies inside the box. The lower one lies just outside its left side." in page, page
+    assert len(files) == 2, files
+    assert len(state.all("Extrusion")) == 1 and len(state.all("ReferencePlane")) == 4 and len(state.all("FamilySymbol")) == 1, "only the box is left"
+    inside, before = sorted(([v / M.MM for v in p.point] for p in state.all("FamilyInstance")), key=lambda p: -p[2])
+    ends = [[f(p[i] for p in M.corners(state.all("Extrusion")[0])) / M.MM for f in (min, max)] for i in range(3)]
+    assert ends[0][0] < inside[0] < ends[0][1] and abs(before[0] - ends[0][0] + 10) < 1e-6 and ends[2][0] < before[2] < inside[2] < ends[2][1], (inside, before, ends)
+    with io.open(os.path.join(stay["home"], "exchange", "families", "reports", [f for f in files if f.endswith(".json")][0]), encoding="utf-8") as f:
+        told = json.load(f)
+    answers = dict((q["asked"], q["answer"]) for q in told["learned"])
+    assert told["result"] == "INCOMPLETE" or told["where"] == "revit", told["result"]
+    for view in ("Left", "Ref. Level"):
+        assert answers["In the view %s, both planes moved 7 and 5 mm. It moved" % view] == "7 and 5 mm", answers
+        assert answers["In the view %s, both planes moved back after that. It moved" % view] == "-7 and -5 mm", answers
+        assert answers["In the view %s, locks still there after that" % view] == 2, answers
+    two = square + [("DET_Another", square[0][1])]
+    shown, page, _, _ = press(["flat", 0], two, files=())
+    assert shown[1][0] == "Which 2D family?" and "DET_Another inside a 3D family" in page, (shown, page)
+    assert not press(["flat", None], two, files=())[1]
+    for change, words in (
+            (lambda sim: setattr(sim, "no_foreground", True), "it has no setting with that name. It has: "),
+            (lambda sim: setattr(sim, "deny", lambda m, args: "Not in a view of this type." if m.endswith("NewFamilyInstance") else None), "placing it: Not in a view of this type."),
+            (lambda sim: setattr(sim, "deny", lambda m, args: "No lock here." if m.endswith("NewAlignment") else None), "a lock on CenterFrontBack: No lock here."),
+            # one refusal doesn't hide the later answers
+            (lambda sim: setattr(sim, "deny", lambda m, args: "No references." if m.endswith("GetReferences") else None), "a lock on CenterLeftRight: No references."),
+            (lambda sim: setattr(sim, "no_depth", True), "The report says where they are.")):
+        page, _, state = press(["flat"], square, files=(), prepare=change)[1:]
+        assert words in page and "hoped for" in page and ("Load into Project" in page) == bool(state.all("Extrusion")), page
+        assert ("can its Visible setting follow a parameter: yes" in page) == bool(state.all("Extrusion")), page
+        assert state.all("Extrusion") or not state.all("FamilyInstance", "ReferencePlane")[2:], "nothing is left half done"
+    assert not offered(press([None])[0]) and not offered(press([None], square, template="Detail Items")[0])
+    assert not offered(press([None], [(bracket["name"], finished)])[0]), "a 3D family is not one to try"
+    print("2D IN 3D TRIAL PASSED")
 
     # a family in a template that brings its own wall and opening
     house = sample_recipe.door()
