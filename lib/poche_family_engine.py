@@ -162,6 +162,9 @@ def origin(ex):
     return type(ex).__name__, type(ex).__module__
 
 
+NOT_READABLE = u"not readable"
+
+
 def own_mistake(ex):
     """a mistake in this file, not something Revit or the recipe did."""
     return origin(ex)[1] in ("exceptions", "builtins")
@@ -2266,16 +2269,17 @@ class Build(object):
 
     def facts(self):
         """what the tests don't measure, read back: how much there is of everything, and every setting that is made once.
-        {what: how it reads}. What can't be read says so, and then it reads the same the second time."""
+        {what: how it reads}. What can't be read never stops anything, because the family is built by now: it isn't
+        compared, and the report says why."""
         out, setting = {}, lambda e, key: e.get_Parameter(getattr(DB.BuiltInParameter, key))
 
         def read(what, get):
             try:
                 out[what] = u"%s" % get()
             except Exception as ex:
-                if own_mistake(ex):
-                    raise
-                out[what] = u"not readable"
+                out[what] = NOT_READABLE
+                self.learned.append({"settles": u"whether the check can compare every setting", "expected": u"a value",
+                                     "asked": what, "answer": u"not readable: %s" % first_line(ex)})
 
         def levels(solid):
             v = solid.GetVisibility()
@@ -2395,7 +2399,7 @@ class Build(object):
         self.check_parts()
         now, first = self.facts(), self.family["types"][0]["name"]
         faults = list(rest) + [u"%s was %s when it was built, and is now %s." % (
-            what, was, now.get(what)) for what, was in sorted(self.before.items()) if now.get(what) != was]
+            what, was, now.get(what)) for what, was in sorted(self.before.items()) if now.get(what) != was != NOT_READABLE]
         types = dict((name_of(t), t) for t in self.fm.Types)
         want = sorted(t["name"] for t in self.family["types"])
         if sorted(types) != want:
@@ -2516,7 +2520,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
     shows them in its own window. trial = build and test it, then undo it whatever happened. say(text) is told each
     step as it starts. stop = why it must not be built: only the report is made. also(build) runs after a trial's tests,
     before it is undone."""
-    b, broke = None, None
+    b, broke, by_hand, made = None, None, [], None
     about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
     change = DB.Transaction(doc, "Poche: build " + name)
     try:
@@ -2552,10 +2556,13 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             off = b.test_again(gone)
             after["faults"] = after["faults"] + off if off else rest     # locks that went and are not missed are no fault
             b.cases = before + [after] if after["faults"] else before
+            if not failed(b) and R.swaps(b.family):
+                b.start(13, u"writing down what was made, for the check")
+                by_hand, made = b.to_tie(), b.made()
     except Exception as ex:
         broke = why_it_stopped(ex, sys.exc_info()[2], b, change, stop)
-    r = report_on(b, broke, where, name, when, versions, about, b.to_tie() if b and not trial and not broke and not failed(b) else [])
-    r["made"] = b.made() if r["by_hand"] else None
+    r = report_on(b, broke, where, name, when, versions, about, [] if broke else by_hand)
+    r["made"] = made
     return r
 
 
