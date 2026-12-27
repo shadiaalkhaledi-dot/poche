@@ -671,6 +671,16 @@ try:
            lambda w: (good.__setitem__(0, True), T.click(w.save_b)), ok, ok)
     assert log == ["reload", "commit"] and len(tries) == 2 and b"STEEL PLATE" in read(text), log
     assert [r.text for r in E.read(book).rows if r.code == u"05049"] == [u"STEEL PLATE"]
+    # the Excel is in use: said why, before the test on a copy, and nothing is written. Then it is closed
+    real, was, answers = E.why_not, read(book), [u"It is open over there."]
+    E.why_not = lambda path: answers.pop() if answers else None
+
+    def refused(w):
+        assert w.message_tb.Text == u"It is open over there." and read(book) == was and len(tries) == 2
+        T.click(w.ok_b)
+    button(write_one(u"STEEL ROD"), refused, lambda w: (T.click(w.back_b), T.click(w.back_b)))
+    assert not log and read(book) == was
+    E.why_not = real
     # it remembers both answers. Revit refuses: said so, and rolled back
     doc.table.status = "Failure"
     button(write_one(u"STEEL TUBE"), ok)

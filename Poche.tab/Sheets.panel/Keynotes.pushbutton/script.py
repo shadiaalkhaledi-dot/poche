@@ -157,6 +157,11 @@ def work(project, linked):
         if what != W.SAVE:
             return what == W.FILES
         review = True
+        reason = E.why_not(project.excel) if project.excel and desk.changes() else None
+        if reason:                                                   # before the test on a copy, which takes a minute
+            D.notice(u"Nothing was saved", reason, detail=u"Your changes are still in the window.", ok=u"Back to the notes",
+                     eyebrow=EYE)
+            continue
         if desk.changes() and not tried(project):
             continue
         try:

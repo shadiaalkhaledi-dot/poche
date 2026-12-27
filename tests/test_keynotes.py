@@ -249,6 +249,26 @@ try:
     assert [(r.code, r.text) for r in E.read(path).rows] == [(r.code, r.text) for r in first]
     print("EXCEL WRITE PASSED")
 
+    # why a file can't be changed
+    assert E.why_not(path) is None
+    real, who = E.busy, [u""]
+    E.busy = lambda _: who[0]
+    for name, here, words in (
+            (u"", [(1, u"Keynotes.xlsm - Excel")], u"is open in Excel on this computer. Close it there"),
+            (u"Dana", [(1, u"Keynotes - Excel")], u"is open in Excel on this computer"), (u"Dana", [], u"Dana has Keynotes.xlsm open on another"),
+            (u"Dana", [(1, u"Budget - Excel")], u"maybe in an Excel window"), (u"", [(1, u"Budget - Excel")], u"your Excel windows"),
+            (u"", [(1, u"")], u"without a window"), (u"", [], u"Windows won't let"), (u"", None, u"Windows won't let")):
+        who[0] = name
+        assert words in E.why_not(path, look=lambda: here), (name, here, E.why_not(path, look=lambda: here))
+    os.chmod(path, 0o444)
+    assert u"marked read-only" in E.why_not(path, look=lambda: [])
+    os.chmod(path, 0o644)
+    E.busy = real
+    # the hidden Excel we started, and only that one, is ended when it stays
+    assert E._new_one([(1, u"Mine")], [(1, u"Mine"), (2, u"")]) == 2 and E._new_one(None, [(2, u"")]) is None
+    assert E._new_one([], [(2, u""), (3, u"")]) is None and E._new_one([], [(2, u"Book1")]) is None
+    print("WHY NOT PASSED")
+
     theirs = [x if x[0] != u"05048" else (u"05048", u"SOMEONE ELSE", u"Div 05") for x in LIST]
     sheet = Sheet(theirs)
     out, log = run(sheet, K.changes(rows))
@@ -265,7 +285,7 @@ try:
     refuses(u"did not read back", sheet=Sheet(LIST, stubborn=True))
     with open(os.path.join(work, u"~$Keynotes.xlsm"), "wb") as f:
         f.write(b"\x03Ann" + b" " * 60)
-    refuses(u"open (Ann)")
+    refuses(u"Ann has Keynotes.xlsm open")
     text = os.path.join(work, u"Keynotes.txt")
     with open(text, "wb") as f:
         f.write(TEXT.encode("cp1252"))

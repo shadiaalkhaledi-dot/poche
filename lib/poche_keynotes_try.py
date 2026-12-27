@@ -39,13 +39,8 @@ def mark(path):
 
 def running():
     """how many Excels run on this computer, or None when that can't be told."""
-    try:
-        import clr
-        clr.AddReference("System.Diagnostics.Process")               # .NET 8 keeps it in a file of its own
-        from System.Diagnostics import Process
-        return len(Process.GetProcessesByName("EXCEL"))
-    except Exception:
-        return None
+    found = E.excels()
+    return None if found is None else len(found)
 
 
 def insides(path):
