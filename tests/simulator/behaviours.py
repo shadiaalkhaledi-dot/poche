@@ -34,7 +34,7 @@ SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DE
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
-                               "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId"},
+                               "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId", "FOREGROUND": "Integer"},
             "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
@@ -573,6 +573,11 @@ def _(sim, e, v):
 
 @rule("get", "Element.Category", label="reference")
 def _(sim, e):
+    rec = sim.rec(e)
+    if rec.cls == "FamilySymbol" and sim.state.elements[rec.family].nested.kind != sim.state.kind:
+        kind = sim.state.elements[rec.family].nested.kind
+        return category(sim, next((i for i, c in sim.state.categories.items() if c.name == kind and c.parent is None), None) or
+                        add_category(sim.state, kind, None, None))
     return category(sim, sim.state.family_category)
 
 
@@ -601,10 +606,29 @@ def _(sim, e, name):
     if rec.cls not in ("FamilyInstance", "FamilySymbol"):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
     on_type = rec.cls == "FamilySymbol"
+    if name == "Draw in Foreground" and not on_type:
+        sim.note("whether a placed 2D part has Draw in Foreground, and under that name", "The trial with a 2D part in a 3D family shows it")
+        return sim.make("Parameter", _eid=rec.id, _key=("setting", "FOREGROUND"), _text=name) if known_front(sim, rec) else None
     p = (sim.state.elements[rec.family] if on_type else rec).nested.param_named(name)
     if p is None or p.instance == on_type:           # a type size sits on the symbol, not on the placed part
         return None
     return sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=name)
+
+
+def known_front(sim, rec):
+    return rec.nested.flat and not sim.state.flat and not getattr(sim, "no_foreground", False)
+
+
+@rule("get", "Element.Parameters", label="reference")
+def _(sim, e):
+    rec = sim.rec(e)
+    if rec.cls != "FamilyInstance":
+        raise NotKnown("the parameters of a " + rec.cls)
+    return [sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=p.name) for p in rec.nested.params.values() if p.instance] + [
+        sim.make("Parameter", _eid=rec.id, _key=("setting", "IS_VISIBLE_PARAM"), _text="Visible")]
+
+
+rule("get", "Parameter.Id", label="reference")(lambda sim, p: sim.eid(-1 if p._key[0] == "setting" else p._key[1]))
 
 
 def setting(sim, p):
@@ -699,6 +723,23 @@ def set_is_reference(sim, rec, v):
 rule("get", "View.IsTemplate", label="reference")(lambda sim, v: False)
 rule("get", "View.ViewType", label="reference")(lambda sim, v: sim.value("ViewType", sim.rec(v).kind))
 rule("get", "View.ViewDirection", label="revit")(lambda sim, v: sim.xyz(sim.rec(v).n))
+rule("get", "View.UpDirection", label="reference")(lambda sim, v: sim.xyz(up_in(sim.rec(v).n)))
+rule("get", "View.RightDirection", label="reference")(lambda sim, v: sim.xyz(M.cross(up_in(sim.rec(v).n), sim.rec(v).n)))
+
+
+def up_in(n):
+    """which way is up in a view that looks along -n."""
+    return (0.0, 1.0, 0.0) if M.main_axis(n) == 2 else (0.0, 0.0, 1.0)
+
+
+@rule("call", "Instance.GetTransform", "FamilyInstance.GetTransform", label="reference")
+def _(sim, i):
+    frame = getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))
+    return sim.make("Transform", _ways=[[sign if k == axis else 0.0 for k in range(3)] for axis, sign in frame])
+
+
+rule("get", "Transform.BasisX", label="reference")(lambda sim, t: sim.xyz(t._ways[0]))
+rule("get", "Transform.BasisY", label="reference")(lambda sim, t: sim.xyz(t._ways[1]))
 rule("get", "Level.Elevation", "Level.ProjectElevation", label="reference")(lambda sim, l: sim.rec(l).elevation)
 rule("call", "Level.GetPlaneReference", label="reference")(lambda sim, l: sim.make("Reference", _ref=("level", sim.rec(l).id)))
 rule("call", "ReferencePlane.GetReference", label="reference")(
@@ -1865,6 +1906,8 @@ def _(sim, i, symbol):
 
 rule("get", "FamilySymbol.IsActive", label="reference")(lambda sim, s: sim.rec(s).active)
 rule("call", "FamilySymbol.Activate", label="reference", edits=True)(lambda sim, s: setattr(sim.rec(s), "active", True))
+rule("get", "Family.FamilyPlacementType", label="reference")(
+    lambda sim, f: sim.value("FamilyPlacementType", "ViewBased" if sim.rec(f).nested.flat else "OneLevelBased"))
 rule("call", "Family.GetFamilySymbolIds", label="reference")(
     lambda sim, f: [sim.eid(s.id) for s in sim.state.all("FamilySymbol") if s.family == f._id])
 
@@ -1888,8 +1931,17 @@ def _(sim, o, point, symbol, where, *more):
                  "The first 2D family with a nested part shows it")
     inner = fam.nested.copy()
     inner.current = s.type_id
-    return sim.create(Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={},
-                          visibility=None), fam.name)
+    rec = Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={}, visibility=None)
+    if fam.nested.flat and not sim.state.flat:       # it lies flat in the view, its own Y up
+        sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "The trial with a 2D part in a 3D family shows it")
+        rec.settings["FOREGROUND"] = 1
+        if getattr(sim, "no_depth", False):          # it goes in the plane of the view, whatever the point says
+            rec.point[M.main_axis(sim.rec(where).n)] = 0.0
+        n, up = M.main_axis(sim.rec(where).n), M.main_axis(up_in(sim.rec(where).n))
+        right = M.cross(up_in(sim.rec(where).n), sim.rec(where).n)
+        across = M.main_axis(right)
+        rec.frame = ((across, 1 if right[across] > 0 else -1), (up, 1), (n, 1))
+    return sim.create(rec, fam.name)
 
 
 @rule("call", "FamilyInstance.GetReferences", label="revit")
@@ -1928,6 +1980,8 @@ def _(sim, o, doc, eid, by):
         raise NotKnown("moving a " + rec.cls)
     if any(d.sub == "align" and d.locked and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
         raise NotKnown("moving a part that is already locked", "Move it first, then lock it")
+    if getattr(sim, "no_depth", False) and hasattr(rec, "frame") and by._v[rec.frame[2][0]]:
+        sim.fail("InvalidOperationException", "The element can't leave its view.")
     rec.point = [rec.point[i] + by._v[i] for i in range(3)]
     sim.state.stale = True
 

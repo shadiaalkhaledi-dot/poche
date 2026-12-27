@@ -1293,6 +1293,10 @@ if in_ironpython.console():
             assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
             assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
             assert not theirs["said"][0], theirs["said"]
+            if name == r["families"][0]["name"]:
+                flat = theirs["flat"]
+                assert len(flat["learned"]) == 39 and flat["undone"] and not flat["problems"], flat
+                assert all(q["answer"] == q["expected"] for q in flat["learned"]), flat["learned"]
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

@@ -264,10 +264,12 @@ def edges(rec):
 
 # ------------------------------------------------------------------ where a reference is
 def inner_offset(rec, kind):
-    """position of a nested part's own reference plane, from its insertion point."""
+    """position of a nested part's own reference plane, from its insertion point. A 2D part lies in the view it was placed in:
+    rec.frame says which way its own X and Y run there."""
     for p in rec.nested.all("ReferencePlane"):
         if p.is_ref == kind and p.axis is not None:
-            return p.axis, p.pos
+            axis, sign = getattr(rec, "frame", ((0, 1), (1, 1), (2, 1)))[p.axis]
+            return axis, sign * p.pos
     if kind == 7:
         return 2, 0.0
     return None

@@ -225,6 +225,33 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     return finish(doc, r, recipe, name, folder, say, problems)
 
 
+def flat_trial(doc, symbol, folder, how, where=u"revit", code=None):
+    """place a loaded 2D family in the open 3D one, try to lock it, and undo that. Then leave a box with two of them to look
+    at in a project. Gives the same as run()."""
+    import poche_family_settle as settle
+    when, name = u"" + time.strftime("%Y-%m-%d %H:%M"), settle.FLAT_TRIAL
+    versions = about_run(doc, how, code)
+    say = Progress(folder, u"%s in progress %s.txt" % (name, time.strftime("%Y-%m-%d %H%M%S")))
+    say(u"%s with %s, %s, code %s" % (name, name_of(symbol.Family), how, versions["code"]))
+    rows, undone = settle.flat_part(doc, symbol, say)
+    left = None
+    if undone:
+        more, left = settle.two_to_look_at(doc, symbol, say)
+        rows += more
+    r = report.make_report(where, name, when, versions, recipe={"id": u"trial", "version": 1, "fingerprint": None, "family": name})
+    r.update(learned=rows, part=name_of(symbol.Family), undone=undone, to_look_at=left)
+    out = {"report": r, "text": None, "file": None, "catalog": None, "problems": []}
+    if not undone:
+        out["problems"].append(u"The trial could not be undone. Close this family without saving.")
+    try:
+        out["text"] = report.save(r, folder, u"%s %s %s" % (name, where, when.replace(":", "")))
+        out["file"] = out["text"][:-4] + u".json"
+        say.done()
+    except Exception as ex:
+        out["problems"].append(u"The report could not be saved in %s (%s)." % (folder, ex))
+    return out
+
+
 def finish(doc, r, recipe, name, folder, say, problems):
     """save the report and the type catalog."""
     import poche_family_swap as swapping
