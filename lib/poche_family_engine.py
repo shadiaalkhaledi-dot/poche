@@ -24,7 +24,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   FamilyParameter: Formula IsDeterminedByFormula CanAssignFormula IsReadOnly UserModifiable     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
-  Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
+  Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId GetCategory
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
   A swap: FamilyManager.AddParameter(name, group, category, instance)  FamilyType.AsElementId  FamilyInstance.Symbol
@@ -77,6 +77,9 @@ ALL_ON = 57406                                       # Revit's own number when a
 NO_NUMBER = (u"material", u"text", u"family_type")    # kinds of parameter whose value isn't a number
 STEPS = report.STEPS
 TEMPLATE = report.TEMPLATE
+
+
+OUTLINE_BY_HAND = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
 
 
 class BuildError(Exception):
@@ -196,6 +199,7 @@ class Build(object):
         self.choices_read = []                       # what each type has picked, read back: {"parameter", "type", "now", "wanted"}
         self.by_hand = False                         # True once a person has tied the parts, so Revit has to do the swapping
         self.learned = []                            # answers from Revit worth keeping, as in poche_family_settle
+        self.outline_styles = {}                     # the line names again, under Lines, for the outlines of fills
         self.outlines = []                           # what Revit says of each fill's own outline
         self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
@@ -862,16 +866,33 @@ class Build(object):
                 name for f in self.family.get("fills", []) for _, _, name in R.side_lines(f) if name)):
             self.start(6, name)
             style = styles[name]
-            c = have.get(name) or self.new_subcategory(parent, name)
-            c.SetLineWeight(style["seen"], seen)
+            c = self.sub[name] = have.get(name) or self.new_subcategory(parent, name)
+            self.pens(c, style)
             if style["cut"]:
                 c.SetLineWeight(style["cut"], cut)
-            c.LineColor = DB.Color(*style["colour"])
-            c.SetLinePatternId(self.pattern(style["pattern"]), seen)
             if c.GetLineWeight(seen) != style["seen"] or style["cut"] and c.GetLineWeight(cut) != style["cut"]:
                 raise BuildError(u"The pens of '%s' read back different from what was set." % name)
-            self.sub[name] = c
             self.note(u"Subcategory", name, seen=style["seen"], cut=style["cut"] or 0)
+        for name in sorted(set(name for f in self.family.get("fills", []) for _, _, name in R.side_lines(f) if name)):
+            self.start(6, name)
+            try:
+                self.first_of([(u"Line style for outlines", lambda: self.outline_style(name, styles[name]))])
+                self.note(u"Line style for outlines", name, seen=styles[name]["seen"])
+            except BuildError as ex:                 # drawing the outline tells the person what to do
+                self.outline_styles.pop(name, None)
+                self.note(first_line(ex), name)
+
+    def outline_style(self, name, style):
+        """the same name under Lines. Revit offers a fill's outline only the names there (seen on 2026-12-28)."""
+        lines = DB.Category.GetCategory(self.doc, DB.BuiltInCategory.OST_Lines)
+        c = ([s for s in lines.SubCategories if name_of(s) == name] or [None])[0] or self.new_subcategory(lines, name)
+        self.pens(c, style)
+        self.outline_styles[name] = c
+
+    def pens(self, c, style):
+        c.SetLineWeight(style["seen"], DB.GraphicsStyleType.Projection)
+        c.LineColor = DB.Color(*style["colour"])
+        c.SetLinePatternId(self.pattern(style["pattern"]), DB.GraphicsStyleType.Projection)
 
     def new_subcategory(self, parent, name):
         """a category may have one built in that wasn't listed. Then making it is refused, and it is there after all."""
@@ -889,9 +910,10 @@ class Build(object):
         hit = DB.LinePatternElement.GetLinePatternElementByName(self.doc, name)
         if hit is None:
             sub = self.item
-            self.refused.append({"call": u"The line pattern of " + sub, "error": u"This template has no line pattern called '%s'." % name,
-                                 "line": None, "step": self.step, "why": u"'%s' was drawn solid. In Manage > Object Styles, set its line "
-                                 u"pattern to %s" % (sub, name)})
+            if u"The line pattern of " + sub not in [x["call"] for x in self.refused]:      # said once, for a fill's own line style too
+                self.refused.append({"call": u"The line pattern of " + sub, "error": u"This template has no line pattern called '%s'." % name,
+                                     "line": None, "step": self.step, "why": u"'%s' was drawn solid. In Manage > Object Styles, set its "
+                                     u"line pattern to %s" % (sub, name)})
             return DB.LinePatternElement.GetSolidPatternId()
         return hit.Id
 
@@ -1009,8 +1031,7 @@ class Build(object):
         """a fill draws its own outline. Revit has one call, for all its sides. A side on another line is changed in the
         fill's sketch, which nobody has seen Revit take in a family."""
         main = None if f.get("subcategory") in (None, u"none") else f["subcategory"]
-        by_hand = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
-        called = lambda name: name or u"<Invisible lines>"
+        by_hand, called = OUTLINE_BY_HAND, lambda name: name or u"<Invisible lines>"
         self.one_of(f["name"] + u", outline", by_hand % (f["name"], u"its lines", called(main)), [
             (u"Outline drawn as " + called(main), lambda: region.SetLineStyleId(self.line_style(main, True))),
             (u"Outline drawn side by side as " + called(main), lambda: [
@@ -1031,6 +1052,8 @@ class Build(object):
             c = line.GeometryCurve
             if isinstance(c, DB.Arc) == bent and same_ends([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))], ends):
                 line.LineStyle = self.doc.GetElement(self.line_style(name))
+                if name and name_of(line.LineStyle) != name:
+                    raise BuildError(u"Revit said nothing, but kept the line on %s." % name_of(line.LineStyle))
                 return
         raise BuildError(u"Its sketch gives no line for it.")
 
@@ -1039,7 +1062,7 @@ class Build(object):
         that Revit offers for that."""
         offered = [self.doc.GetElement(i) for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc)]
         if name:
-            style = self.sub[name].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            style = self.outline_styles.get(name, self.sub[name]).GetGraphicsStyle(DB.GraphicsStyleType.Projection)
             if style is None:
                 raise BuildError(u"Revit gives no line style for %s." % name)
             hit = [s for s in offered if s.Id == style.Id] or [s for s in offered if name_of(s) == name]
@@ -1093,6 +1116,11 @@ class Build(object):
             else:
                 line = self.make.NewDetailCurve(self.plan, curve)
                 line.LineStyle = style
+                now = line.LineStyle
+                if now is None or name_of(now) != l["subcategory"]:
+                    self.refused.append({"call": l["name"] + u", line", "line": None, "step": self.step,
+                                         "error": u"Revit took %s without a word, but reads %s." % (l["subcategory"], u"nothing" if now is None else name_of(now)),
+                                         "why": u"Select '%s' and set its Subcategory to %s in Properties" % (l["name"], l["subcategory"])})
             self.lines[l["name"]] = (l, line)
         self.start(7, u"measuring the new lines")
         self.doc.Regenerate()
@@ -1351,6 +1379,7 @@ class Build(object):
                         ends = points[i], points[(i + 1) % len(points)]
                         self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_edge(edges, ends, side))
             self.hold_ends(f, shape, region, edges)
+            refused = len(self.refused)
             self.draw_outline(f, shape, region)
             after, drawn = -1, []
             try:                                     # only to learn from: the locks are in
@@ -1363,6 +1392,12 @@ class Build(object):
             if f.get("subcategory"):
                 self.outlines.append(u"%s, drawn as %s" % (f["name"], u", ".join(sorted(set(
                     u"nothing" if s is None else name_of(s) for s in drawn))) or u"something Revit can't name"))
+            read = sorted(set(name_of(s) for s in drawn if s is not None))
+            lost = sorted(set(name for _, _, name in R.side_lines(f) if name and name not in read))
+            if lost and read and None not in drawn and len(self.refused) == refused:     # Revit raised nothing, and kept its own line
+                self.refused.append({"call": f["name"] + u", outline", "line": None, "step": self.step,
+                                     "error": u"Revit took %s without a word, but draws %s." % (u", ".join(lost), u", ".join(read)),
+                                     "why": OUTLINE_BY_HAND % (f["name"], u"its lines", u", ".join(lost))})
             self.note(u"Edges that can be locked", f["name"], after=after, before=len([e for e in edges if e[2] is not None]))
         for l, line in self.in_layer(self.lines, "lines"):
             self.start(8, l["name"])

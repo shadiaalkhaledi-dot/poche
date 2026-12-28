@@ -806,7 +806,18 @@ assert "Clip, side 4 keeps its line. Revit refused to hide it: " in report.as_te
 r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FilledRegion.SetLineStyleId" else None))[0]
 assert fine(r) and not r["refused"] and drawn_as(r) == {"Clip": "<Invisible lines>, Sample Cut", "Skin": "Sample Cut, Sample Swing"}, report.as_text(r)
 r = draw_lined(lambda sim: setattr(sim, "not_offered", "Sample Cut"))[0]
-assert fine(r) and not r["refused"] and [1 for m in r["log"] if "It offers: " in m["what"] and "<Invisible lines>" in m["what"]], report.as_text(r)
+assert fine(r) and drawn_as(r)["Skin"] == "<Thin Lines>, Sample Swing" and "It offers: <Invisible lines>, " in r["refused"][0]["error"], report.as_text(r)
+assert "kept the line on <Thin Lines>" in r["refused"][0]["error"] and r["result"] == "INCOMPLETE", report.as_text(r)
+# our name can't be made under Lines, as before 2026-12-28: a hand step, never a clean pass. The pens are the standards'
+r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "Category.GetCategory" else None))[0]
+assert fine(r) and r["result"] == "INCOMPLETE" and set(drawn_as(r)["Skin"].split(", ")) == {"<Thin Lines>"}, report.as_text(r)
+# Revit takes every line without a word and keeps its own: each one is a hand step
+r = draw_lined(lambda sim: setattr(sim, "silent_lines", True))[0]
+assert fine(r) and r["result"] == "INCOMPLETE" and any("without a word, but draws <Thin Lines>" in x["error"] or "kept the line on" in x["error"] for x in r["refused"]), report.as_text(r)
+r = draw_fills(lambda sim: setattr(sim, "silent_lines", True))
+assert fine(r) and [x for x in r["refused"] if x["call"] == "Leaf Swing, line" and "set its Subcategory to" in x["why"]], report.as_text(r)
+pens = lambda s, name: [(c.pens["Projection"], tuple(c.color), c.pattern) for c in s.categories.values() if c.name == name]
+assert len(pens(state, "Sample Cut")) == 2 and len(set(pens(state, "Sample Cut"))) == 1, pens(state, "Sample Cut")
 r = draw_lined(lambda sim: (setattr(sim, "not_offered", "Sample Cut"), setattr(sim, "one_outline", True)))[0]
 assert fine(r) and "pick its lines and give it the line style Sample Cut" in r["refused"][0]["why"], report.as_text(r)
 print("OUTLINES PASSED")

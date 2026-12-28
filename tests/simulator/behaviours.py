@@ -1169,6 +1169,10 @@ def _(sim, e, style):
         sim.note("whether one side of a fill can have its own line style", "The first fill with one shows it. Look at the side")
         if sim.one_outline:
             sim.fail("InvalidOperationException", "No.")
+        if style._id not in [i._id for i in offered(sim)]:
+            return                                   # Revit raised nothing, and the outline stayed <Thin Lines> (2026-12-28)
+    if sim.silent_lines:
+        return
     sim.rec(e).style = style._id
 
 
@@ -1199,7 +1203,8 @@ def new_region(sim, tid, view, loops):
     rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
     for k, loop in enumerate(rec.loops):
         for i, mid in enumerate(loop["mid"]):
-            line = sim.state.add(Rec("DetailLine" if mid is None else "DetailArc", owner=rec.id, loop=k, side=i, settings={}))
+            line = sim.state.add(Rec("DetailLine" if mid is None else "DetailArc", owner=rec.id, loop=k, side=i, settings={},
+                                     style=[r.id for r in sim.state.all("GraphicsStyle") if r.name == "<Thin Lines>"][0]))
             sim.state.elements[rec.sketch].arcs.append(line.id)
     return out
 
@@ -1218,15 +1223,23 @@ def _(sim, r):
 
 @rule("call", "FilledRegion.GetValidLineStyleIdsForFilledRegion", label="reference")
 def _(sim, o, doc):
-    """an empty template offers its own lines and Revit's invisible ones."""
-    return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and not (
+    return offered(sim)
+
+
+def offered(sim):
+    """the names under Lines, and Revit's invisible ones. Not the family's own subcategories (seen on 2026-12-28)."""
+    under = lambda r: sim.state.categories[r.category].parent
+    return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and (
+        r.name == "<Invisible lines>" or under(r) and sim.state.categories[under(r)].builtin == "OST_Lines") and not (
         sim.no_invisible and r.name == "<Invisible lines>" or r.name == sim.not_offered)]
 
 
 @rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)
 def _(sim, r, i):
-    if sim.state.elements[i._id].cls != "GraphicsStyle":
+    if i._id not in [k._id for k in offered(sim)]:
         sim.fail("ArgumentException", "lineStyleId is not a valid line style Id for a filled region.")
+    if sim.silent_lines:
+        return
     rec = sim.rec(r)
     rec.style = i._id
     for line in fill_lines(sim, rec.id):
@@ -1422,6 +1435,11 @@ def _(sim, o, key):
         if r.parent is None and key in (r.name, r.builtin) or str(key) == r.builtin:
             return category(sim, k)
     raise NotKnown("the category %s" % key)
+
+
+@rule("call", "Category.GetCategory", label="reference")
+def _(sim, o, doc, key):
+    return next((category(sim, k) for k, r in sim.state.categories.items() if str(key).split(".")[-1] == r.builtin), None)
 
 
 @rule("call", "Categories.NewSubcategory", label="reference", edits=True)
@@ -2162,6 +2180,7 @@ def new_state(template):
     for sub in template["subcategories"]:
         add_category(s, sub["name"], s.family_category, None, sub["pens"], sub["color"], patterns.get(sub["pattern"], -3000010))
     lines = add_category(s, "Lines", None, "OST_Lines")
+    s.add(Rec("GraphicsStyle", name="<Thin Lines>", kind="Projection", category=add_category(s, "<Thin Lines>", lines)))
     s.add(Rec("GraphicsStyle", name="<Invisible lines>", kind="Projection",
               category=add_category(s, "<Invisible lines>", None, "OST_InvisibleLines")))
     for f in template["fill_patterns"]:
