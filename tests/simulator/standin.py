@@ -295,6 +295,7 @@ class Sim(object):
         self.grid_turn = 1                  # what Revit makes of the angle of a hatch, as a factor
         self.one_outline = False            # True = a single side of a fill can't have its own line style
         self.not_offered = None             # a line name that Revit doesn't offer for the outline of a fill
+        self.each_set = False               # True = Revit draws the family at every value that is set, and refuses one it can't
         self.silent_lines = False           # True = Revit takes a line style without a word, and keeps its own
         self.no_invisible = False           # True = a fill can't have an invisible border
         self.no_edges = None                # "ever" or "border" = a fill gives nothing to lock, or not once its border is set

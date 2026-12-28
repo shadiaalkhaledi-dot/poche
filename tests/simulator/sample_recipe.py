@@ -299,6 +299,28 @@ def outlined_drawing():
     return r
 
 
+def round_tube():
+    """a square tube as one fill, with corners that are round outside and inside. Their radii follow the wall."""
+    r = outlined_drawing()
+    tube = r["families"][0]
+    r.update(id="sample-round-tube", main=tube["name"], families=[tube])
+    tube["parameters"].append(param("Corner Formula", group="Other", formula="Square Wall * 2"))
+    tube["planes"] += [{"name": "Corner" + end, "axis": axis, "from": "Square" + end, "direction": way, "distance": "Corner Formula"}
+                       for end, axis, way in (("_Left", "X", 1), ("_Right", "X", -1), ("_Front", "Y", 1), ("_Back", "Y", -1))]
+    spot = lambda x, y: {"x": x, "y": y}
+    turn = lambda x, y: {"arc": {"about": spot("Corner" + x, "Corner" + y)}}
+
+    def ring(a):
+        return [spot("Corner_Left", a + "_Front"), dict(spot("Corner_Right", a + "_Front"), **turn("_Right", "_Front")),
+                spot(a + "_Right", "Corner_Front"), dict(spot(a + "_Right", "Corner_Back"), **turn("_Right", "_Back")),
+                spot("Corner_Right", a + "_Back"), dict(spot("Corner_Left", a + "_Back"), **turn("_Left", "_Back")),
+                spot(a + "_Left", "Corner_Back"), dict(spot(a + "_Left", "Corner_Front"), **turn("_Left", "_Front"))]
+    tube["fills"][0].update(outline=ring("Square"), holes=[ring("Inner")])
+    used = ("Square Size", "Square Wall")
+    r["sizes"] = dict((k, v) for k, v in r["sizes"].items() if k in used)
+    return r
+
+
 def door():
     """a leaf in a wall. The template brings the wall, its opening and the planes at the opening's sides."""
     leaf = {"name": "DOR_Sample Leaf", "kind": "3d", "category": "Doors", "template": "Metric Generic Model.rft",

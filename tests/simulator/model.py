@@ -535,6 +535,8 @@ def follow(state, note):
                 if abs(loop["v"][i][axis] - pos) > TOL:
                     loop["v"][i][axis] = pos
                     rec.moved = True
+        elif b[0] == "centre" and rec.cls == "DetailArc":    # one side of a fill: its middle is worked out after its ends
+            rounds.setdefault((rec.owner, rec.loop, rec.side), {})[axis] = pos
         elif b[0] == "centre":                       # a circle moves whole
             if b[2] is None and rec.mid is not None:         # an arc held by its ends as well: its middle is worked out after
                 arcs.setdefault(rec.id, (list(rec.a), list(rec.b), list(rec.mid)))
@@ -570,7 +572,7 @@ def follow(state, note):
                 if mid is not None:                          # the arc in a fill, as a drawn one
                     j = (i + 1) % len(loop["v"])
                     arc = Rec("DetailArc", a=loop["v"][i], b=loop["v"][j], mid=mid, view_n=rec.n)
-                    bend_again(state, arc, (was["v"][i], was["v"][j], was["mid"][i]), note)
+                    bend_again(state, arc, (was["v"][i], was["v"][j], was["mid"][i]), note, rounds.get((rec.id, k, i)))
                     loop["mid"][i] = arc.mid
     for eid, corners_held in held.items():
         rec = state.elements[eid]
@@ -588,9 +590,12 @@ def follow(state, note):
                  "Lock every side, or nest the part and move it whole. Otherwise the first build shows it")
 
 
-def centre_now(rec, loop):
-    """the centre of a circle: a drawn one, or a loop of a solid."""
-    if loop is None:
+def centre_now(rec, loop, state=None):
+    """the centre of a circle: a drawn one, a loop of a solid, or the arc of one side of a fill."""
+    if loop is None and rec.cls == "DetailArc":
+        side = state.elements[rec.owner].loops[rec.loop]
+        a, b, mid = side["v"][rec.side], side["v"][(rec.side + 1) % len(side["v"])], side["mid"][rec.side]
+    elif loop is None:
         a, mid, b = rec.circle[:3] if rec.circle else (rec.a, rec.mid, rec.b)
     else:
         a, b, mid = rec.loops[loop]["v"][0], rec.loops[loop]["v"][1], rec.loops[loop]["mid"][0]

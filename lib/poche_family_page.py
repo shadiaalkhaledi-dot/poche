@@ -40,6 +40,8 @@ def numbered(title, lines):
 def tick_list(r):
     """the parameters whose Lock box in Family Types is to be ticked, one on a line, or a line that says not yet."""
     groups = report.to_tick(r)
+    if report.none_to_tick(r):
+        return card(u"Parameters to lock", row(u"&bull;", ui.esc(report.NONE_TO_LOCK)))
     if not groups:
         return card(u"Parameters to lock", row(u"&bull;", ui.esc(report.NOT_YET))) if r["result"] != report.PASSED and not r.get("look") else u""
     box = u'<span style="display:inline-block;width:11px;height:11px;border:1px solid #1b2430;margin-top:5px"></span>'

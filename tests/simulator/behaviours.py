@@ -3,6 +3,7 @@
 Error texts are Revit's own words only where a real run showed them. The rest are ours.
 
 edits=True means Revit needs an open transaction for it (that part is from the reference)."""
+import copy
 import math
 import os
 import sys
@@ -31,6 +32,7 @@ CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 SKETCHED = ("ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
+            "DetailArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
@@ -603,6 +605,8 @@ def _(sim, e, key):
 @rule("call", "Element.LookupParameter", label="reference")
 def _(sim, e, name):
     rec = sim.rec(e)
+    if name == "Subcategory" and rec.cls in ("DetailLine", "DetailArc"):
+        return None                                  # nobody has read it on a line in a fill's sketch yet
     if rec.cls not in ("FamilyInstance", "FamilySymbol"):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
     on_type = rec.cls == "FamilySymbol"
@@ -962,7 +966,7 @@ def _(sim, o, view, a, b):
                  "The first build of a family without nested parts asks Revit")
         centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
         other = M.where(sim.state, plane)
-        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2])[other[0]])] if other else [None, None]
+        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2], sim.state)[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
@@ -1069,6 +1073,10 @@ def _(sim, e):
         if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")):
             return None
         return sim.make("Reference", _ref=("centre", rec.id, None))
+    if rec.cls == "DetailArc":                       # one side of a fill
+        sim.note("whether an arc in a fill's sketch gives its centre to a script, and whether a lock there holds",
+                 "The first fill with an arc round a point shows it")
+        return None if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")) else sim.make("Reference", _ref=("centre", rec.id, None))
     if rec.cls != "ModelArc":
         raise NotKnown("the centre of a %s" % rec.cls)
     sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
@@ -1232,6 +1240,9 @@ def offered(sim):
     return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and (
         r.name == "<Invisible lines>" or under(r) and sim.state.categories[under(r)].builtin == "OST_Lines") and not (
         sim.no_invisible and r.name == "<Invisible lines>" or r.name == sim.not_offered)]
+
+
+rule("call", "CurveElement.GetLineStyleIds", label="reference")(lambda sim, e: offered(sim))
 
 
 @rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)
@@ -1755,10 +1766,19 @@ def _(sim, fm, p, v):
         sim.fail("ArgumentException", "The value is the wrong kind for this parameter.")
     if q.kind == "yesno" and v not in (0, 1):
         sim.fail("ArgumentOutOfRangeException", "The value is out of range.")
-    sim.state.values[sim.state.current][q.id] = v
+    now = sim.state.values[sim.state.current]
+    was = now.get(q.id)
+    now[q.id] = v
     sim.state.unset.discard(q.id)
     sim.state.stale = True
     recalculate(sim)
+    if sim.each_set and was is not None:
+        try:
+            M.regenerate(copy.deepcopy(sim.state), sim.note)
+        except M.SizeError as ex:
+            now[q.id] = was
+            recalculate(sim)
+            sim.fail("InvalidOperationException", str(ex), "a size that breaks")
 
 
 def recalculate(sim):
