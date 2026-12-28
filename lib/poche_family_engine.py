@@ -2576,13 +2576,14 @@ class Build(object):
                 finally:
                     trial.RollBack()
         for n, part in [x for x in self.in_order(self.nested, "nested") if x[0].get("swap")]:
-            try:                                     # nice to know: the tests don't lean on it
+            try:                                     # nice to know: Revit said "nothing" for three tied parts (2026-12-26), so only a real swap shows it
                 p = self.fm.GetAssociatedFamilyParameter(part.get_Parameter(DB.BuiltInParameter.ELEM_TYPE_PARAM))
                 says = u"nothing" if p is None else p.Definition.Name
             except Exception as ex:
                 says = first_line(ex)
-            self.learned.append({"settles": u"whether a script can see that a part was tied by hand", "expected": n["swap"],
-                                 "asked": u"what the type of %s is tied to, according to Revit" % n["name"], "answer": says})
+            self.learned.append({"settles": u"whether a script can see that a part was tied by hand", "expected": None,
+                                 "asked": u"what the type of %s is tied to, according to Revit. It may say nothing for a part that is tied, and the tests show the "
+                                          u"real swap" % n["name"], "answer": says})
         return out
 
     def check_open(self, gone, rest):

@@ -1189,7 +1189,7 @@ assert (hand["parameter"], hand["families"], hand["parts"]) == ("Bracket Type", 
 text = report.as_text(one)
 assert text.index("TIE THE 2 PARTS TO BRACKET TYPE (1 STEP)") < text.index("FAMILY TYPE PARAMETERS, READ BACK") and "pick Bracket Type" in text, text
 assert not [q for q in one["learned"] if "be swapped" in q["settles"]], "the trial is left out: the build itself answers it"
-assert {"what the type of Bracket 1 is tied to, according to Revit": "Bracket Type"}.items() <= dict((q["asked"], q["answer"]) for q in two["learned"]).items()
+assert [q["answer"] for q in two["learned"] if "what the type of Bracket 1 is tied to" in q["asked"]] == ["nothing"] and "expected Bracket Type" not in report.as_text(two)
 # the second report can pass in Revit, the first one never
 as_revit = lambda r: report.make_report("revit", name, "", {}, r["break"], r["refused"], r["log"], r["cases"], locks=r["locks"], by_hand=r["by_hand"])["result"]
 assert (as_revit(one), as_revit(two)) == ("INCOMPLETE", "PASS")

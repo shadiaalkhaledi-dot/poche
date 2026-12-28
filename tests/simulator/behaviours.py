@@ -1900,6 +1900,8 @@ def _(sim, fm, p, f):
 
 @rule("call", "FamilyManager.GetAssociatedFamilyParameter", label="reference")
 def _(sim, fm, p):
+    if p._key == ("setting", "ELEM_TYPE_PARAM"):     # Revit gave nothing for three parts that a person had tied (2026-12-26)
+        return None
     pid = sim.state.assoc.get((p._eid, p._key))
     return pid and sim.make("FamilyParameter", _id=pid)
 
