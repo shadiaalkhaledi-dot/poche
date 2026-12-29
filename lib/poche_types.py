@@ -99,3 +99,74 @@ def file_name(model, stamp):
     """a safe file name. stamp: 2026-12-29 0905"""
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', u"_", model or u"model").strip(u" .")[:90] or u"model"
     return u"Types %s %s.json" % (safe, stamp)
+
+
+# ---- a rated name needs its listing ----
+RATED_NAME = re.compile(r"\d[a-z]?R\d(?![A-Za-z0-9])")      # the office's way: the name ends in R and a digit
+LISTING = re.compile(r"\bULC\W{0,3}(?:CAN\W{0,3})?[A-Z]{0,3}\W?\d", re.I)
+
+
+def no_listing(t):
+    """True when the name or mark says rated and no parameter of the type gives a ULC number. Only ever flagged: Poche
+    never fills one in."""
+    if not any(RATED_NAME.search(x or u"") for x in (t["name"], t.get("type_mark"))):
+        return False
+    texts = [t.get("fire_rating") or u""] + list(t.get("params", {}).values())
+    return not any(LISTING.search(x) for x in texts)
+
+
+# ---- bringing types from one project into another ----
+def _wall_ends(t):
+    return (t.get("function"), t.get("wraps_at_openings"), t.get("wraps_at_ends")) if t["group"] == u"Walls" else ()
+
+
+def differences(a, b):
+    """what is not the same between two types of one name, in words. Empty when they match."""
+    def layers(t):
+        return [(x["function"], x["material"], round(x["mm"], 1), x["core"], x["wraps"], x["variable"]) for x in t["layers"]]
+    out = []
+    if layers(a) != layers(b):
+        out.append(u"layers")
+    if _wall_ends(a) != _wall_ends(b):
+        out.append(u"function or wrapping")
+    if (a.get("fire_rating") or u"") != (b.get("fire_rating") or u""):
+        out.append(u"fire rating")
+    if (a.get("type_mark") or u"") != (b.get("type_mark") or u""):
+        out.append(u"type mark")
+    return out
+
+
+def _same_place(t):
+    return (t["group"], (t.get("family") or u"").lower(), t["name"].lower())
+
+
+def compare(theirs, ours):
+    """[(type, "new" | "same" | "different", [what differs])] for every type of the other project"""
+    here = dict((_same_place(t), t) for t in ours)
+    rows = []
+    for t in theirs:
+        mine = here.get(_same_place(t))
+        diff = differences(t, mine) if mine is not None else []
+        rows.append((t, u"new" if mine is None else u"different" if diff else u"same", diff))
+    return rows
+
+
+def materials_of(types):
+    return sorted(set(x["material"] for t in types for x in t["layers"] if x["material"]), key=natural)
+
+
+def checked(asked, now):
+    """after the copy: [(name, [what is wrong])] for each type asked for. now = this project's types, read again"""
+    here = dict((_same_place(t), t) for t in now)
+    rows = []
+    for t in asked:
+        mine = here.get(_same_place(t))
+        if mine is None:
+            rows.append((t["name"], [u"not found here under this name"]))
+            continue
+        wrong = [u"%s not the same" % x for x in differences(t, mine)]
+        lost = sorted(n for n in t["params"] if n not in mine["params"])
+        if lost:
+            wrong.append(u"this project has no value for: %s" % u", ".join(lost))
+        rows.append((t["name"], wrong))
+    return rows
