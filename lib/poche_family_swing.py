@@ -528,10 +528,17 @@ def put_in(doc, symbol, end, hide, folder, how, listen=None, where=u"revit"):
     try:
         out["text"] = report.save(r, folder, u"%s in %s %s %s" % (NAME, title, where, when.replace(":", "")))
         out["file"] = out["text"][:-4] + u".json"
+        with io.open(out["text"], "w", encoding="utf-8") as f:
+            f.write(u"\n".join(ours(report.all_lines(r))) + u"\n")
         say.done()
     except Exception as ex:
         out["problems"].append(u"The report could not be saved in %s (%s)." % (folder, ex))
     return out
+
+
+def ours(lines):
+    """a build's report also speaks of parameters to lock. This tool didn't look at those."""
+    return [l for l in lines if l != report.NONE_TO_LOCK]
 
 
 def headline(r):
@@ -564,4 +571,4 @@ def page(done):
         pages.card(u"Look at this", u"".join(pages.row(u"&bull;", esc(p)) for p in look)) if look else u"",
         pages.numbered(u"What to do now", done["steps"]),
         u'<div class="dt-label">Details &middot; click a line to open it</div><div class="dt-rows">%s</div>' % u"".join(
-            pages.fold(i, title, lines) for i, (title, lines) in enumerate(report.sections(r)))])
+            pages.fold(i, title, ours(lines)) for i, (title, lines) in enumerate(report.sections(r)))])

@@ -76,7 +76,7 @@ try:
         assert told(r)["the hinge is held to"] == ("Center (Left/Right)" if end == "start" else "Edge_Far") and told(r)["solids and parts hidden in plan"] == "4 of 4", told(r)
         assert [e.visibility["_IsShownInTopBottom"] or e.visibility["_IsShownInPlanRCPCut"] or not e.visibility.get("_IsShownInFrontBack", True) for e in state.all("Extrusion")] == [False, False]
         assert [i.settings["GEOM_VISIBILITY_PARAM"] for i in state.all("FamilyInstance") if not i.nested.flat] == [57406 - 18] * 2
-        assert "it followed every test" in page and "Look at this" not in page and "save the family" in page, page
+        assert "it followed every test" in page and "Nothing to lock" not in page and "Look at this" not in page and "save the family" in page, page
     # Revit won't mirror: the hand is flipped instead, or nothing stays
     r, page, state, _ = go("end", no_mirror=True, can_flip=True)
     assert r["result"] == "PASS" and "yes" in [v for k, v in told(r).items() if "hand flipped" in k], told(r)
