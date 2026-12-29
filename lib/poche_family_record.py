@@ -7,8 +7,9 @@ It reads the reports and looks for the files each time. Nobody keeps a list by h
     stands(recipe, reports, places)  the same for the families of one recipe, in the order they are built, with what is still to do
     next_step(recipe, rows)          the one thing to do now, or None when all are built and saved
 
-places = the folders to look in for the .rfa files, the ones inside them too. A family that was saved somewhere else counts as
-passed, and its file as not known.
+places = the folders to look in for the .rfa files, the ones inside them too. "Saved" is only said of the file that a report is about:
+the one the click saved itself, or the one the family was built in (own_file), saved after the report. A family that was saved
+anywhere else counts as passed, and its file as not known.
 
 It also moves Revit's own backups (Name.0001.rfa) out of the folders with parts, so none is loaded by mistake: see tidy().
 """
@@ -77,17 +78,35 @@ def files_in(places):
     return out
 
 
-def file_of(one, files):
-    """(path or None, sure). Sure = it is the file that this report is about: the click saved it there, or a person saved it after the report."""
+def own_file(r):
+    """the file this family was built in, or None: a new family that had no file yet, or a report from before Poch\u00e9 wrote it down."""
+    path = r.get("family_file")
+    return os.path.normpath(os.path.expanduser(path)) if path else None
+
+
+def for_report(path):
+    """a path as a report names it: without the person's own folder."""
+    own = os.path.expanduser(u"~")
+    return u"~" + path[len(own):] if path.lower().startswith(own.lower() + os.sep) else path
+
+
+def file_of(one, files, every=()):
+    """(path or None, sure). Sure = it is the file that this report is about: the click saved it there, or a person saved the family it was
+    built in after the report. every = all reports: a file that was saved after a later build in the same family is that one's."""
     r, folder, kept, at = one
+    own = own_file(r) if folder is None else None
+    if own and os.path.isfile(own):
+        saved = os.path.getmtime(own)
+        later = [o for o in every if o[1] is None and o[0]["job"] == r["job"] and own_file(o[0]) == own and at < o[3] <= saved]
+        if at <= saved and not later:
+            return own, True
     paths = files.get((r["job"] + u".rfa").lower(), [])
     mine = [p for p in paths if kept and os.path.basename(os.path.dirname(p)) == folder]
     if mine:
         return mine[0], True
     if not paths:
         return None, False
-    newest = max(paths, key=os.path.getmtime)
-    return newest, folder is None and os.path.getmtime(newest) >= at
+    return max(paths, key=os.path.getmtime), False
 
 
 def left(r):
@@ -100,9 +119,9 @@ def left(r):
     return not r.get("refused") or bool(run.left_open(dict(r, refused=[x for x in r["refused"] if not x.get("why")])))
 
 
-def told(one, files):
+def told(one, files, every=()):
     r = one[0]
-    path, sure = file_of(one, files)
+    path, sure = file_of(one, files, every)
     tested = [c for c in r.get("cases") or [] if not c.get("skipped")]
     return {"recipe": r["recipe"].get("id"), "version": r["recipe"].get("version"), "group": r["recipe"].get("detail"), "part": r["recipe"].get("part"),
             "whole": r["recipe"].get("whole"), "result": r["result"], "when": r["when"], "where": r["where"], "engine": engine_of(r) or None,
@@ -114,10 +133,10 @@ def record(reports, places):
     """{family: {"recipe", "version", "group", "part", "whole", "result", "when", "where", "engine", "code", "sizes": [passed, tested],
     "file", "saved", "saved_when", "left"}} from the newest report of each family. None = not known. "saved" = the file is the one the report is
     about. Without it the file has the family's name, and may be an older one. "left": see left()."""
-    files, out = files_in(places), {}
-    for one in reports_in(reports):
+    files, every, out = files_in(places), reports_in(reports), {}
+    for one in every:
         if one[0]["job"] not in out:
-            out[one[0]["job"]] = told(one, files)
+            out[one[0]["job"]] = told(one, files, every)
     return out
 
 
@@ -136,13 +155,13 @@ def stands(recipe, reports, places):
         now, older = [one for one in mine if same(one, part)], [one for one in mine if same(one, part, 0) and left(one[0]) is False]
         row = {"family": f["name"], "state": OTHER if mine else TO_DO, "small": not R.needs(f)}
         good = [one for one in now if left(one[0]) is False]
-        kept = [one for one in good if file_of(one, files)[1]]
+        kept = [one for one in good if file_of(one, files, every)[1]]
         if kept or good:                             # a later try that went wrong doesn't spoil the file that passed
-            row.update(told((kept or good)[0], files), state=SAVED if kept else PASSED)
+            row.update(told((kept or good)[0], files, every), state=SAVED if kept else PASSED)
         elif now:
-            row.update(told(now[0], files), state=STEP if left(now[0][0]) else WRONG)
+            row.update(told(now[0], files, every), state=STEP if left(now[0][0]) else WRONG)
         elif older:
-            row.update(told(older[0], files), state=OLDER)
+            row.update(told(older[0], files, every), state=OLDER)
         rows.append(row)
     fine = [r["family"] for r in rows if r["state"] in (SAVED, PASSED)]
     for r in rows:                                   # from an older Poch\u00e9, but what holds it has passed since: nothing to do

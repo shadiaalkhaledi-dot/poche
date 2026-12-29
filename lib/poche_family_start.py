@@ -3,7 +3,7 @@
 
     start(app, ui_app, template, path, flat)   a new family from this template, at Fine, saved at path and opened on screen
     picture(doc, folder)                       the view that is open, at Fine, as a .png. (path or None, why not)
-    one_file(report, picture, parts)           puts the picture and the small parts' reports into the report itself
+    one_file(report, picture, parts, own)      puts the picture, the small parts' reports and the family's own path into the report itself
 
 The parts are still loaded by a person. No family is ever loaded from here.
 
@@ -21,6 +21,7 @@ import tempfile
 
 from Autodesk.Revit import DB
 
+import poche_family_record as known
 import poche_family_report as report
 
 SCALE = 5                                            # 1 : 5 for a detail. Revit's own list goes by whole numbers
@@ -46,7 +47,10 @@ def start(app, ui_app, template, path, flat):
             for v in DB.FilteredElementCollector(doc).OfClass(DB.View):
                 to_fine(v)
                 if flat and not v.IsTemplate and v.ViewType == DB.ViewType.FloorPlan:
-                    v.Scale = SCALE
+                    try:
+                        v.Scale = SCALE
+                    except Exception:                # only the size of the text on screen: Fine and the rest still count
+                        continue
             change.Commit()
         finally:
             if change.HasStarted() and not change.HasEnded():
@@ -99,8 +103,9 @@ def picture(doc, folder):
         return None, u"%s" % ex
 
 
-def one_file(path, image=None, parts=None):
-    """add a picture and the report of the small parts to a saved report. The report itself doesn't change."""
+def one_file(path, image=None, parts=None, own=None):
+    """add a picture, the report of the small parts and the family's own file to a saved report. What it says doesn't change, and it stays
+    whole when the writing goes wrong half way."""
     with io.open(path, encoding="utf-8") as f:
         r = json.load(f)
     if image:
@@ -109,9 +114,17 @@ def one_file(path, image=None, parts=None):
     if parts:
         with io.open(parts, encoding="utf-8") as f:
             r["parts_report"] = json.load(f)
-    text = report.as_json(r)
-    with io.open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    if own:
+        r["family_file"] = known.for_report(own)
+    text, beside = report.as_json(r), path + u".new"
+    try:
+        with io.open(beside, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.remove(path)                              # Windows doesn't rename over a file that is there
+        os.rename(beside, path)
+    finally:
+        if os.path.isfile(beside) and os.path.isfile(path):
+            os.remove(beside)
 
 
 def set_report(folder, recipe):
@@ -129,7 +142,7 @@ def to_send(doc, done, recipe, reports):
     try:
         image, why = picture(doc, work)
         parts = set_report(reports, recipe)
-        one_file(done["file"], image, parts)
+        one_file(done["file"], image, parts, doc.PathName)
         held = ([u"a picture of the open view"] if image else []) + ([u"the report of the small parts"] if parts else [])
         if not image:
             done["problems"].append(u"There is no picture in the report (%s). Send a screenshot with it." % why)
