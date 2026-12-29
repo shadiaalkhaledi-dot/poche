@@ -15,6 +15,7 @@ FT = 1 / 304.8
 assert sorted([u"W10", u"W2", u"w1", u"A"], key=T.natural) == [u"A", u"w1", u"W2", u"W10"]
 assert T.layer_words({"mm": 15.9, "material": u"Board"}) == u"15.9 Board"
 assert T.layer_words({"mm": 0, "material": None}) == u"membrane (by category)"
+assert T.function_words({"function": u"Finish2"}) == u"Finish 2" and T.function_words({"function": u"Structure", "core": True}) == u"Structure, core"
 assert T.file_name(u'A/B: "x"', u"1") == u"Types A_B_ _x_ 1.json" and T.file_name(u"", u"1") == u"Types model 1.json"
 
 
@@ -188,6 +189,8 @@ try:
     assert T.totals(got) == [(u"Walls", 3, 2), (u"Ceilings", 1, 1)]
     page = PAGES[0]
     assert u"Unused &lt;x&gt;" in page and u"15.9 Board \u00e9" in page and u"rating 1 HR" in page and u"Odd one" in page
+    for left, text in ((u"Finish 1", u"15.9 Board \u00e9"), (u"Structure, core", u"92 Stud"), (u"Wall function", u"Interior"), (u"Note", u"abc")):
+        assert u">%s</span>%s</div>" % (left, text) in page, left
     assert page.index(u"P2 \u00e9</div>") < page.index(u"Unused"), "used ones first"
     assert u"Other: 1 walls" in page and files[0] in page and files[0] in OPENED[-1][1]
     if os.environ.get("POCHE_KEEP_PAGE"):

@@ -45,6 +45,21 @@ def layer_words(layer):
     return u"%s %s" % (number(w) if w else u"membrane", layer.get("material") or u"(by category)")
 
 
+def function_words(layer):
+    """Finish2 -> Finish 2, with "core" beside it when the layer is in the core"""
+    words = re.sub(r"(\d)$", r" \1", layer.get("function") or u"")
+    return words + (u", core" if layer.get("core") else u"")
+
+
+def inside(t):
+    """what opens under a type: [(left word, text)], its layers from the outside in (or the top down), then the rest"""
+    rows = [(function_words(x), layer_words(x)) for x in t.get("layers", [])]
+    rows += [(u"Stacked", u"%s, %s mm high" % (x["type"], number(x["height"]))) for x in t.get("stack", [])]
+    if t.get("function"):
+        rows.append((u"Wall function", t["function"]))
+    return rows + [(k, t["params"][k]) for k in sorted(t.get("params", {}), key=natural)]
+
+
 def meta(t):
     """the grey line under a type: width, layers, rating"""
     parts = []

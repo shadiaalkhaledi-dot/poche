@@ -42,8 +42,7 @@ FOLD = (u' onclick="var n=document.getElementById(\'%s\');if(n){n.style.display=
 
 
 def row(i, t):
-    inside = [(u"", T.layer_words(x)) for x in t["layers"]] + [(u"", u"%s, %s mm high" % (x["type"], T.number(x["height"])))
-                                                              for x in t.get("stack", [])]
+    inside = T.inside(t)
     fold = u"t%d" % i
     html = (u'<div class="dt-row"%s><div class="dt-chev">%s</div><div class="dt-main"><div class="dt-title" '
             u'style="text-transform:none;letter-spacing:.02em">%s</div><div class="dt-meta">%s</div></div>'
@@ -52,7 +51,9 @@ def row(i, t):
                ui.dot("attention" if t["problems"] else "ok" if T.count(t) else "none"), ui.esc(T.used_words(t))))
     if inside:
         html += u'<div class="dt-sheets" id="%s" style="display:none">%s</div>' % (
-            fold, u"".join(u'<div class="dt-sheet">%s</div>' % ui.esc(x) for _, x in inside))
+            fold, u"".join(
+                u'<div class="dt-sheet"><span style="display:inline-block;width:190px;color:#8A8E95">%s</span>%s</div>'
+                % (ui.esc(k), ui.esc(x)) for k, x in inside))
     return html
 
 
@@ -67,7 +68,7 @@ html.append(ui.stats([(n, g, None) for g, n, _ in sums]))
 html.append(label(u"Your file") + u'<div class="dt-card"><div class="dt-pre">%s</div></div>' % ui.esc(path))
 i = 0
 for g, n, used in sums:
-    html.append(label(u"%s \u00b7 %d of %d used \u00b7 click one to see its layers" % (g, used, n)))
+    html.append(label(u"%s \u00b7 %d of %d used \u00b7 click one to see its layers and settings" % (g, used, n)))
     mine = T.ordered(data["types"], g)
     rows = []
     for t in mine:
