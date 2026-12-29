@@ -45,13 +45,19 @@ assert run["sheets"][0].get("norm") is None                                 # th
 run, ex = fresh()
 for r in ex["revisions"]: r["issued"] = False
 res = I.check(run, ex, 3, S.SET)
-assert "A1.1.02" not in leads(res, "clouds") and res["notes"]["clouds"][0].startswith("3 clouds on these sheets are")
+assert res["part"] == ["clouds", "number"] and "A1.1.02" not in leads(res, "clouds") and res["notes"]["clouds"][0].startswith("3 clouds on these sheets are")
+ex2 = dict(ex, clouds=[c for c in ex["clouds"] if c["seq"] != 3], views=[])
+assert "right revision, tagged" not in I.page(I.check(run, ex2, 3, S.SET))      # can't tell, so never "Clear"
 # hidden revision, no set picked, set deleted sheets
 ex["revisions"][2]["visibility"] = "Hidden"
 res = I.check(run, ex, 3, None)
 assert leads(res, "clouds")[0] == "All" and not res["found"]["set"] and not res["found"]["rev"] and res["notes"]["set"]
 run["models"][0]["print_sets"]["GONE"] = ["u-deleted"]
 assert I.check(run, ex, 3, "GONE")["issue"]["in_set"] == 0
+# clouds on another revision that is hidden don't print
+run, ex = fresh()
+ex["revisions"][1]["visibility"] = "Hidden"
+assert "A1.1.02" not in leads(I.check(run, ex, 3, S.SET), "clouds")
 # a working number is skipped, unless it goes out in this issue; two spellings of one number clash
 run, ex = fresh()
 run["sheets"] += [S.sheet("ZZZ", "Other", model="link"), S.sheet("A1.01.01", "Twin")]
@@ -69,7 +75,7 @@ ph = S.sheet("A7.1.01", "Later", 3); ph["placeholder"] = True
 run["sheets"].append(ph)
 assert "A7.1.01" not in leads(I.check(run, ex, 3, S.SET), "set")
 
-for n in ("Section 12", "Elevation 1 - a", "Callout of Level 1", "Level 1 Copy 1", "CD_PK3_PLAN", "PK5.3 - PLAN", "3D View 2",
+for n in ("Section 12", "Elevation 1 - a", "Callout of Level 1", "Level 1 Copy 1", "CD_PK3_PLAN", "PK5.3 - PLAN", "3D View 2", "{3D}",
           "Level 1 - Dependent 2"):
     assert I.working_name(n), n
 for n in ("LEVEL 1 FLOOR PLAN", "SECTION THROUGH LOBBY", "DETAIL AT SILL", "NORTH ELEVATION", "VIEW FROM PLAZA"):
@@ -98,6 +104,7 @@ class Par(object):
     def __init__(s, v): s.v = v
     def AsString(s): return s.v
     def AsValueString(s): return s.v
+    def AsInteger(s): return {"No": 0, "Nein": 0, "Yes": 1}[s.v]
 import collections
 els = collections.OrderedDict()                # IronPython dicts keep no order
 def el(cls, i, **kw):
@@ -133,7 +140,7 @@ import poche_issuecheck_revit as RD  # noqa: E402
 vis = Obj(ToString=lambda: "CloudAndTagVisible")
 for i, per in ((1, False), (2, True)):
     el(RevApi, i, SequenceNumber=i, RevisionDate=None, Description="R%d" % i, Issued=False, Visibility=vis, per_sheet=per)
-el(PType, 50, get_Parameter=lambda b: Par("No")); el(PType, 51, get_Parameter=lambda b: Par("Yes"))
+el(PType, 50, get_Parameter=lambda b: Par("Nein")); el(PType, 51, get_Parameter=lambda b: Par("Yes"))
 for i, vt in ((20, "Section"), (21, "Legend"), (22, "FloorPlan")):
     el(View, i, Name="View %d" % i, ViewType=vt, get_Parameter=lambda b: Par(None))
 el(Port, 30, ViewId=EID(20), typ=51); el(Port, 31, ViewId=EID(21), typ=51); el(Port, 32, ViewId=EID(22), typ=50)

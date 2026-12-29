@@ -89,7 +89,7 @@ def set_rows(run, seq):
 # ---- views without a title --------------------------------------------------------------------
 # Names Revit makes by itself, and copies.
 DEFAULT_NAMES = re.compile(r"^(section|elevation|detail|drafting|view|3d view)[\s:]*(\d+[a-z]?( - [a-z])?)?$"
-                           r"|^(plan )?callout of\b|\bcopy( \d+)?$|- dependent", re.I)
+                           r"|^\{|^(plan )?callout of\b|\bcopy( \d+)?$|- dependent", re.I)
 
 
 def working_name(name):
@@ -101,7 +101,7 @@ def working_name(name):
 
 # ---- the check ----------------------------------------------------------------------------------
 def check(run, extra, seq, set_name, ignore=None):
-    """{"issue": {...}, "found": {check key: [row]}, "notes": {check key: [text]}, "total": n}
+    """{"issue": {...}, "found": {check key: [row]}, "notes": {check key: [text]}, "part": [check key], "total": n}
     row = {"level": "blocked"/"attention", "lead": text, "id": element id or None, "name", "why"}"""
     revs = dict((r[u"seq"], r) for r in extra[u"revisions"])
     rev = revs[seq]
@@ -113,6 +113,7 @@ def check(run, extra, seq, set_name, ignore=None):
     issue = in_set | has_rev
     found = dict((c[0], []) for c in CHECKS)
     notes = dict((c[0], []) for c in CHECKS)
+    part = set()                       # checks that couldn't look at everything: never called Clear
     order = lambda uids: sorted(uids, key=lambda u: natural(by_uid[u][u"number"]))
 
     def add(kind, level, lead, eid, name, why):
@@ -125,6 +126,7 @@ def check(run, extra, seq, set_name, ignore=None):
     if set_name is None:
         notes[u"set"].append(u"Not checked: no print set was picked.")
         notes[u"rev"].append(u"Not checked: no print set was picked.")
+        part.update([u"set", u"rev"])
     else:
         for u in order(has_rev - in_set):
             n, e, name = on(by_uid[u])
@@ -151,7 +153,8 @@ def check(run, extra, seq, set_name, ignore=None):
                 why.append((u"attention", u"on a view that is on no sheet, so nobody will see %s"))
             elif not c.get(u"tagged"):
                 why.append((u"attention", u"with no revision tag"))
-        elif here and not (revs.get(c[u"seq"]) or {}).get(u"issued"):
+        elif here and not (revs.get(c[u"seq"]) or {}).get(u"issued") and \
+                (revs.get(c[u"seq"]) or {}).get(u"visibility") != u"Hidden":      # a hidden revision doesn't print
             if marks_issued:
                 other = revs.get(c[u"seq"])
                 why.append((u"blocked", u"on %s, which was never issued" % (rev_name(other) if other else u"another revision")))
@@ -175,6 +178,7 @@ def check(run, extra, seq, set_name, ignore=None):
             u"why": u"%d cloud%s %s." % (len(cs), s_(len(cs)), text)}))
     found[u"clouds"] = [r[2] for r in sorted(rows, key=lambda r: r[:2])]
     if unsure:
+        part.add(u"clouds")
         notes[u"clouds"].append(u"%d cloud%s on these sheets %s on another revision. No revision in this model is marked "
                                 u"Issued, so Poché can't tell old clouds from misplaced ones."
                                 % (unsure, s_(unsure), u"is" if unsure == 1 else u"are"))
@@ -220,11 +224,16 @@ def check(run, extra, seq, set_name, ignore=None):
             for o in others))
     away = [m[u"name"] for m in run[u"models"] if not m.get(u"loaded")]
     if away:
+        part.add(u"number")
         notes[u"number"].append(u"Not loaded, so not checked: %s." % u", ".join(away))
+
+    skipped = len(run[u"sheets"]) - len(kept[u"sheets"])
+    if skipped:
+        notes[u"number"].append(u"%d working sheet%s left out (Z…, XX… and numbers with no digits)." % (skipped, s_(skipped)))
 
     return {u"issue": {u"revision": rev, u"set": set_name, u"sheets": len(issue), u"in_set": len(in_set),
                        u"with_rev": len(has_rev), u"links": len([m for m in run[u"models"][1:] if m.get(u"loaded")])},
-            u"found": found, u"notes": notes, u"total": sum(len(v) for v in found.values())}
+            u"found": found, u"notes": notes, u"part": sorted(part), u"total": sum(len(v) for v in found.values())}
 
 
 # ---- the page (Poché output window) -------------------------------------------------------------
@@ -250,7 +259,7 @@ def page(res, link=None):
         if len(rows) > MOST:
             h.append(u'<div class="dt-row"><div class="dt-main dt-meta">%d more like these: %s</div></div>' % (
                 len(rows) - MOST, ui.esc(u", ".join(r[u"lead"] for r in rows[MOST:]))))
-        if not rows and not any(t.startswith(u"Not checked") for t in notes):
+        if not rows and key not in res[u"part"]:
             h.append(u'<div class="dt-row"><div class="dt-main dt-meta">%s</div><div class="dt-right">%sClear</div></div>'
                      % (ui.esc(clean), ui.dot("ok")))
         for t in notes:

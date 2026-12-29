@@ -9,7 +9,7 @@ API used, checked against the Revit API 2025 reference (RevitAPI.xml, 2025.4, 29
   IndependentTag.GetTaggedLocalElementIds; BuiltInCategory.OST_RevisionCloudTags
   ViewSheet.GetAllViewports; Viewport.ViewId; BuiltInParameter.VIEW_DESCRIPTION ("Title on Sheet"),
     VIEWPORT_ATTR_SHOW_LABEL ("Show Title")
-Not proven in Revit yet: what Show Title reads as (AsValueString is taken to be "No" when the title is off).
+Not proven in Revit yet: what Show Title reads as (0, or the word "No", is taken as: the title is off).
 """
 from poche_names import name_of
 
@@ -64,7 +64,7 @@ def read_extra(doc):
             if tk not in shows:
                 vt = doc.GetElement(tid)
                 p = vt.get_Parameter(DB.BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL) if vt is not None else None
-                shows[tk] = p is None or _t(p.AsValueString()).strip().lower() != u"no"
+                shows[tk] = p is None or not (p.AsInteger() == 0 or _t(p.AsValueString()).strip().lower() == u"no")
             d = v.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             views.append({u"id": _k(v.Id), u"name": name_of(v), u"title": _t(d.AsString()) if d is not None else u"",
                           u"sheet": sh.UniqueId, u"shown": shows[tk]})
