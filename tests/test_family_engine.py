@@ -1648,7 +1648,7 @@ def in_revit(recipe, name):
 rules = R.load(build_family.STANDARDS)
 for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
     path, work = os.path.join(folder, f), tempfile.mkdtemp()
-    if [x for x in R.load(path)["families"] if R.own_planes(x) > 20]:
+    if R.load(path)["standards"] >= 2 and [x for x in R.load(path)["families"] if R.own_planes(x) > 20]:
         print("PROJECT RECIPE CLOSED, TOO MANY PLANES: " + f)
         continue
     try:

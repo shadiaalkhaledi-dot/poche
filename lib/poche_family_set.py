@@ -21,6 +21,8 @@ import poche_family_report as report
 import poche_family_run as run
 
 FORMAT = u"dlg-report-set/1"
+DRAWN_SINCE = 17                                     # the first engine that draws every part as this one does. Raise it with any
+                                                     # change to how a part is drawn, or an older one is taken for the same
 
 
 def small_parts(recipe):
@@ -49,9 +51,10 @@ def built_before(reports, recipe):
                 all_of = [(r, None)]
             for one, folder in all_of:
                 same = one["result"] == report.PASSED and one["recipe"].get("part") and one["recipe"]["part"] == prints.get(one["job"])
+                same = same and int(one["versions"].get("engine") or 0) >= DRAWN_SINCE
                 if same and one["when"] >= found.get(one["job"], one)["when"]:
                     found[one["job"]] = {"when": one["when"], "folder": folder}
-        except (EnvironmentError, ValueError, KeyError, TypeError):      # a file that isn't a report says nothing
+        except (EnvironmentError, ValueError, KeyError, TypeError, AttributeError):      # a file that isn't a report says nothing
             continue
     return found
 

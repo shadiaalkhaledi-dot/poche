@@ -22,6 +22,7 @@ job["standards"]["letters"] = LETTERS                # goes into the note for th
 
 import behaviours
 import calls
+import poche_family_recipe as R
 import poche_family_report as report
 import poche_family_run as run
 import standin
@@ -48,9 +49,11 @@ with open(job["button"], "rb") as f:
 reports, finished, notes = [], [], job["folder"] + "/check"
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(job["templates"][family["name"]])
-    for name, nested in finished:
+    inside = [x for x in finished if x[0] in R.needs(family)]
+    for name, nested in inside:
         behaviours.load_family(state, name, nested)
-        behaviours.load_family(state, name + " Two", nested)      # a second one to swap with, so that trial runs too
+    for name, nested in inside[:2]:                  # a second one to swap with, so that trial runs too. All of them would take hours
+        behaviours.load_family(state, name + " Two", nested)
     sim = Sim(call_list, state, "pyrevit")
     for key, value in job["revit"].items():
         setattr(sim, key, value)

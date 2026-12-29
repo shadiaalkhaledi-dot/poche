@@ -294,6 +294,7 @@ try:
     stay = {"home": tempfile.mkdtemp(dir=work)}
     there = os.path.join(stay["home"], "exchange", "families", "reports")
     put(there, "odd.json", [1])
+    put(there, "odder.json", dict(sets[0]["reports"][0], recipe=None))
     one, two, three = sets[0]["reports"]
     put(there, one["job"] + " v1 revit.json", one)
     put(there, two["job"] + " v1 revit.json", dict(two, recipe=dict((k, v) for k, v in two["recipe"].items() if k != "part")))
@@ -302,6 +303,9 @@ try:
     assert shown[2][1].startswith("1 of") and shown[3][0] == "Build 2 parts?" and made == {label: [n + ".rfa" for n in sorted(names[1:3])]}, (shown, made)
     assert "Load %s too, from where you saved it." % names[0] in page and "All 2 parts are built" in page and "pick DET_Sample Boards" in page, page
     drawn = R.part_print(many, many["families"][0])
+    put(there, one["job"] + " v1 revit.json", dict(one, versions=dict(one["versions"], engine="16")))      # another engine drew it
+    assert names[0] not in parts_of.built_before(there, many)
+    put(there, one["job"] + " v1 revit.json", one)
     for change in (lambda f, s: f["fills"][0].update(fill_type="Another"), lambda f, s: f["planes"][0].update(direction=-f["planes"][0]["direction"]),
                    lambda f, s: s[f["planes"][0]["distance"]].update(value=s[f["planes"][0]["distance"]]["value"] + 1)):
         other = copy.deepcopy(many)
