@@ -313,16 +313,24 @@ assert not r["break"] and again["result"] == "INCOMPLETE" and report.make_report
     dict(c, no_answers=False) for c in r["cases"]], locks=r["locks"])["result"] == "PASS"
 
 # one size of one type refused: every test still runs, so the report shows the rest too
-def one_size(sim):
-    seen = []
+def one_size(always):
+    def prepare(sim):
+        seen, first = [], []
 
-    def deny(member, args):
-        seen.append(member)
-        after = seen[len(seen) - seen[::-1].index("FamilyManager.NewType"):] if seen.count("FamilyManager.NewType") == 2 else []
-        return "No." if member == "FamilyManager.Set" and after.count(member) == 1 else None
-    sim.deny = deny
-r = with_revit(one_size, panel["name"], ((bracket["name"], finished),))
+        def deny(member, args):
+            seen.append(member)
+            if member != "FamilyManager.Set" or seen.count("FamilyManager.NewType") != 2:
+                return None
+            if not first:
+                first.append(str(args[0]))
+                return "No."
+            return "No." if always and str(args[0]) == first[0] else None
+        sim.deny = deny
+    return prepare
+r = with_revit(one_size(True), panel["name"], ((bracket["name"], finished),))
 assert r["result"] == "BROKE" and [x["step"] for x in r["refused"]] == ["types"] and len(r["cases"]) > 12, report.as_text(r)
+r = with_revit(one_size(False), panel["name"], ((bracket["name"], finished),))      # refused once only: set again after the others
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if m["what"].startswith("Set after the others")]) == 1, report.as_text(r)
 print("FORMULA READ BACK PASSED (kept, set again, dropped, dropped in silence, and not readable)")
 
 
