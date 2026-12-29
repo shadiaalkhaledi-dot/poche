@@ -236,7 +236,10 @@ def try_wall():
 def place_swing():
     """a loaded plan swing goes in the open leaf: placed, locked, linked and tested."""
     if swing.placed(doc):
-        stop(u"The swing is in already", u"This family has a plan swing. Delete it first if you want Poch\u00e9 to place it again.")
+        if D.confirm(u"The swing is in already", u"Poch\u00e9 can ask Revit whether the floor plan shows it. Nothing is changed. To place it again, delete it first.",
+                     yes=u"Check it", no=u"Close", eyebrow=u"Families", section=SEC):
+            show_swing(swing.check_it(doc, reports, u"Poche button"))
+        script.exit()
     try:
         leaf = swing.Leaf(doc)
         found = u"\n".join(u"%s from %s, now %g" % (word, p.Definition.Name, round(leaf.size(p), 2)) for word, p in (
@@ -262,14 +265,24 @@ def place_swing():
             near if end == swing.START else far, face, found))
     if how is None:
         script.exit()
-    done = swing.put_in(doc, types[which], end, how == u"hide", reports, u"Poche button", listen=listen.listen)
+    show_swing(swing.put_in(doc, types[which], end, how == u"hide", reports, u"Poche button", listen=listen.listen))
+    script.exit()
+
+
+def show_swing(done):
+    """bring the floor plan up, add its picture to the report, and show the page."""
+    try:
+        revit.uidoc.ActiveView = done["plan"]
+        revit.uidoc.RefreshActiveView()
+    except Exception:                                # the page says to open it
+        pass
+    start.to_send_picture(doc, done)
     out = script.get_output()
     ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
     out.print_html(swing.page(done))
     if done["file"] and D.confirm(u"The report is saved", swing.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
                                   detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
         open_folder(os.path.dirname(done["file"]))
-    script.exit()
 
 
 def open_folder(path):

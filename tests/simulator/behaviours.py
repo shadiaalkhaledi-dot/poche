@@ -618,10 +618,34 @@ rule("call", "Transaction.GetName", label="reference")(lambda sim, o: o._name)
 
 
 # ================================================================== finding things
+def shows(sim, rec):
+    """does a plan show it? sim.vanishes(state, record) = True for what a test takes away."""
+    if rec.cls not in SOLIDS + ("FamilyInstance", "ReferencePlane") or sim.vanishes and sim.vanishes(sim.state, rec):
+        return False
+    if rec.cls == "FamilyInstance" and not rec.nested.flat:
+        return bool(rec.settings.get("GEOM_VISIBILITY_PARAM", 57406) & 2)
+    return (getattr(rec, "visibility", None) or {}).get("_IsShownInTopBottom", True)
+
+
+rule("call", "Element.IsHidden", label="reference")(lambda sim, e, view: False)
+rule("call", "View.GetCategoryHidden", label="reference")(lambda sim, v, c: False)
+rule("call", "View.IsTemporaryHideIsolateActive", label="reference")(lambda sim, v: False)
+rule("get", "View.TemporaryViewModes", label="reference")(lambda sim, v: sim.make("TemporaryViewModes", _view=v))
+rule("get", "TemporaryViewModes.PreviewFamilyVisibility", label="reference")(lambda sim, m: sim.value("PreviewFamilyVisibilityMode", "Off"))
+rule("call", "ViewPlan.GetViewRange", label="reference")(lambda sim, v: sim.make("PlanViewRange", _view=v))
+rule("call", "PlanViewRange.GetOffset", label="reference")(lambda sim, r, plane: {"CutPlane": 1200 * M.MM, "TopClipPlane": 2300 * M.MM}.get(str(plane), 0.0))
+
+
 @rule("new", "FilteredElementCollector", label="revit")
 def _(sim, o, doc, *more):
+    if more and hasattr(more[0], "_id"):             # what one view shows. Only for a leaf with a swing: solids, parts and 2D parts in a plan
+        view = sim.state.elements[more[0]._id]
+        if view.cls != "ViewPlan" or view.kind not in ("FloorPlan", "CeilingPlan"):
+            raise NotKnown("what a %s shows" % view.name)
+        o._items = [sim.proxy(sim.state.elements[i]) for i in sorted(sim.state.elements) if shows(sim, sim.state.elements[i])]
+        return
     if more:
-        raise NotKnown("a collector for one view or a list of ids")
+        raise NotKnown("a collector for a list of ids")
     o._items = [sim.proxy(sim.state.elements[i]) for i in sorted(sim.state.elements)]
 
 

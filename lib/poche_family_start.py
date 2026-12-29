@@ -74,13 +74,14 @@ def to_fine(view):
     return view.DetailLevel == DB.ViewDetailLevel.Fine
 
 
-def picture(doc, folder):
-    """(path of the .png, "") or (None, why). The view on screen is set to Fine for it, and stays so."""
+def picture(doc, folder, fine=True):
+    """(path of the .png, "") or (None, why). The view on screen is set to Fine for it, and stays so. fine=False changes nothing: setting it is
+    one more thing for a person to undo."""
     try:
         view = doc.ActiveView
         if view is None:
             return None, u"no view is open"
-        if view.HasDetailLevel() and view.DetailLevel != DB.ViewDetailLevel.Fine:
+        if fine and view.HasDetailLevel() and view.DetailLevel != DB.ViewDetailLevel.Fine:
             change = DB.Transaction(doc, "Poche: show at Fine")
             change.Start()
             try:
@@ -151,6 +152,23 @@ def to_send(doc, done, recipe, reports):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return held
+
+
+def to_send_picture(doc, done):
+    """only the picture of the open view as it is, in the report that is saved already."""
+    if not done["file"]:
+        return
+    work = tempfile.mkdtemp()
+    try:
+        image, why = picture(doc, work, False)
+        if image:
+            one_file(done["file"], image)
+        else:
+            done["problems"].append(u"There is no picture in the report (%s). Send a screenshot with it." % why)
+    except Exception as ex:
+        done["problems"].append(u"The picture could not be added (%s). Send a screenshot with the report." % ex)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def in_its_own_words(steps, name, path, held=()):

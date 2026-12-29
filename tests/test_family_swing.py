@@ -24,19 +24,20 @@ work = tempfile.mkdtemp()
 GO = os.path.join(work, "go.py")
 with io.open(GO, "w", encoding="utf-8") as f:
     f.write(u"import poche_family_swing as S\nimport poche_family_listen as L\nif FAULT:\n    S.Work.test = lambda self: [][0]\nif HIDING:\n    S.Work.hide_solid = lambda self, e: [][0]\nOFFERED = S.is_offered(DOC)\n"
-            u"OUT = S.put_in(DOC, S.swings(DOC)[0], END, HIDE, FOLDER, u'test', listen=L.listen) if OFFERED else None\nPAGE = OUT and S.page(OUT)\nGUESSED = dict((t, S.guess(t)) for t in TITLES)\n")
+            u"OUT = S.put_in(DOC, S.swings(DOC)[0], END, HIDE, FOLDER, u'test', listen=L.listen) if OFFERED else None\nPAGE = OUT and S.page(OUT)\n"
+            u"if CHECK:\n    OUT = S.check_it(DOC, FOLDER + u'c', u'test')\n    PAGE = S.page(OUT)\nGUESSED = dict((t, S.guess(t)) for t in TITLES)\n")
 TITLES = ("Leaf-Left", "Leaf-Right.rfa", "Leaf Right Swing trial", "Bright Leaf", "Left or Right")
 count = [0]
 
 
-def go(end="start", hide=True, state=None, fault=False, hiding_fault=False, **change):
+def go(end="start", hide=True, state=None, fault=False, hiding_fault=False, check=False, **change):
     """(report, page, finished family, the simulated Revit)"""
     sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "pyrevit")
     sim.state = state or leaves.leaf(TEMPLATES)
     for k, v in change.items():
         setattr(sim, k, v)
     count[0] += 1
-    names = {"DOC": sim.document, "END": end, "HIDE": hide, "FOLDER": os.path.join(work, str(count[0])), "TITLES": TITLES, "FAULT": fault, "HIDING": hiding_fault}
+    names = {"DOC": sim.document, "END": end, "HIDE": hide, "FOLDER": os.path.join(work, str(count[0])), "TITLES": TITLES, "FAULT": fault, "HIDING": hiding_fault, "CHECK": check}
     ui = hosts.Plain(esc=lambda t: "%s" % t, header=lambda *a: " | ".join(a), stats=lambda items: str([i[:2] for i in items]))
     result = hosts.run_script(GO, sim, [LIB], names, watch=os.path.join(LIB, "poche_family_swing.py"), modules={"poche_ui": ui})
     if result.status in ("crashed", "not known") or not names.get("PAGE"):
@@ -123,6 +124,36 @@ try:
     finally:
         behaviours.M.drop_doubles = keep
     assert r["result"] == "BROKE" and r["kept"] and "failed the test after Revit kept it" in page and "Ctrl+Z once" in page and told(r)["locks still there after Revit kept it"] == "0", page
+
+    # the plan is asked whether it shows the swing. Seen by a person on 2026-12-29: every test passed, and it wasn't there to see
+    flat = lambda rec: rec.cls == "FamilyInstance" and rec.nested.flat
+    r, page, state, _ = go()
+    said = told(r)
+    assert r["shown"] is True and [said["%s, the plan 'Ref. Level' shows it" % w] for w in ("once placed", "once tested", "with the leaf hidden", "once kept", "at the end")] == ["yes"] * 5, said
+    assert said["at the end, it stands at"] == "(0, 0, 0)" and said["at the end, swings in the family"] == "1" and said["at the end, the plan's view range, cut"] == "1200" and "at the end, Preview Visibility" in said, said
+    # it goes with the leaf: the hiding is undone, and the swing stays
+    r, page, state, _ = go(vanishes=lambda s, rec: flat(rec) and [e for e in s.all("Extrusion") if e.visibility])
+    assert r["result"] == "PASS" and r["shown"] and in_it(state) and not [e for e in state.all("Extrusion") if e.visibility] and r["hidden"] == 0, told(r)
+    assert told(r)["with the leaf hidden, the plan 'Ref. Level' shows it"] == "no" and "hiding it took the swing away too" in page and "Hide these" not in page, page
+    # it goes when Revit keeps the change, or was never to be seen: no pass
+    for vanishes in (lambda s, rec: flat(rec) and not sim_open[0].open, lambda s, rec: flat(rec)):
+        sim_open = [None]
+        state = leaves.leaf(TEMPLATES)
+        real = hosts.new_sim
+
+        def new_sim(*a):
+            sim_open[0] = real(*a)
+            return sim_open[0]
+        hosts.new_sim = new_sim
+        try:
+            r, page, state, _ = go(state=state, vanishes=vanishes)
+        finally:
+            hosts.new_sim = real
+        assert r["result"] == "INCOMPLETE" and r["shown"] is False and in_it(state) and "the plan doesn't show it" in page and "Don't save" in page and "save the family" not in page, page
+    # and a swing that is there already can be asked about. Nothing changes
+    before = len(state.elements), dict(state.assoc)
+    r, page, state, sim = go(state=state, check=True, vanishes=lambda s, rec: flat(rec))
+    assert r["only_checked"] and r["shown"] is False and (len(state.elements), dict(state.assoc)) == before and "the plan doesn't show the swing" in page and "Ctrl+Z" not in page, page
 
     # never a second one, and no guessing where the leaf is
     r, page, state, _ = go(state=state)

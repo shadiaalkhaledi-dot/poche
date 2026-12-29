@@ -294,8 +294,11 @@ try:
     assert [s[0] for s in shown][:3] == ["Build a family", "Where is the hinge?", "Place the swing in Family1?"] and shown[0][3][0][1] == "Place the plan swing", shown
     assert "Edge_Far" in shown[2][1] and "Door Leaf, now 1000" in shown[2][1] and "it followed every test" in page and len(files) == 2 and files[0].startswith("Plan swing in Family1 revit "), (shown, files)
     assert len([i for i in state.all("FamilyInstance") if i.nested.flat]) == 1
-    shown = in_a_leaf(["swing"], state=state)[0]
-    assert shown[-1][0] == "The swing is in already", shown[-1]
+    assert not [n for n in files if not n.endswith((".txt", ".json"))], files
+    shown, page, files, state = in_a_leaf(["swing", True], state=state)
+    assert shown[-1][0] == "The swing is in already" and "says that the plan shows the swing" in page and files[0].startswith("Plan swing check in Family1 revit "), (shown[-1], files)
+    shown, page, files, state = in_a_leaf(["swing", False], state=state)
+    assert not page and not files, files
     for answers in (["swing", None], ["swing", "start", None]):
         shown, page, files, state = in_a_leaf(answers)
         assert not page and not files and not [i for i in state.all("FamilyInstance") if i.nested.flat], shown

@@ -13,12 +13,18 @@ One transaction. A way of placing counts only when the swing lies right, takes b
 go back, and every time the swing has to follow. If any of that fails, all of it is undone. Hiding the leaf is less strict: a part that won't be
 hidden stays as it was and becomes a step by hand. It never loads, saves or closes anything.
 
+A person said on 2026-12-29 that a swing which passed every test didn't show in the plan. So the tool asks Revit whether the plan shows it: once placed, tested,
+with the leaf hidden, kept, and after the last undo. When it goes with the leaf, the hiding is undone. The answers and a picture of the plan go in the report.
+check_it() asks the same about a swing that is there already, and changes nothing.
+
 NOT PROVEN IN REVIT YET: mirroring a detail item in a 3D family, its locks after that, and hiding nested parts through the number behind their Visibility
 Settings. Calls checked against Poch\u00e9's Revit 2025 reference: ElementTransformUtils: MirrorElements(doc, ids, plane, copies) MoveElement,
 FamilyInstance: GetTransform GetReferences CanFlipHand flipHand Location, ItemFactoryBase.NewAlignment, Dimension: References FamilyLabel IsLocked,
 FamilyManager: Set CurrentType CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter GetAssociatedFamilyParameter,
 FamilyParameter: Formula Definition StorageType, FamilyType.AsDouble (nothing for an empty size), GenericForm: GetVisibility SetVisibility IsSolid, FamilyElementVisibility: IsShownInTopBottom IsShownInPlanRCPCut. The ways to
-place it come from poche_family_engine.ways_in.
+place it come from poche_family_engine.ways_in. For what the plan shows: FilteredElementCollector(document, viewId), Element: IsHidden get_BoundingBox,
+View: GetCategoryHidden IsTemporaryHideIsolateActive TemporaryViewModes DetailLevel, TemporaryViewModes.PreviewFamilyVisibility, ViewPlan.GetViewRange,
+PlanViewRange.GetOffset, Category: SubCategories, Document: GetElement ActiveView.
 """
 import hashlib
 import io
@@ -36,7 +42,7 @@ from poche_family_engine import (ALL_ON, FRONT, MM, NEAR, BuildError, first_line
                                  undo, upright, ways_in, whole_text)
 from poche_names import name_of
 
-NAME = u"Plan swing"
+NAME, CHECK = u"Plan swing", u"Plan swing check"
 ON_TYPE, WIDTH, THICKNESS = (u"Pivot Offset", u"Pivot Depth"), u"Leaf Width", u"Leaf Thickness"
 START, END = u"start", u"end"                        # which end of the leaf the hinge is at: the origin plane, or the far edge
 STEPS = [u"finding the swing and the planes", u"placing, linking and locking", u"testing", u"hiding the leaf in plan", u"keeping it",
@@ -169,10 +175,11 @@ def this_code():
 
 class Work(object):
     def __init__(self, doc, symbol, end, hide, say):
-        self.doc, self.symbol, self.end, self.hide, self.say = doc, symbol, end, hide, say
+        self.doc, self.symbol, self.end, self.hide, self.say, self.leaf = doc, symbol, end, hide, say, None
         self.step, self.item = 0, u""
         self.told, self.cases, self.said, self.by_hand = [], [], [], []
         self.part, self.locks, self.hidden = None, [], 0
+        self.shown, self.id = None, None             # does the plan show it, as Revit answered last. None = no answer
 
     def start(self, k):
         self.step, self.item = k, u""
@@ -439,6 +446,82 @@ class Work(object):
         finally:
             undo(change)
 
+    # ---------------------------------------------------------- does the plan show it?
+    def look(self, when, more=False):
+        """ask Revit whether the plan shows the swing. Nothing it says stops the work. more = everything that could hide it, too."""
+        ask = lambda words, work: self.answered(u"%s, %s" % (when, words), work)
+        doc, plan, part = self.doc, self.leaf.plan, self.part
+        there = part is not None and part.IsValidObject
+        me = part.Id.ToString() if there else None
+        if self.id is None:
+            self.id = me
+        self.tell(u"%s, the swing is in the family" % when, u"no" if not there else u"yes" if me == self.id else u"yes, as another element", u"yes")
+        if not there:
+            self.shown = False
+            return
+        self.shown = ask(u"the plan '%s' shows it" % name_of(plan), lambda: me in [i.ToString() for i in DB.FilteredElementCollector(doc, plan.Id).ToElementIds()])
+        if not more:
+            return
+        ask(u"swings in the family", lambda: len(placed(doc)))
+        ask(u"the open view", lambda: u"%s, %s%s" % (name_of(doc.ActiveView), doc.ActiveView.ViewType, u"" if doc.ActiveView.Id == plan.Id else u", not the plan it is in"))
+        for v in [v for v in everything(doc, DB.ViewPlan) if not v.IsTemplate and v.Id != plan.Id]:
+            ask(u"%s '%s' shows it" % (v.ViewType, name_of(v)), lambda: me in [i.ToString() for i in DB.FilteredElementCollector(doc, v.Id).ToElementIds()])
+        ask(u"it stands at", lambda: u"(%s)" % u", ".join(u"%g" % (round(c * MM, 2) + 0.0) for c in (part.Location.Point.X, part.Location.Point.Y, part.Location.Point.Z)))
+        ask(u"its box in the plan", lambda: self.box(plan))
+        ask(u"hidden there by itself", lambda: part.IsHidden(plan))
+        ask(u"its category hidden there", lambda: plan.GetCategoryHidden(part.Category.Id))
+        ask(u"its line styles hidden there", lambda: u", ".join(name_of(c) for c in part.Category.SubCategories if plan.GetCategoryHidden(c.Id)) or u"none")
+        ask(u"Temporary Hide/Isolate is on", lambda: plan.IsTemporaryHideIsolateActive())
+        ask(u"Preview Visibility", lambda: plan.TemporaryViewModes.PreviewFamilyVisibility)
+        ask(u"the plan's detail level", lambda: plan.DetailLevel)
+        for word, name in ((u"top", "TopClipPlane"), (u"cut", "CutPlane"), (u"bottom", "BottomClipPlane"), (u"depth", "ViewDepthPlane")):
+            ask(u"the plan's view range, " + word, lambda: u"%g" % round(plan.GetViewRange().GetOffset(getattr(DB.PlanViewPlane, name)) * MM, 2))
+        for word, name in ((u"Visible", "IS_VISIBLE_PARAM"), (u"the number behind its Visibility Settings", "GEOM_VISIBILITY_PARAM")):
+            ask(word, lambda: part.get_Parameter(getattr(DB.BuiltInParameter, name)).AsInteger())
+        ask(u"what else the plan shows", lambda: self.others(plan))
+
+    def answered(self, asked, work):
+        """Revit's answer, or None when it gives an error. The error is told."""
+        try:
+            out = work()
+            self.tell(asked, {True: u"yes", False: u"no"}[out] if isinstance(out, bool) else u"%s" % out)
+            return out
+        except Exception as ex:
+            self.tell(asked, u"no answer: " + first_line(ex))
+            return None
+
+    def box(self, view):
+        b = self.part.get_BoundingBox(view)
+        return u"none" if b is None else u"from (%s) to (%s)" % tuple(u", ".join(u"%g" % (round(c * MM, 1) + 0.0) for c in (p.X, p.Y, p.Z)) for p in (b.Min, b.Max))
+
+    def others(self, view):
+        count = {}
+        for e in DB.FilteredElementCollector(self.doc, view.Id).ToElements():
+            if e.Id != self.part.Id and e.Category is not None:
+                count[name_of(e.Category)] = count.get(name_of(e.Category), 0) + 1
+        return u", ".join(u"%d %s" % (count[k], k) for k in sorted(count)) or u"nothing"
+
+    def hide_and_look(self):
+        """hide the leaf. If the plan showed the swing before and doesn't after, the hiding is undone and becomes a step by hand."""
+        before, had = self.shown, len(self.by_hand)
+        change = DB.SubTransaction(self.doc)
+        change.Start()
+        try:
+            self.hide_all()
+            self.look(u"with the leaf hidden")
+        except Exception:
+            change.RollBack()
+            raise
+        if before and self.shown is False:
+            change.RollBack()
+            self.doc.Regenerate()
+            del self.by_hand[had:]
+            self.hidden = 0
+            self.by_hand.append(u"The leaf is still visible in plan: hiding it took the swing away too. Leave it, and send the report.")
+            self.look(u"with the hiding undone")
+        else:
+            change.Commit()
+
     # ---------------------------------------------------------- hide the leaf in plan
     def hide_all(self):
         solids = [s for cls in SOLIDS for s in everything(self.doc, cls) if s.IsSolid]
@@ -525,11 +608,13 @@ def put_in(doc, symbol, end, hide, folder, how, listen=None, where=u"revit"):
         w.start(1)
         w.place()
         w.in_front()
+        w.look(u"once placed")
         w.start(2)
         w.test()
+        w.look(u"once tested")
         if hide:
             w.start(3)
-            w.hide_all()
+            w.hide_and_look()
             gone = w.faults()
             if gone:
                 raise BuildError(u" ".join(gone))
@@ -537,21 +622,43 @@ def put_in(doc, symbol, end, hide, folder, how, listen=None, where=u"revit"):
         if change.Commit() != DB.TransactionStatus.Committed:
             raise BuildError(u"Revit didn't keep it. %s" % u" ".join(m["text"] for m in w.said if m["error"]))
         kept = True
+        w.look(u"once kept")
         w.start(5)
         w.after(listen)
+        w.look(u"at the end", True)
     except Exception as ex:
         lines = lines_of(sys.exc_info()[2])          # before the undo, which can put another error in its place
         if change.GetStatus() == DB.TransactionStatus.Started:
             undone = undo(change)
         broke = report.make_break(STEPS[w.step], first_line(ex), type(ex).__name__, None, u"poche_family_swing.py" if lines else u"", w.item, lines, undone=undone and not kept, words=whole_text(ex))
         broke.update(step_number=w.step + 1, steps=len(STEPS))
-    title = doc.Title[:-4] if doc.Title.lower().endswith(u".rfa") else doc.Title
-    r = report.make_report(where, u"%s in %s" % (NAME, title), when, versions, broke, cases=w.cases)
-    r.update(learned=w.told, revit_said=w.said, by_hand_after=w.by_hand, undone=undone, kept=kept, hidden=w.hidden,
-             utc=u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime()))
-    out = {"report": r, "text": None, "file": None, "problems": [], "steps": steps(r)}
+    return saved(doc, w, NAME, where, when, versions, folder, say, broke, undone, kept)
+
+
+def check_it(doc, folder, how, where=u"revit"):
+    """ask Revit about the swing that is in the family already, and save the report. Changes nothing."""
+    when = u"" + time.strftime("%Y-%m-%d %H:%M")
+    versions = dict(run.about_run(doc, how, None), swing=this_code())
+    say = run.Progress(folder, u"%s in progress %s.txt" % (CHECK, time.strftime("%Y-%m-%d %H%M%S")))
+    w, broke = Work(doc, None, START, False, say), None
     try:
-        out["text"] = report.save(r, folder, u"%s in %s %s %s" % (NAME, title, where, when.replace(":", "")))
+        w.leaf, w.part = Leaf(doc), placed(doc)[0]
+        w.look(u"now", True)
+    except Exception as ex:
+        broke = report.make_break(STEPS[0], first_line(ex), type(ex).__name__, None, u"", u"", lines_of(sys.exc_info()[2]), words=whole_text(ex))
+    return saved(doc, w, CHECK, where, when, versions, folder, say, broke, True, False)
+
+
+def saved(doc, w, job, where, when, versions, folder, say, broke, undone, kept):
+    title = doc.Title[:-4] if doc.Title.lower().endswith(u".rfa") else doc.Title
+    r = report.make_report(where, u"%s in %s" % (job, title), when, versions, broke, cases=w.cases)
+    if r["result"] == report.PASSED and not w.shown:     # it followed every test, but does a person see it?
+        r["result"] = report.INCOMPLETE
+    r.update(learned=w.told, revit_said=w.said, by_hand_after=w.by_hand, undone=undone, kept=kept, hidden=w.hidden, shown=w.shown, only_checked=job == CHECK,
+             utc=u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime()))
+    out = {"report": r, "text": None, "file": None, "problems": [], "steps": steps(r), "plan": w.leaf.plan if w.leaf else None}
+    try:
+        out["text"] = report.save(r, folder, u"%s in %s %s %s" % (job, title, where, when.replace(":", "")))
         out["file"] = out["text"][:-4] + u".json"
         with io.open(out["text"], "w", encoding="utf-8") as f:
             f.write(u"\n".join(ours(report.all_lines(r))) + u"\n")
@@ -567,6 +674,11 @@ def ours(lines):
 
 
 def headline(r):
+    if r["only_checked"]:
+        return u"The check stopped halfway." if r["break"] else {True: u"Revit says that the plan shows the swing.", False: u"Revit says that the plan doesn't show the swing."}.get(
+            r["shown"], u"Revit didn't say whether the plan shows the swing.")
+    if not r["break"] and not r["shown"]:
+        return u"The swing is placed and followed every test, but Revit " + (u"says that the plan doesn't show it." if r["shown"] is False else u"didn't say whether the plan shows it.")
     if not r["break"]:
         return u"The swing is placed, locked and linked, and it followed every test."
     if r["kept"]:
@@ -575,6 +687,10 @@ def headline(r):
 
 
 def steps(r):
+    if r["only_checked"]:
+        return [u"Send the report to Claude. Nothing in the family was changed."]
+    if not r["break"] and not r["shown"]:
+        return [u"Don't save. Send the report to Claude.", u"Press Ctrl+Z once to take the swing out again."]
     if r["break"] and r["kept"]:
         return [u"Press Ctrl+Z once to take the swing out again.", u"Send the report to Claude."]
     if r["break"]:
@@ -588,6 +704,7 @@ def page(done):
     import poche_family_page as pages
     r, esc = done["report"], pages.ui.esc
     look = list(done["problems"]) + ([u"It stopped at %s. %s" % (r["break"]["step"], r["break"]["error"])] if r["break"] else [])
+    look += [headline(r)] if not r["break"] and not r["shown"] else []
     look += [u"Revit said: " + m["text"] for m in r["revit_said"]]
     return u'<div class="dt-page">%s</div>' % u"".join([
         pages.ui.header(u"Families", r["job"], headline(r)),
