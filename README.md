@@ -20,6 +20,7 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Revisions ▼ Combine Clouds | Adds one new cloud per view, on a revision you pick or a new one, made from the outlines of the chosen revisions' clouds. Never deletes, moves or re-assigns existing clouds or revisions. Whole project or some sheets. Preview, one undo step. |
 | Sheets | Revisions ▼ Wrap Clouds | Same, but the new cloud is one rectangle around all of them in that view (5 mm clear on paper); the preview shows each wrap's printed size. |
 | Sheets | Sheet Clash | Read only. Checks the sheets in the host and every loaded link: same number in two models of one discipline, sheets outside collections, issue revisions that don't match the issued run or print set, and more. Each run is kept (runs/*.json); the history Excel and the page data are rebuilt after every run. |
+| Rooms | Door Check | Read only. Compares the doors with the project's own door schedule: marks missing or used twice, empty columns, values written two ways, and fire ratings that don't fit with the wall's or the other doors'. Shows a door in Revit or saves the list to Excel. It doesn't check the building code. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 

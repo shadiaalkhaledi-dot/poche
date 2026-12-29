@@ -8,3 +8,4 @@ background_dark:
   title: '#2c4a86'
 layout:
   - Rooms
+  - Door Check

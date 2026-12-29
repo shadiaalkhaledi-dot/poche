@@ -15,6 +15,8 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 | `T` is protected in AutoLISP; in Python avoid shadowing `id`, `type`, `str`. | Past bugs. | review |
 | Element ids as text: `el.Id.ToString()`, not `IntegerValue`. | `IntegerValue` is deprecated in Revit 2024+. | review |
 | Writing files: `io.open(path, "w", encoding="utf-8")` and write `u""` text (wrap `json.dumps` in `u"" + ...`). | Python 2 str/unicode mix-ups. | review |
+| `json.dumps(..., ensure_ascii=False)` for anything a person or a model may have named. | Without it IronPython raises `UnicodeDecodeError` at letters such as é (Door Check, 29 Dec 2026, in real IronPython). | review |
+| A room at a door: `door.get_ToRoom(phase)`, never `door.ToRoom[phase]`. | `ToRoom` alone is a property too, so IronPython indexes the last phase's room (same shape tried in real IronPython). | review |
 
 ## 2. Revit API
 
