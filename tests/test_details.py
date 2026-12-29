@@ -1,0 +1,567 @@
+# -*- coding: utf-8 -*-
+"""Detail Starter without Revit: the detail file, finding notes, planning the sheet, both windows' XAML with stand-in
+controls, and the whole button on a stand-in model that refuses what Revit refuses.
+Run: python tests/test_details.py     A made-up detail set; pass a real one to check it: python tests/test_details.py set.json"""
+from __future__ import print_function
+import copy
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "lib")]
+import poche_details as P             # noqa: E402
+
+VIEW = {u"title": u"Head", u"family": u"DET_08_Sample_Head", u"type": u"Standard", u"scale": 5, u"box": [-200, 0, -100, 200],
+        u"notes": [{u"note": u"hss", u"at": [-150, 100], u"side": u"L", u"part": [u"DET_05_HSS", u"A"]},
+                   {u"note": u"stone", u"at": [-10, 100], u"side": u"R", u"part": [u"DET_04_Stone", u"Standard"]},
+                   {u"note": u"clip", u"at": [-60, 20], u"side": u"R"}, {u"note": u"seal", u"at": [-100, 190], u"side": u"TL", u"part": [u"DET_07_Seal", u"Standard"]}],
+        u"sketch": [{u"d": u"F0 M0,0 40,0 40,60 0,60 Z", u"w": 0.25, u"fill": u"#F0F0F0"}, {u"d": u"M0,0 40,60", u"w": 0.1, u"dash": True}]}
+PLAN = {u"title": u"Jamb, plan", u"family": u"DET_08_Sample_Jamb", u"type": u"Standard", u"scale": 2, u"box": [0, 300, 0, 100],
+        u"notes": [{u"note": u"stone", u"at": [100, 10], u"side": u"BR", u"part": [u"DET_04_Stone", u"Standard"]}, {u"note": u"hss", u"at": [200, 90], u"side": u"TR", u"part": [u"DET_05_HSS", u"B"]}], u"sketch": []}
+SET = {u"format": P.FORMAT, u"id": u"sample", u"name": u"Sample door", u"version": 1, u"views": [VIEW, PLAN], u"notes": {
+    u"hss": {u"id": u"", u"text": u"STEEL HSS, REFER TO STRUCTURAL DRAWINGS", u"group": u"05"},
+    u"stone": {u"id": u"", u"text": u"STONE VENEER", u"group": u"04"}, u"clip": {u"id": u"", u"text": u"STONE ANCHOR CLIP", u"group": u"05"},
+    u"seal": {u"id": u"", u"text": u"SEALANT, CONTINUOUS", u"group": u"07"}}}
+KEYS = [(u"Div 04", u"MASONRY", u""), (u"04007", u"Stone  veneer.", u"Div 04"), (u"Div 05", u"METALS", u""),
+        (u"05020", u"STEEL HSS, REFER TO STRUCTURAL DRAWINGS", u"Div 05"), (u"05031", u"STONE ANCHOR CLIP, GALVANIZED", u"Div 05"),
+        (u"05099", u"", u"Div 05")]
+
+
+def changed(**kw):
+    s = copy.deepcopy(SET)
+    s[u"views"][0].update(kw)
+    return s
+
+
+# ---- the file --------------------------------------------------------------------------------
+assert P.faults(SET) == [], P.faults(SET)
+for bad, say in ((changed(scale=2.5), u"whole numbers"), (changed(box=[0, 0, 1, 2]), u"missing"), (changed(title=u"Jamb, plan"), u"same title"),
+                 (changed(title=u"Head: a"), u"character"), ({u"format": u"x"}, u"isn't a detail file"), (changed(notes=[{u"note": u"no"}]), u"missing"),
+                 (changed(notes=[{u"note": u"hss", u"at": [-900, 0], u"side": u"L"}]), u"outside"),
+                 (changed(notes=[{u"note": u"hss", u"at": [-9, y], u"side": u"R"} for y in (0, 10)]), u"on each other"),
+                 (changed(notes=[{u"note": u"hss", u"at": [-150, 100], u"side": u"R"}, {u"note": u"clip", u"at": [-60, 20], u"side": u"TR"}]), u"cross"),
+                 (changed(notes=[{u"note": k, u"at": [-9, y], u"side": u"R", u"part": [u"F", u"T"]} for k, y in ((u"hss", 0), (u"clip", 50))]), u"two notes")):
+    assert any(say in f for f in P.faults(bad)), (say, P.faults(bad))
+for bad in (changed(scale=float("inf")), changed(scale=u"5"), changed(title=5), changed(box=[0, u"9", 0, 9]), changed(sketch=[{u"w": 1}]),
+            changed(sketch=5), changed(notes=5), changed(family=[]), dict(SET, version=u"2"), dict(SET, views=None), dict(SET, name=None),
+            dict(SET, notes=[]), changed(notes=[{u"note": u"hss", u"at": [u"1", 0], u"side": u"L"}]),
+            changed(notes=[{u"note": u"hss", u"at": [-9, 0], u"side": u"L", u"part": [1, 2]}])):
+    assert P.faults(bad), bad
+home = tempfile.mkdtemp()
+older, newer = dict(SET, name=u"Old"), dict(SET, version=2)
+for name, s in ((u"Poche details a.json", newer), (u"Poche details b.json", older), (u"Poche details c.json", {}), (u"other.json", older)):
+    P.write_json(os.path.join(home, name), s)
+sets, bad = P.read_sets([(home, u"Poche details "), (os.path.join(home, "none"), u"")])
+assert [(s[u"name"], s[u"version"]) for s in sets] == [(u"Sample door", 2)] and [b[0] for b in bad] == [u"Poche details c.json"]
+print("DETAIL FILE PASSED")
+
+# ---- leaders: straight, or one square corner ------------------------------------------------------
+for v in SET[u"views"]:
+    for n in v[u"notes"]:
+        a, c, b, m = P.leader(v, n)
+        assert (a[1] == b[1] and c is None) or (c[0] == a[0] and c[1] == b[1]), n
+        assert m[1] == b[1]
+assert P.size(PLAN) == (150 + 0, 50 + 2 * (P.LEAD + P.ROW / 2)), P.size(PLAN)
+print("LEADERS PASSED")
+
+# ---- notes -------------------------------------------------------------------------------------
+table = P.open_notes(KEYS)
+assert [c for c, _ in table] == [u"04007", u"05020", u"05031"]            # no titles, no free codes
+m = P.match(SET, P.keys_of(SET[u"views"]), table)
+assert [(k, m[k].state, m[k].code) for k in (u"hss", u"stone", u"clip", u"seal")] == [
+    (u"hss", P.FOUND, u"05020"), (u"stone", P.FOUND, u"04007"), (u"clip", P.MISSING, None), (u"seal", P.MISSING, None)]
+assert m[u"clip"].near[0] == (u"05031", u"STONE ANCHOR CLIP, GALVANIZED")
+memory = P.Memory(os.path.join(home, "sub", "words.json"))
+memory.keep(u"model", SET, {u"clip": u"Stone anchor clip, galvanized", u"seal": u"", u"hss": SET[u"notes"][u"hss"][u"text"]})
+memory = P.Memory(memory.path)
+mine = memory.of(u"model", SET)
+assert sorted(mine) == [u"clip", u"seal"] and memory.of(u"other", SET) == {}        # only what differs
+got = P.match(SET, [u"clip", u"seal", u"hss"], table, mine)
+assert (got[u"clip"].code, got[u"seal"].state, got[u"hss"].code) == (u"05031", P.OFF, u"05020")
+memory.keep(u"model", SET, {u"clip": SET[u"notes"][u"clip"][u"text"]})
+assert sorted(memory.of(u"model", SET)) == [u"seal"]
+assert P.to_add(SET, m) == [{u"text": u"STONE ANCHOR CLIP", u"group": u"05", u"prefix": u""}, {u"text": u"SEALANT, CONTINUOUS", u"group": u"07", u"prefix": u""}]
+same = P.match(SET, [u"clip", u"seal"], table, {u"clip": u"A new note.", u"seal": u"a  NEW note"})
+assert len(P.to_add(SET, same)) == 1                                       # one wording, one note
+print("NOTES PASSED")
+
+
+# ---- the sheet -----------------------------------------------------------------------------------
+def apart(boxes):
+    return all(a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1] for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+for sheet in ((432, 279), (610, 457), (914, 610), (200, 100)):
+    for taken in ([], [(20, 20, 200, 250)], [(0, 0, sheet[0], sheet[1])]):
+        p = P.Plan(SET, SET[u"views"], m, sheet, taken, False)
+        spots = p.spots + [p.list_spot]
+        assert len(p.spots) == 2 and apart([b[:4] for b in spots] + taken), (sheet, spots)
+        for b in spots:
+            assert (b[0] >= 0 and b[1] >= 0 and b[2] <= sheet[0] * (1 - P.STRIP) + .1 and b[3] <= sheet[1]) if b[4] else b[0] > sheet[0]
+p = P.Plan(SET, SET[u"views"], m, (914, 610), [], True)
+assert p.list_spot is None and p.codes == [u"04007", u"05020"] and p.tag_count() == 4 and p.beside() == []
+assert P.Plan(SET, SET[u"views"], m, (200, 100), [], False).beside()
+print("SHEET PASSED")
+
+if len(sys.argv) > 1:
+    with io.open(sys.argv[1], encoding="utf-8") as f:
+        real = json.load(f)
+    assert P.faults(real) == [], P.faults(real)
+    print("%s PASSED: %d details, %d notes" % (real[u"name"], len(real[u"views"]), len(P.keys_of(real[u"views"]))))
+    SET = real
+if sys.version_info[0] == 2:                                                # IronPython: no stand-in windows there
+    shutil.rmtree(home, ignore_errors=True)
+    print("PASSED")
+    sys.stdout.flush()
+    os._exit(0)                                                             # sys.exit shows as an error in this console
+import subprocess                     # noqa: E402
+sys.path.insert(1, os.path.join(HERE, "simulator"))
+import in_ironpython                  # noqa: E402
+if in_ironpython.console() is None:
+    print("IronPython skipped: no .NET here")
+else:
+    done = subprocess.run(["dotnet", in_ironpython.console(), os.path.abspath(__file__)] + sys.argv[1:], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, universal_newlines=True)
+    print("\n".join("IronPython: " + x for x in done.stdout.strip().splitlines()))
+    assert done.returncode == 0 and done.stdout.strip().endswith("PASSED")
+
+# ---- a stand-in Revit ------------------------------------------------------------------------------
+import test_dialogs as T              # noqa: E402   (runs its own tests first)
+import poche_dialogs as D             # noqa: E402
+
+TX = {"open": False, "undo": None}
+ALL, WAYS = [], {"shared": True, "tag": True}
+
+
+class EID(object):
+    def __init__(self, v): self.v = v
+    def ToString(self): return str(self.v)
+    def __eq__(self, o): return isinstance(o, EID) and o.v == self.v
+    def __ne__(self, o): return not self == o
+    def __hash__(self): return hash(self.v)
+
+
+NONE = EID(-1)
+
+
+class XYZ(object):
+    def __init__(self, x, y, z): self.X, self.Y, self.Z = x, y, z
+
+
+class Param(object):
+    def __init__(self, value=u"", locked=False, then=None): self.value, self.IsReadOnly, self.then = value, locked, then
+    def AsString(self): return self.value
+    def Set(self, v):
+        assert TX["open"] and not self.IsReadOnly
+        self.value = v
+        if self.then:
+            self.then(v)
+
+
+class Element(object):
+    category = None
+    def __init__(self, name=u"", quiet=False):
+        assert quiet or TX["open"], "made outside a transaction"
+        self.Id, self.Name, self.params = EID(100 + len(ALL)), name, {}
+        ALL.append(self)
+    def get_Parameter(self, k): return self.params.get(k)
+
+
+class Family(Element): pass
+
+
+class FamilySymbol(Element):
+    def __init__(self, family, name, category, quiet=True):
+        Element.__init__(self, name, quiet)
+        self.Family, self.category, self.IsActive = family, category, False
+        self.params["KEYNOTE_PARAM"] = Param()
+    Document = property(lambda self: Doc())
+    def Activate(self): assert TX["open"]; self.IsActive = True
+    def Duplicate(self, name): return FamilySymbol(self.Family, name, self.category, False)
+
+
+class View(Element):
+    IsTemplate = False
+
+
+class ViewSheet(View):
+    IsPlaceholder = False
+    def __init__(self, number, name):
+        View.__init__(self, name, True)
+        self.SheetNumber = number
+    def GetAllViewports(self): return [v.Id for v in ALL if isinstance(v, Viewport) and v.sheet == self.Id]
+
+
+class ViewDrafting(View):
+    @staticmethod
+    def Create(doc, kind):
+        v = ViewDrafting()
+        v.ViewTemplateId, v.params["VIEW_DESCRIPTION"] = EID(7), Param()
+        return v
+    @property
+    def Scale(self): return self._scale
+    @Scale.setter
+    def Scale(self, v):
+        assert type(v) is int and self.ViewTemplateId == NONE, "a template holds the scale"
+        self._scale = v
+    def SetCategoryOverrides(self, c, o): self.look = (c.v, o.colour)
+
+
+class Inst(Element):
+    """a placed detail also brings its shared parts, each where a note points, and one more of the first part far away."""
+    category = "OST_DetailComponents"
+    def __init__(self, at, symbol, view, inside=False):
+        assert symbol.IsActive or inside
+        Element.__init__(self)
+        self.Location, self.Symbol, self.view, self.subs, self.inside = types.SimpleNamespace(Point=at), symbol, view, [], inside
+        mine = [v for v in SET[u"views"] if v[u"family"] == symbol.Family.Name] if WAYS["shared"] and not inside else []
+        for note in mine[0][u"notes"] if mine else []:
+            if note.get(u"part"):
+                spots = [note[u"at"]] if self.subs else [[9999, 9999], note[u"at"]]
+                self.subs += [Inst(XYZ(x / 304.8, y / 304.8, 0), R.loaded(None)[tuple(note[u"part"])], view, True) for x, y in spots]
+    def GetSubComponentIds(self): return [e.Id for e in self.subs]
+
+
+class Tag(Element):
+    category = "OST_KeynoteTags"
+    LeaderEndCondition = "Attached"
+    @staticmethod
+    def Create(doc, kind, view, ref, leader, way, at):
+        t = Tag()
+        t.kind, t.view, t.ref, t.elbow, t.end = kind, view, ref, None, None
+        t.params["KEY_VALUE"] = ref.of.Symbol.params["KEYNOTE_PARAM"] if WAYS["tag"] else Param(u"?")
+        return t
+    def GetTypeId(self): return self.kind
+    def CanLeaderEndConditionBeAssigned(self, c): return True
+    def SetLeaderEnd(self, ref, p): assert self.LeaderEndCondition == "Free"; self.end = p
+    def SetLeaderElbow(self, ref, p): self.elbow = p
+
+
+class Ref(object):
+    def __init__(self, of): self.of = of
+
+
+class Outline(object):
+    def __init__(self, x, y, w, h): self.MinimumPoint, self.MaximumPoint = XYZ(x - w / 2, y - h / 2, 0), XYZ(x + w / 2, y + h / 2, 0)
+
+
+class Viewport(Element):
+    @staticmethod
+    def CanAddViewToSheet(doc, s, v): return True
+    @staticmethod
+    def Create(doc, s, v, at):
+        p = Viewport()
+        p.sheet, p.view, p.at = s, v, at
+        return p
+    def SetBoxCenter(self, at): self.at = at
+    def GetBoxOutline(self): return Outline(self.at.X, self.at.Y, .3, .3)
+
+
+class ViewSchedule(View):
+    IsInternalKeynoteSchedule = False
+    @staticmethod
+    def CreateKeynoteLegend(doc):
+        s = ViewSchedule(u"Keynote Legend")
+        s.Definition = types.SimpleNamespace(CategoryId=EID("OST_KeynoteTags"), IsFilteredBySheet=False)
+        return s
+
+
+class SheetSchedule(Element):
+    IsTitleblockRevisionSchedule = False
+    @staticmethod
+    def Create(doc, sheet, schedule, at):
+        s = SheetSchedule()
+        s.sheet, s.ScheduleId, s.at = sheet, schedule, at
+        return s
+    def get_BoundingBox(self, view): return types.SimpleNamespace(Min=XYZ(self.at.X, self.at.Y - .2, 0), Max=XYZ(self.at.X + .2, self.at.Y, 0))
+
+
+class TitleBlock(Element):
+    category = "OST_TitleBlocks"
+    def get_BoundingBox(self, view): return types.SimpleNamespace(Min=XYZ(-.1, -.1, 0), Max=XYZ(-.1 + 914 / 304.8, -.1 + 610 / 304.8, 0))
+
+
+class FamilyType(Element):
+    ViewFamily = "Drafting"
+
+
+class Collector(object):
+    def __init__(self, doc, view=None): self.items, self.view = list(ALL), view
+    def __iter__(self): return iter(self.items)
+    def OfClass(self, c): self.items = [e for e in self.items if isinstance(e, c)]; return self._here()
+    def OfCategory(self, c): self.items = [e for e in self.items if e.category == c]; return self._here()
+    def WhereElementIsNotElementType(self): self.items = [e for e in self.items if not isinstance(e, FamilySymbol)]; return self
+    def _here(self):
+        if self.view is not None:
+            self.items = [e for e in self.items if getattr(e, "sheet", None) == self.view]
+        return self
+
+
+class Step(object):
+    """what a transaction and a step inside one share: what was there before, to go back to."""
+    def __init__(self, doc, name=None): self.on = False
+    def Start(self): self.on = True; self.undo = (len(ALL), [(e, dict((k, p.value) for k, p in e.params.items())) for e in ALL])
+    def HasStarted(self): return True
+    def HasEnded(self): return not self.on
+    def RollBack(self):
+        n, was = self.undo
+        del ALL[n:]
+        for e, values in was:
+            for k, v in values.items():
+                e.params[k].value = v
+        self.on = False
+
+
+class Transaction(Step):
+    def Start(self): assert not TX["open"]; TX["open"] = True; Step.Start(self)
+    def Commit(self): TX["open"] = self.on = False; TX["done"] = TX.get("done", 0) + 1; return "Committed"
+    def RollBack(self): Step.RollBack(self); TX["open"] = False
+
+
+class SubTransaction(Step):
+    def Start(self): assert TX["open"]; Step.Start(self)
+    def Commit(self): self.on = False
+
+
+class Look(object):
+    def SetProjectionLineColor(self, c): self.colour = c
+
+
+class Doc(object):
+    IsFamilyDocument, IsModelInCloud, IsWorkshared, PathName, Title = False, False, False, u"C:\\Sample\\Sample: A.rvt", u"Sample: A"
+    Create = types.SimpleNamespace(NewFamilyInstance=lambda at, symbol, view: Inst(at, symbol, view))
+    def GetElement(self, i): return next((e for e in ALL if e.Id == i), None)
+    def Regenerate(self): assert TX["open"]
+    def GetDefaultFamilyTypeId(self, c): return NONE
+
+
+class Names(object):
+    def __getattr__(self, k): return k
+
+
+class ElementId(EID):
+    InvalidElementId = NONE
+
+
+entry = lambda k: types.SimpleNamespace(Key=k[0], KeynoteText=k[1], ParentKey=k[2])
+NOTES = {"now": KEYS}
+DB = types.SimpleNamespace(
+    XYZ=XYZ, ElementId=ElementId, FilteredElementCollector=Collector, FamilySymbol=FamilySymbol, View=View, ViewSheet=ViewSheet, ViewDrafting=ViewDrafting,
+    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Reference=Ref,
+    Transaction=Transaction, SubTransaction=SubTransaction, FamilyInstance=Inst, OverrideGraphicSettings=Look, Color=lambda *c: c, BuiltInCategory=Names(), BuiltInParameter=Names(),
+    ViewFamily=Names(), ViewDetailLevel=Names(), TagOrientation=Names(), LeaderEndCondition=Names(), TransactionStatus=Names(),
+    KeynoteTable=types.SimpleNamespace(GetKeynoteTable=lambda d: types.SimpleNamespace(GetKeyBasedTreeEntries=lambda: [entry(k) for k in NOTES["now"]])))
+T.pyrevit.DB, T.pyrevit.revit = DB, types.SimpleNamespace(doc=Doc())
+ADD = {"calls": [], "says": lambda notes: None}
+sys.modules["poche_keynotes_add"] = types.SimpleNamespace(add=lambda doc, home, notes: ADD["calls"].append((home, notes)) or ADD["says"](notes))
+import poche_details_revit as R       # noqa: E402
+import poche_details_window as W      # noqa: E402
+
+SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Detail Starter.pushbutton", "script.py")
+FIRST = SET[u"views"][0]
+
+
+def model(families=None, point=False, tag=True):
+    del ALL[:]
+    TX.update(open=False, done=0)
+    FamilyType(quiet=True)
+    for f, t in families if families is not None else [(v[u"family"], v[u"type"]) for v in SET[u"views"]]:
+        FamilySymbol(Family(f, True), t, "OST_DetailComponents")
+    for part in sorted(set(tuple(x[u"part"]) for v in SET[u"views"] for x in v[u"notes"] if x.get(u"part"))):
+        FamilySymbol(Family(part[0], True), part[1], "OST_DetailComponents")
+    if point:
+        FamilySymbol(Family(R.POINT_FAMILY, True), u"Standard", "OST_DetailComponents")
+    if tag:
+        FamilySymbol(Family(u"Keynote Tag", True), u"Number", "OST_KeynoteTags")
+    sheet = ViewSheet(u"A-801", u"Door details")
+    TitleBlock(quiet=True).sheet = sheet.Id
+    ViewSheet(u"A-802", u"Partitions")
+    return sheet
+
+
+def press(*steps):
+    """runs the button; each step answers one window. Returns the windows it showed."""
+    del T.SCRIPT[:], T.SHOWN[:]
+    T.SCRIPT.extend(steps)
+    with io.open(SCRIPT_FILE, encoding="utf-8") as f:
+        code = f.read()
+    exec(compile(code, SCRIPT_FILE, "exec"), {"__file__": SCRIPT_FILE, "__name__": "__main__"})
+    assert not T.SCRIPT and not TX["open"], "windows not shown: %d" % len(T.SCRIPT)
+    return list(T.SHOWN)
+
+
+def show(number):
+    def step(w):
+        w.search_tb.Text = number
+        w.sheets_lb.SelectedItem = [i for i in w.sheets_lb.Items if i.Visibility == T.Vis.Visible][0]
+        assert w.go_b.IsEnabled
+        T.click(w.go_b)
+    return step
+
+
+def D_plain(xaml): return xaml.replace(u"&#x27;", u"'").replace(u"&apos;", u"'")
+
+
+def esc(w): T.press(w, T.Key.Escape)
+
+
+def on(name):
+    return lambda w: T.click(getattr(w, name))
+
+
+def made(kind):
+    return [e for e in ALL if type(e) is kind]
+
+
+work = tempfile.mkdtemp()
+os.environ["POCHE_EXCHANGE"] = work
+os.environ["HOME"] = os.environ["USERPROFILE"] = work
+try:
+    model()
+    assert u"No details yet" in press(on("ok_b"))[0].xaml
+    P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
+
+    # everything loaded and shared: a keynote on each part, the keynote point where there is no part
+    allnotes = [(u"C%02d" % i, n[u"text"], u"") for i, (_, n) in enumerate(sorted(SET[u"notes"].items()))]
+    codes = dict((P.plain(t), c) for c, t, _ in allnotes)
+    NOTES["now"] = allnotes
+    n, want = len(SET[u"views"]), [(v, x) for v in SET[u"views"] for x in v[u"notes"]]
+    own = [x for _, x in want if x.get(u"part")]
+    model(point=True)
+    shown = press(show(u"a-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert u"The details are on A-801" in shown[-1].xaml, shown[-1].xaml[-1500:]
+    assert shown[1].go_b.Content == u"Show preview" and shown[1].skip_b.Visibility == T.Vis.Collapsed
+    assert len(made(ViewDrafting)) == len(made(Viewport)) == n and TX["done"] == 1                          # one undo step
+    tags = made(Tag)
+    assert len(tags) == len(want)
+    for t, (v, x) in zip(tags, want):
+        a, c, b, m = P.leader(v, x)
+        assert t.params["KEY_VALUE"].value == codes[P.plain(SET[u"notes"][x[u"note"]][u"text"])]
+        assert (round(t.end.X * 304.8, 6), round(t.end.Y * 304.8, 6)) == tuple(a) and t.elbow.Y == (c or b)[1] / 304.8
+        assert t.TagHeadPosition.X == m[0] / 304.8
+        e = t.ref.of
+        assert (e.Symbol.Family.Name, e.Symbol.Name) == tuple(x[u"part"]) if x.get(u"part") else e.Symbol.Family.Name == R.POINT_FAMILY
+        assert abs(e.Location.Point.X * 304.8 - a[0]) < 1e-6                    # the part under the note, not the one far away
+    for d, v in zip(made(ViewDrafting), SET[u"views"]):
+        assert (d.Scale, d.DetailLevel, d.Name) == (v[u"scale"], "Fine", u"%s - %s" % (SET[u"name"], v[u"title"]))
+        assert d.params["VIEW_DESCRIPTION"].value == v[u"title"].upper() and d.look == ("OST_KeynoteTags", R.GREY)
+    assert len(made(SheetSchedule)) == 1 and made(ViewSchedule)[0].Definition.IsFilteredBySheet
+    for vp in made(Viewport):                                                  # inside the frame, whose corner isn't at zero
+        assert -.1 < vp.at.X < 2.9 and -.1 < vp.at.Y < 1.9
+    shown = press(lambda w: (T.click(w.go_b) if w.go_b.IsEnabled else None, esc(w)))        # again: the views are there
+    assert shown[0].xaml.count(u"Already in this model") == n and not shown[0].go_b.IsEnabled and TX["done"] == 1
+    print("MADE ON THE SHEET PASSED")
+
+    # without the keynote point: only the notes with a part, and the others are named
+    model()
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert len(made(Tag)) == len(own) and u"%s isn't loaded" % R.POINT_FAMILY in D_plain(shown[-1].xaml)
+    # parts not shared yet: the preview names them, and the point takes over when it is there
+    WAYS["shared"] = False
+    model()
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert u"%s isn't a shared family yet" % own[0][u"part"][0] in D_plain(shown[-1].xaml) and u"left out" in shown[2].xaml
+    assert u"family yet. %s isn't loaded" % R.POINT_FAMILY in D_plain(shown[-1].xaml)                # both reasons
+    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+        told = f.read()
+    assert u"last run.txt" in shown[2].xaml and u"Keynote tag: Keynote Tag, Number" in told and u"left out: %d" % len(want) in told
+    assert len(told.splitlines()) == 4 + len(want)
+    assert not made(Tag) and not made(ViewSchedule) and len(made(Viewport)) == n
+    model(point=True)
+    press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert len(made(Tag)) == len(want) and all(t.ref.of.Symbol.Family.Name == R.POINT_FAMILY for t in made(Tag))
+    WAYS["shared"] = True
+    # a part's type that has another code keeps it; one with the right code is used as it is
+    model()
+    taken = R.loaded(None)[tuple(own[0][u"part"])]
+    taken.params["KEYNOTE_PARAM"].value = u"OLD"
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert taken.params["KEYNOTE_PARAM"].value == u"OLD" and u"has keynote OLD already" in shown[-1].xaml
+    assert len(made(Tag)) == sum(1 for x in own if x[u"part"] != own[0][u"part"])
+    # Revit shows another code than asked: nothing is placed on trust. Esc in the preview goes back, and nothing stays
+    WAYS["tag"] = False
+    model(point=True)
+    size = len(ALL)
+    shown = press(show(u"A-801"), on("go_b"), esc, on("back_b"), esc)
+    assert u"The keynote shows ? instead of" in shown[2].xaml and len(ALL) == size and TX["done"] == 0
+    assert not any(e.params["KEYNOTE_PARAM"].value for e in ALL if isinstance(e, FamilySymbol))
+    WAYS["tag"] = True
+    model(tag=False)
+    assert u"no keynote tag" in press(show(u"A-801"), on("go_b"), esc, esc, esc)[2].xaml
+    print("WAYS OF PLACING A KEYNOTE PASSED")
+
+    # Revit refuses half way: nothing stays
+    model()
+    size, keep = len(ALL), Viewport.Create
+    calls = []
+
+    def refuse(*a):
+        calls.append(1)
+        if len(calls) == 2:
+            raise Exception(u"sheet is borrowed")
+        return keep(*a)
+    Viewport.Create = staticmethod(refuse)
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"), esc, esc)
+    Viewport.Create = staticmethod(keep)
+    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+        assert u"sheet is borrowed" in f.read()
+    assert u"Nothing was changed" in shown[3].xaml and u"sheet is borrowed" in shown[3].xaml and len(ALL) == size and TX["done"] == 0
+    print("ALL OR NOTHING PASSED")
+
+    # a family that isn't loaded, or without its type
+    model([(FIRST[u"family"], u"Other")])
+    x = press(esc)[0]
+    assert u"Load it again with its type %s" % FIRST[u"type"] in x.xaml and u"Load this family: %s" % SET[u"views"][1][u"family"] in x.xaml
+    assert not any(i.IsEnabled or i.IsSelected for i in x.views_lb.Items) and not x.go_b.IsEnabled
+    print("NOT LOADED PASSED")
+
+    # the notes: one is close to the project's, one is reworded, one is cleared, the rest are added by the Keynotes tool
+    keys = P.keys_of(SET[u"views"])
+    first = SET[u"notes"][keys[0]][u"text"]
+    NOTES["now"] = [(u"X1", first + u", TYPICAL", u"")]
+    model(point=True)
+
+    def write(w):
+        assert w.c0_t.Text == u"New" and w.go_b.Content == u"Add %d notes" % len(keys)
+        T.click(w.o0_b)
+        assert w.w0_tb.Text == first + u", TYPICAL" and w.c0_t.Text == u"X1"
+        w.w1_tb.Text, w.w2_tb.Text = u"MY OWN WORDS", u" "
+        assert w.c2_t.Text == u"Left off" and w.go_b.Content == u"Add %d notes" % (len(keys) - 2)
+        T.click(w.go_b)
+    # its window is closed: back to the words, which are kept
+    ADD["says"] = lambda notes: None
+    shown = press(show(u"A-801"), write, lambda w: (T.click(w.back_b)), esc)
+    assert shown[2].w1_tb.Text == u"MY OWN WORDS" and shown[2].w2_tb.Text == u"" and TX["done"] == 0
+    home_, sent = ADD["calls"][-1]
+    assert home_ == os.path.join(work, u"keynotes") and len(sent) == len(keys) - 2 and u"MY OWN WORDS" in [x[u"text"] for x in sent]
+
+    # it adds them, and one is reworded there: the detail follows the file
+    def add(notes):
+        NOTES["now"] = NOTES["now"] + [(u"N%02d" % i, u"REWORDED" if x[u"text"] == u"MY OWN WORDS" else x[u"text"], u"") for i, x in enumerate(notes)]
+        return dict((x[u"text"], u"N%02d" % i) for i, x in enumerate(notes))
+    ADD["says"] = add
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    cleared = [x for _, x in want if x[u"note"] == keys[2]]
+    assert u"Put it back: " in shown[1].xaml
+    assert len(made(Tag)) == len(want) - len(cleared) and u"left out" not in shown[2].xaml, shown[2].xaml[-2500:]
+    with io.open(os.path.join(work, u"details", u"words", u"words.json"), encoding="utf-8") as f:
+        kept = list(json.load(f).values())[0][SET[u"id"]]
+    assert kept == {keys[0]: first + u", TYPICAL", keys[1]: u"REWORDED", keys[2]: u""}, kept
+
+    # only some come back: it asks again, and goes on without the others
+    os.remove(os.path.join(work, u"details", u"words", u"words.json"))
+    NOTES["now"] = []
+    ADD["says"] = lambda notes: add(notes[:1])
+    model(point=True)
+    shown = press(show(u"A-801"), on("go_b"), on("skip_b"), on("make_b"), on("ok_b"))
+    assert u"aren't in the keynote file" in D_plain(shown[3].xaml) and set(t.params["KEY_VALUE"].value for t in made(Tag)) == {u"N00"}
+    print("BUTTON PASSED")
+finally:
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(home, ignore_errors=True)
+print("DETAIL STARTER PASSED")
