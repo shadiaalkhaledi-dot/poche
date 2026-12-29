@@ -15,6 +15,7 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 | `T` is protected in AutoLISP; in Python avoid shadowing `id`, `type`, `str`. | Past bugs. | review |
 | Element ids as text: `el.Id.ToString()`, not `IntegerValue`. | `IntegerValue` is deprecated in Revit 2024+. | review |
 | Writing files: `io.open(path, "w", encoding="utf-8")` and write `u""` text (wrap `json.dumps` in `u"" + ...`). | Python 2 str/unicode mix-ups. | review |
+| `json.dumps(..., ensure_ascii=False)`, always. | The default (ASCII) form stops with a UnicodeDecodeError in IronPython on a name with an accent (found in Survey Types, 29 Dec 2026). | review |
 
 ## 2. Revit API
 
