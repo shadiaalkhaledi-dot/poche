@@ -9,6 +9,7 @@ import math
 import os
 import sys
 import uuid
+import weakref
 
 import formula as F
 import model as M
@@ -140,9 +141,9 @@ def _(sim, a):
     return sim.make("DefinitionFile", _file=sim.shared_file)
 
 
-rule("get", "DefinitionFile.Groups", label="reference")(lambda sim, f: sim.make("DefinitionGroups", _file=f._file))
+rule("get", "DefinitionFile.Groups", label="reference")(lambda sim, f: sim.make("DefinitionGroups", _file=f._file, _from=weakref.ref(f)))
 rule("get", "DefinitionGroup.Definitions", label="reference")(
-    lambda sim, g: sim.make("Definitions", _file=g._file, _group=g._name))
+    lambda sim, g: sim.make("Definitions", _file=g._file, _group=g._name, _from=g._from))
 
 
 @rule("call", "DefinitionGroups.Create", label="reference")
@@ -151,7 +152,7 @@ def _(sim, groups, name):
     if name in have:
         sim.fail("ArgumentException", "The group name is already in use.")
     have[name] = {}
-    return sim.make("DefinitionGroup", _file=groups._file, _name=name)
+    return sim.make("DefinitionGroup", _file=groups._file, _name=name, _from=groups._from)
 
 
 @rule("new", "ExternalDefinitionCreationOptions", label="reference")
@@ -170,7 +171,7 @@ def _(sim, d, o):
     if any(o._name in g or o._guid in g.values() for g in whole.values()):
         sim.fail("ArgumentException", "The parameter name or its GUID is already in this file.")
     whole[d._group][o._name] = o._guid
-    return sim.make("ExternalDefinition", _name=o._name, _guid=o._guid, _kind=o._kind, _file=d._file, _about=o._about)
+    return sim.make("ExternalDefinition", _name=o._name, _guid=o._guid, _kind=o._kind, _file=d._file, _about=o._about, _from=d._from)
 
 
 @rule("call", "UnitUtils.ConvertToInternalUnits", label="revit")
@@ -1864,6 +1865,8 @@ def _(sim, fm, name, group, spec, *instance):
 def shared_param(sim, d, group, instance):
     sim.note("whether Revit takes a shared parameter made from a file that is only there for a moment",
              "The first build with shared parameters shows it")
+    if d._from() is None:                            # seen in Revit on 2026-12-29, there only when .NET had cleared the file away. Here at once
+        sim.fail("InvalidObjectException", "The referenced object is not valid, possibly because it has been deleted from the database, or its creation was undone.")
     if sim.shared_file != d._file:
         raise NotKnown("adding a shared parameter after Revit was pointed at another file")
     if sim.state.param_named(d._name) is not None or [p for p in sim.state.params.values() if p.guid == d._guid]:

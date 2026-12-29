@@ -66,7 +66,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"21"
+VERSION = u"22"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -681,12 +681,9 @@ class Build(object):
         rules = self.standards["parameters"]
         group = lambda p: forge(rules["groups"][p["group"]]["revit"])
         kind = lambda p: forge(rules["kinds"][p["kind"]]["revit"])
-        shared, ready = [p for p in self.family["parameters"] if p.get("shared")], {}
+        shared, ids, left = [p for p in self.family["parameters"] if p.get("shared")], {}, None
         book = office.SharedFile(self.doc.Application, self.say)
         try:
-            if shared:
-                self.start(3, u"the office's shared parameters")
-                ready = book.open([(p["name"], p["guid"], kind(p), p["tooltip"]) for p in shared])
             for p in self.family["parameters"]:
                 self.start(3, p["name"])
                 if p["kind"] == u"family_type":      # its values are loaded types of one category
@@ -695,18 +692,20 @@ class Build(object):
                     new = self.fm.AddParameter(p["name"], group(p), self.choices[p["name"]][0][1].Category, False)
                     self.fm.SetDescription(new, p["tooltip"])
                 elif p.get("shared"):
-                    new = self.fm.AddParameter(ready[p["name"]][0], group(p), bool(p["instance"]))
+                    made, ids[p["name"]] = book.open([(p["name"], p["guid"], kind(p), p["tooltip"])])[p["name"]]
+                    new = self.fm.AddParameter(made, group(p), bool(p["instance"]))
+                    left = book.close() or left
                 else:
                     new = self.fm.AddParameter(p["name"], group(p), kind(p), bool(p["instance"]))
                     self.fm.SetDescription(new, p["tooltip"])
                 self.params[p["name"]], self.kinds[p["name"]] = new, p["kind"]
         finally:
-            left = book.close()
+            left = book.close() or left
             if left:
                 self.refused.append({"call": u"Application.SharedParametersFilename", "error": left, "line": None, "step": self.step,
                                      "why": u"In Manage > Shared Parameters, pick your own file again: %s" % (book.before or u"none was set")})
         for p in shared:
-            self.attempt(u"shared parameter " + p["name"], lambda p=p: self.check_shared(p, ready[p["name"]][1], kind(p)))
+            self.attempt(u"shared parameter " + p["name"], lambda p=p: self.check_shared(p, ids[p["name"]], kind(p)))
         self.values = R.values(self.recipe, self.family, self.family["types"][0]["name"])
         for p in self.family["parameters"]:
             if p["name"] in self.values:
