@@ -551,6 +551,32 @@ try:
     stay["sim"].saved.pop(os.path.join(built, flat[0] + ".rfa"))
     page = press_set([0, "shared", True], stay)[1]
     assert "1 of 2 parts are shared." in page and flat[0] + ".rfa was left as it is: The file could not be found." in page, page
+    # a part that a person has open is left alone: by its file however that is spelled, by its name, or because Revit hands it back
+    part = os.path.join(built, flat[1] + ".rfa")
+    for f in stay["sim"].saved[part].all("Family"):
+        f.settings.pop("FAMILY_SHARED", None)
+    elsewhere = os.path.join(stay["home"], "a way round")
+    os.symlink(built, elsewhere)
+    for title, at in ((flat[1] + ".rfa", part), (flat[1], ""), (flat[1].upper() + ".rfa", ""), ("Another title", os.path.join(built, ".", flat[1] + ".rfa")),
+                      ("Another title", os.path.join(built, "..", label, flat[1].upper() + ".RFA")), ("Not told", os.path.join(elsewhere, "..", "a way round", flat[1] + ".rfa"))):
+        page = press_set([0, "shared", True], stay, prepare=lambda sim: sim.also_open.update({title: at}))[1]
+        assert flat[1] + ".rfa is open in Revit. Save and close it" in page and not any(f.settings.get("FAMILY_SHARED") for f in stay["sim"].saved[part].all("Family") if f.owner), (title, at, page)
+    import types
+    sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit")})
+    sys.modules["Autodesk.Revit"].DB = None
+    import poche_family_share as sharing
+    for m in ("Autodesk", "Autodesk.Revit", "poche_family_share"):
+        del sys.modules[m]
+    class Held(object):                              # Revit gives the open one back, and nothing in its name or path said so
+        Title, PathName = "Something else", "Z:\\mapped\\other.rfa"
+        def Equals(self, other):
+            return self is other
+    held = Held()
+    class App(object):
+        Documents = [held]
+        def OpenDocumentFile(self, path):
+            return held
+    assert sharing.share(App(), [part]) == [{"path": part, "said": sharing.OPEN, "ok": False}], "a tick, a save or a close would have raised"
     print("SHARED PARTS PASSED")
     # Revit refuses that line: it is told, and the family passes all the same
     for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):

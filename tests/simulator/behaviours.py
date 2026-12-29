@@ -307,8 +307,9 @@ rule("get", "Document.FamilyManager", label="revit")(lambda sim, d: sim.make("Fa
 rule("get", "Document.FamilyCreate", label="revit")(lambda sim, d: sim.make("FamilyItemFactory", _text="FamilyCreate"))
 rule("get", "Document.Settings", label="reference")(lambda sim, d: sim.make("Settings", _text="Settings"))
 rule("get", "Document.Application", label="revit")(lambda sim, d: sim.make("Application", _text="Application"))
-rule("get", "Document.PathName", label="assumed")(lambda sim, d: sim.path)
-rule("get", "Document.Title", label="assumed")(lambda sim, d: os.path.basename(sim.path)[:-4] or "Family1")
+rule("get", "Document.PathName", label="assumed")(lambda sim, d: d._open[1] if "_open" in d.__dict__ else sim.path)
+rule("get", "Document.Title", label="assumed")(
+    lambda sim, d: d._open[0] if "_open" in d.__dict__ else os.path.basename(sim.path)[:-4] or "Family1")
 rule("get", "Document.IsModifiable", label="reference")(lambda sim, d: bool(sim.open))
 rule("get", "Document.IsReadOnly", label="reference")(lambda sim, d: False)
 rule("get", "Application.FamilyTemplatePath", label="reference")(lambda sim, a: "templates")
@@ -339,8 +340,18 @@ def _(sim, d, path):
     sim.path = path
 
 
+def persons(sim):
+    return [sim.make("Document", _text="open: " + t, _open=(t, p)) for t, p in sorted(sim.also_open.items())]
+
+
+def not_a_persons(d):
+    if "_open" in d.__dict__:
+        raise NotKnown("saving, changing or closing %s, which a person has open" % d._open[0], "Leave it alone")
+
+
 @rule("call", "Document.Close", label="reference")
 def _(sim, d, keep=True):
+    not_a_persons(d)
     if keep or sim.open or not sim.behind:
         sim.fail("InvalidOperationException", "This document can't be closed.")
     sim.state, sim.path = sim.behind.pop(), sim.paths.pop()
@@ -349,6 +360,11 @@ def _(sim, d, keep=True):
 
 @rule("call", "Application.OpenDocumentFile", label="reference")
 def _(sim, a, path):
+    """Autodesk doesn't say what it gives for a file that is open already. Here: the open one, which is the worst case."""
+    flat = lambda p: os.path.realpath(p).lower()
+    for d in persons(sim):
+        if d._open[1] and flat(d._open[1]) == flat(path):
+            return d
     if path not in sim.saved:
         sim.fail("FileNotFoundException", "The file could not be found.")
     sim.behind.append(sim.state)
@@ -360,6 +376,7 @@ def _(sim, a, path):
 @rule("call", "Document.Save", label="reference")
 def _(sim, d):
     """Revit keeps the file as it was beside the new one, with a number in its name."""
+    not_a_persons(d)
     if sim.no_save or sim.open:
         sim.fail("InvalidOperationException", sim.no_save or "There is an open transaction.")
     if sim.path not in sim.saved:
@@ -370,7 +387,8 @@ def _(sim, d):
     sim.saved[sim.path] = sim.state
 
 
-rule("get", "Application.Documents", label="reference")(lambda sim, a: [sim.document])
+rule("get", "Application.Documents", label="reference")(lambda sim, a: [sim.document] + persons(sim))
+rule("call", "Document.Equals", label="reference")(lambda sim, d, other: d == other)
 
 
 @rule("new", "ImageExportOptions", label="reference")
