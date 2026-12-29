@@ -61,4 +61,5 @@ S2 = json.loads(json.dumps(S)); S2["roster"][1]["blocks"] = ["M42.8.01-M42.8.99"
 p4 = set((f["rule"], f["uid"]) for f in SC.check(run2, S2, [run1])["flags"])
 assert ("NUM-BLOCK", "b-vent") in p4
 assert set(r[0] for r in SC.RULES) >= set(r for r, _ in E["run2"] + E["case2"])
+assert set(SC.WORDS) == set(r[0] for r in SC.RULES)
 print("SHEETCLASH PASSED (%d flags in run 2)" % len(got["flags"]))

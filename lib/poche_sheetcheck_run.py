@@ -8,7 +8,7 @@ main(quick=False)  Check and Label Run: asks for a label (Bid, Add 1 ...), confi
 """
 import os
 
-from pyrevit import revit, DB, script
+from pyrevit import revit, script
 import poche_ui as ui
 import poche_dialogs as D
 import poche_sheetcheck as SC
@@ -33,14 +33,13 @@ def note(title, msg, detail=None):
 
 def _run(doc, out, accent, quick, script_file):
     # ---- where: one folder per project (named after the host's central model, not the local copy) ----
+    if doc.IsFamilyDocument:
+        note(u"Open a project first", u"Sheet Clash reads the sheets of a project and its links. This is a family.")
+        return
     host_path = RV.model_path(doc)
+    project = RV.host_name(doc, host_path)
     exchange = ui.exchange_dir(script_file)
     if host_path.startswith(u"cloud:"):
-        # cloud (ACC) model: its title, without a local-copy suffix like "_username"
-        project = doc.Title
-        user = os.environ.get("USERNAME") or u""
-        if user and project.lower().endswith(u"_" + user.lower()):
-            project = project[:-(len(user) + 1)]
         old_dir = os.path.join(IO.poche_folder(exchange), u"sheetclash", IO.slug(host_path[len(u"cloud:"):]))
         new_dir = os.path.join(IO.poche_folder(exchange), u"sheetclash", IO.slug(project))
         if os.path.isdir(old_dir) and not os.path.exists(new_dir):
@@ -48,10 +47,17 @@ def _run(doc, out, accent, quick, script_file):
                 os.rename(old_dir, new_dir)      # first runs went to a folder named by the cloud ID
             except Exception:
                 pass
-    else:
-        project = os.path.splitext(os.path.basename(host_path))[0] or doc.Title
     folder = IO.project_dir(exchange, project)
-    st = IO.load_settings(folder)
+    try:
+        st = IO.load_settings(folder)
+    except Exception as e:                       # open in Excel, or damaged
+        note(u"The settings can't be read", u"Close %s if it's open in Excel, then run this again. Nothing was "
+             u"checked or saved." % IO.SETTINGS, detail=u"%s\n%s" % (os.path.join(folder, IO.SETTINGS), e))
+        return
+    renamed = False
+    for r in st[u"roster"]:                      # written when the open model still went by its local copy's name
+        if doc.Title != project and r[u"match"].lower() == u"*%s*" % doc.Title.lower():
+            r[u"match"], renamed = project.lower(), True
 
     # ---- 1. label: the date by default; the person running it can tag an issue ----------------------
     labels = st[u"issue_labels"] or [u"Bid"] + [u"Add %d" % i for i in range(1, 6)] + [u"IFC"]
@@ -77,7 +83,7 @@ def _run(doc, out, accent, quick, script_file):
             new.append((m, d, conf, why))
     if new and quick:
         # no questions: proposals go into the settings unconfirmed, the check uses them
-        unconfirmed = [(u"*%s*" % m[u"name"].lower(), d, why) for m, d, conf, why in new]
+        unconfirmed = [(m[u"name"].lower(), d, why) for m, d, conf, why in new]
     elif new:
         rows = [(m[u"key"], (d or u"?"), m[u"name"], u"%d%% · %s" % (int(conf * 100), why)) for m, d, conf, why in new]
         picked = D.pick(rows, u"Disciplines for %d new model%s" % (len(new), u"" if len(new) == 1 else u"s"),
@@ -89,28 +95,34 @@ def _run(doc, out, accent, quick, script_file):
                         eyebrow=u"Sheet Clash", section=SEC)
         picked = set(picked or [])
         for m, d, conf, why in new:
-            st[u"roster"].append({u"match": u"*%s*" % m[u"name"].lower(), u"discipline": d, u"owner": u"",
-                                  u"blocks": [], u"expected": True, u"confirmed": m[u"key"] in picked, u"why": why}
-                                 if m[u"key"] in picked else
-                                 {u"match": u"", u"discipline": d, u"why": why, u"skip": True})
-        st[u"roster"] = [r for r in st[u"roster"] if not r.get(u"skip")]
-        unconfirmed = [(u"*%s*" % m[u"name"].lower(), d, why) for m, d, conf, why in new if m[u"key"] not in picked]
+            if m[u"key"] in picked:
+                st[u"roster"].append({u"match": m[u"name"].lower(), u"discipline": d, u"owner": u"",
+                                      u"blocks": [], u"expected": True, u"confirmed": True, u"why": why})
+        unconfirmed = [(m[u"name"].lower(), d, why) for m, d, conf, why in new if m[u"key"] not in picked]
     else:
         unconfirmed = []
-    if new or not st[u"exists"] or not st.get(u"has_ignore_tab"):
-        IO.write_settings(folder, st, proposals=unconfirmed)
-        st = IO.load_settings(folder)
+    settings_locked = False
+    if new or renamed or not st[u"exists"] or not st.get(u"has_ignore_tab"):
+        _path, settings_locked = IO.write_settings(folder, st, proposals=unconfirmed)
+        if settings_locked:                      # open in Excel: this run still uses what was just picked
+            st[u"roster"] += [{u"match": n, u"discipline": d, u"owner": u"", u"blocks": [], u"expected": True,
+                               u"confirmed": False} for n, d, _why in unconfirmed]
+            st[u"issue_labels"] = st[u"issue_labels"] or labels
+        else:
+            st = IO.load_settings(folder)
 
     # ---- 4. save, re-check every run, rebuild the workbook and the page data -------------------------
     IO.save_run(folder, run)
     runs = IO.load_runs(folder)
-    ev = IO.evaluate(runs, st)
+    ev = IO.evaluate(IO.shown(runs, st), st)
     latest, res = ev[-1]
     hist_path, locked = IO.write_history(folder, ev, st)
     IO.write_data_js(folder, ev, st)
 
     if quick:
         _quick_view(out, accent, folder, latest, res, runs, locked)
+        if settings_locked:
+            _say_settings_locked()
         _offer_schedule(doc, folder)
         return
 
@@ -149,7 +161,7 @@ def _run(doc, out, accent, quick, script_file):
                 who += u" · %s, proposed, not yet confirmed in the settings" % mi[u"discipline"]
             mlevel = [f for f in mflags if f[u"uid"] is None and f[u"rule"] != u"MODEL-UNASSIGNED"]
             if mlevel:
-                who += u" · " + u"; ".join(u"%s: %s" % (f[u"rule"], f[u"msg"]) for f in mlevel)
+                who += u" · " + u"; ".join(_words(f) for f in mlevel)
             rows.append(u'<div class="dt-row"><div class="dt-ico">%s</div><div class="dt-main"><div class="dt-title">'
                         u'<b>%s</b></div><div class="dt-meta">%s · %s</div></div><div class="dt-right">%s</div></div>'
                         % (ui.glyph("inventory", accent), ui.esc(m[u"name"]), ui.esc(who), ui.esc(state),
@@ -158,8 +170,8 @@ def _run(doc, out, accent, quick, script_file):
             for s in sorted(flagged, key=lambda s: (min(sev_rank[f[u"severity"]] for f in flags_by_sheet[(m[u"key"], s[u"uid"])]),
                                                     IO._natural(s[u"number"]))):
                 fl = sorted(flags_by_sheet[(m[u"key"], s[u"uid"])], key=lambda f: sev_rank[f[u"severity"]])
-                num = out.linkify(DB.ElementId(int(s[u"eid"])), s[u"number"]) if m[u"key"] == host_key else ui.esc(s[u"number"])
-                meta = u" · ".join(u"%s %s: %s" % (f[u"severity"], f[u"rule"], f[u"msg"]) for f in fl)
+                num = out.linkify(doc.GetElement(s[u"uid"]).Id, s[u"number"]) if m[u"key"] == host_key else ui.esc(s[u"number"])
+                meta = u" · ".join(f[u"severity"] + u": " + _words(f, s[u"number"]) for f in fl)
                 rows.append(u'<div class="dt-row" style="padding-left:44px"><div class="dt-main"><div class="dt-title">%s  %s'
                             u'</div><div class="dt-meta">%s</div></div><div class="dt-right">%s</div></div>'
                             % (num, ui.esc(s[u"name"]), ui.esc(meta), ui.dot(dot[fl[0][u"severity"]])))
@@ -172,9 +184,9 @@ def _run(doc, out, accent, quick, script_file):
     if general:
         blocks.insert(0, u'<div class="dt-label">Models</div><div class="dt-rows">%s</div>' % u"".join(
             u'<div class="dt-row"><div class="dt-main"><div class="dt-title">%s</div><div class="dt-meta">%s</div></div>'
-            u'<div class="dt-right">%s</div></div>' % (ui.esc(f[u"rule"]), ui.esc(f[u"msg"]), ui.dot(dot[f[u"severity"]]))
+            u'<div class="dt-right">%s</div></div>' % (ui.esc(SC.WORDS[f[u"rule"]]), ui.esc(f[u"msg"]), ui.dot(dot[f[u"severity"]]))
             for f in general))
-    na = (u"Not checked: %s (no sheet collections in these models)." % u", ".join(res[u"na"])) if res[u"na"] else u""
+    na = (u"Not checked: %s (no sheet collections in these models)." % u", ".join(SC.WORDS[r] for r in res[u"na"])) if res[u"na"] else u""
     loaded = [m for m in latest[u"models"] if m.get(u"loaded")]
     sub = u"Run %s%s · %d models read in %ss · nothing in the model was changed." % (
         latest[u"local"][:16].replace(u"T", u" "), (u" · " + latest[u"label"]) if latest[u"label"] else u"",
@@ -187,6 +199,8 @@ def _run(doc, out, accent, quick, script_file):
         u"".join(blocks), u"", ui.esc(na), ui.esc(folder),
         ui.footer([u"ViewSheet", u"RevitLinkInstance.GetLinkDocument", u"SheetCollection", u"ViewSheetSet"])))
 
+    if settings_locked:
+        _say_settings_locked()
     # ---- 6. next ---------------------------------------------------------------------------------------
     msg = u"%d Block · %d Warn across %d sheets in %d models." % (
         count(res[u"flags"], u"Block"), count(res[u"flags"], u"Warn"), len(latest[u"sheets"]), len(loaded))
@@ -201,7 +215,24 @@ def _run(doc, out, accent, quick, script_file):
     ], message=msg, eyebrow=u"Sheet Clash", section=SEC, width=560)
     target = {u"page": os.path.join(folder, IO.PAGE), u"xlsx": hist_path, u"settings": os.path.join(folder, IO.SETTINGS), u"folder": folder}.get(nxt)
     if target:
-        os.startfile(target)
+        _open(target)
+
+
+def _words(f, number=None):
+    """a flag in plain words, with its detail when that says more than the sheet's own number"""
+    return SC.WORDS[f[u"rule"]] + (u"" if f[u"msg"] == number else u" (%s)" % f[u"msg"])
+
+
+def _open(path):
+    try:
+        os.startfile(path)
+    except Exception as e:
+        note(u"It didn't open", u"Open it yourself from this place.", detail=u"%s\n%s" % (path, e))
+
+
+def _say_settings_locked():
+    note(u"The settings weren't updated", u"%s is open in Excel, so new models and disciplines couldn't be added to it. This "
+         u"run used them. Close it, and the next run asks or adds them again." % IO.SETTINGS)
 
 
 def _quick_view(out, accent, folder, latest, res, runs, locked):
@@ -225,7 +256,9 @@ def _quick_view(out, accent, folder, latest, res, runs, locked):
         block = any(f[u"severity"] == u"Block" for f in hits.values())
         what = u"same discipline" if any(f[u"rule"] == u"NUM-DUP-DISC" for f in hits.values()) else \
             u"same model" if any(f[u"rule"] == u"NUM-DUP-IN" for f in hits.values()) else u"different disciplines"
-        who = u" · ".join(u"%s  %s  (%s, %s)" % (sheets[k][u"number"], sheets[k][u"name"], names[k[0]], disc[k[0]])
+        inside = any(f[u"rule"] == u"NUM-DUP-IN" for f in hits.values())        # then the collection tells them apart
+        who = u" · ".join(u"%s  %s  (%s, %s)" % (sheets[k][u"number"], sheets[k][u"name"], names[k[0]],
+                                                 inside and sheets[k].get(u"collection") or disc[k[0]])
                           for k in sorted(hits, key=lambda k: names[k[0]].lower()))
         rows.append(u'<div class="dt-row"><div class="dt-main"><div class="dt-title"><b>%s</b> · %s</div>'
                     u'<div class="dt-meta">%s</div></div><div class="dt-right">%s</div></div>'
@@ -307,7 +340,7 @@ def _offer_schedule(doc, folder=None):
     what = D.choose(u"Quick Check done", opts, eyebrow=u"Sheet Clash", section=SEC, width=540,
                     message=u"Nothing in the model was changed.")
     if what == u"page" and folder:
-        os.startfile(os.path.join(folder, IO.PAGE))
+        _open(os.path.join(folder, IO.PAGE))
     elif what == u"open":
         revit.uidoc.ActiveView = have[0]
     elif what == u"make":

@@ -25,7 +25,7 @@ RULES = [
     # id, severity, scope, description
     (u"NUM-DUP-DISC", u"Block", u"run", u"Same number in two models of the same discipline"),
     (u"NUM-DUP-X", u"Warn", u"run", u"Same number in models of different disciplines (usually a wrong prefix)"),
-    (u"NUM-DUP-IN", u"Block", u"run", u"Same number twice in one model once normalized (M42.7.60 and M42.07.60)"),
+    (u"NUM-DUP-IN", u"Block", u"run", u"Same number twice in one model once normalized (M42.7.60 and M42.07.60). Warn when each is in its own sheet collection"),
     (u"DISC-PREFIX", u"Warn", u"run", u"Number prefix doesn't match the model's discipline"),
     (u"MODEL-UNASSIGNED", u"Warn", u"run", u"Loaded model that matches no roster row"),
     (u"MODEL-MISSING", u"Warn", u"run", u"Roster model marked expected is missing or unloaded"),
@@ -44,6 +44,17 @@ RULES = [
     (u"PSET-MISSING", u"Warn", u"run", u"Carries an issue revision, but isn't in the print set of that name"),
 ]
 SEVERITY = dict((r[0], r[1]) for r in RULES)
+# the same in a few words, for the window and the page. The codes stay in the Excel, where the Rules tab explains them
+WORDS = {
+    u"NUM-DUP-DISC": u"Used twice, same discipline", u"NUM-DUP-X": u"Used twice, different disciplines",
+    u"NUM-DUP-IN": u"Used twice in this model", u"DISC-PREFIX": u"Prefix of another discipline",
+    u"MODEL-UNASSIGNED": u"Model not in the roster", u"MODEL-MISSING": u"Expected model not loaded",
+    u"NUM-FMT": u"Number written differently", u"NUM-BLOCK": u"Outside its number block", u"NAME-DUP": u"Name used twice",
+    u"COL-NONE": u"In no collection", u"COL-EMPTY": u"Empty collection", u"TB-NONE": u"No title block",
+    u"TB-MULTI": u"Several title blocks", u"SHEET-EMPTY": u"Nothing on it", u"PLACEHOLDER-IN-SET": u"Placeholder in a collection",
+    u"LIST-HIDDEN": u"Left out of sheet lists", u"LIST-HIDDEN-REV": u"Issued, left out of sheet lists",
+    u"REV-ORPHAN-ISSUE": u"Not in that issue's run", u"PSET-MISSING": u"Not in the print set",
+}
 COLLECTION_RULES = (u"COL-NONE", u"COL-EMPTY", u"PLACEHOLDER-IN-SET", u"LIST-HIDDEN")
 
 DEFAULT_DISCIPLINES = {u"A": u"Architectural", u"S": u"Structural", u"M": u"Mechanical", u"P": u"Plumbing",
@@ -131,12 +142,17 @@ def is_working(number, patterns):
 
 # ---- roster ----------------------------------------------------------------------------------
 def roster_row(model, roster):
+    """The row written for exactly this model, else the longest pattern that fits: '*proj_me*' also fits
+    PROJ_ME_LEVEL2, which may have a row of its own."""
+    texts = [(model.get(k) or u"").lower() for k in (u"name", u"path")]
+    best, size = None, 0
     for row in roster or []:
         pat = (row.get(u"match") or u"").lower()
-        if pat and (fnmatch.fnmatch(model.get(u"name", u"").lower(), pat)
-                    or fnmatch.fnmatch(model.get(u"path", u"").lower(), pat)):
+        if pat and pat.strip(u"*") in texts:
             return row
-    return None
+        if len(pat) > size and any(fnmatch.fnmatch(t, pat) for t in texts):
+            best, size = row, len(pat)
+    return best
 
 
 def propose(model, sheets, disciplines=None):
@@ -169,8 +185,8 @@ def check(run, settings, labelled_runs=None):
     labels = [l.upper() for l in settings.get(u"issue_labels", [])]
     flags = []
 
-    def flag(rule, model=None, uid=None, msg=u""):
-        flags.append({u"rule": rule, u"severity": SEVERITY[rule], u"model": model, u"uid": uid, u"msg": msg})
+    def flag(rule, model=None, uid=None, msg=u"", severity=None):
+        flags.append({u"rule": rule, u"severity": severity or SEVERITY[rule], u"model": model, u"uid": uid, u"msg": msg})
 
     # models: discipline from the roster, or proposed
     info = {}
@@ -206,9 +222,12 @@ def check(run, settings, labelled_runs=None):
             models.setdefault(s[u"model"], []).append(s)
         for mk, inside in models.items():
             if len(inside) > 1:
+                # Revit takes a number once per sheet collection (a cover sheet in each package), so that only warns
+                each_own = len(set(s.get(u"collection") for s in inside)) == len(inside)
                 for s in inside:
-                    flag(u"NUM-DUP-IN", mk, s[u"uid"], u"%s also as %s" % (
-                        s[u"number"], u", ".join(o[u"number"] for o in inside if o is not s)))
+                    flag(u"NUM-DUP-IN", mk, s[u"uid"], u"%s also as %s" % (s[u"number"], u", ".join(
+                        o[u"number"] + (u" in %s" % (o.get(u"collection") or u"no collection") if each_own else u"")
+                        for o in inside if o is not s)), u"Warn" if each_own else None)
         if len(models) > 1:
             for s in ss:
                 mine = info[s[u"model"]][u"discipline"]
@@ -280,9 +299,12 @@ def check(run, settings, labelled_runs=None):
     if not any(m.get(u"has_collections") for m in run[u"models"]):
         na |= set(COLLECTION_RULES)
 
-    # issue revisions: claimed issue vs the labelled run and the print set of that name
+    # issue revisions: claimed issue vs the labelled run and the print set of that name.
+    # A model that wasn't loaded in that run says nothing about its sheets
     in_run = dict((l.upper(), set((s[u"model"], s[u"uid"]) for s in r[u"sheets"]))
                   for r in (labelled_runs or []) for l in [r.get(u"label") or u""] if l)
+    read_in = dict((l.upper(), set(m[u"key"] for m in r[u"models"] if m.get(u"loaded", True)))
+                   for r in (labelled_runs or []) for l in [r.get(u"label") or u""] if l)
     for s in run[u"sheets"]:
         m = info[s[u"model"]][u"model"]
         psets = dict((k.upper(), set(v)) for k, v in (m.get(u"print_sets") or {}).items())
@@ -290,7 +312,7 @@ def check(run, settings, labelled_runs=None):
             for lab in labels:
                 if not re.search(r"\b%s\b" % re.escape(lab), desc.upper()):
                     continue
-                if lab in in_run and (s[u"model"], s[u"uid"]) not in in_run[lab]:
+                if lab in in_run and s[u"model"] in read_in[lab] and (s[u"model"], s[u"uid"]) not in in_run[lab]:
                     flag(u"REV-ORPHAN-ISSUE", s[u"model"], s[u"uid"],
                          u"%s says “%s” but wasn't in the %s run" % (s[u"number"], desc, lab.title()))
                 if lab in psets and s[u"uid"] not in psets[lab]:
