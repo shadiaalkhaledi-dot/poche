@@ -151,7 +151,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 11, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 13, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -285,6 +285,23 @@ try:
     assert not sim.behind and not sim.state.all("Extrusion") and len(sim.saved) == 3 and [len(s.all("FilledRegion")) for s in sim.saved.values()] == [1, 1, 0]
     assert len(sets) == 1 and sets[0]["format"] == "dlg-report-set/1" and [p["family"] for p in sets[0]["parts"]] == names[:3] and sets[0]["folder"] == label, sets
     assert [r["recipe"]["family"] for r in sets[0]["reports"]] == names[:3] and all(p["saved"] for p in sets[0]["parts"]) and work not in json.dumps(sets[0]["parts"])
+    # a small part for another category than its template's: the click switches it, nobody has to
+    keep_many, keep_standards = many, dict(standards)
+    many = json.loads(json.dumps(many).replace('"Generic Models"', '"Doors"'))
+    for key in ("tables_approved", "check_stamp"):
+        many["approval"][key] = {"fingerprint": R.fingerprint(many)}
+    in_doors = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
+    in_doors["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])
+    standards.clear(); standards.update(in_doors)
+
+    def generic(sim):
+        for f in many["families"]:
+            if f["template"] == "Metric Generic Model.rft":
+                sim.template_files[os.path.join(work, "templates", f["template"])] = TEMPLATES["Generic Models"]
+    page, made, sim = [press_set([0, all_of_them, True] + picks, {}, prepare=generic)[i] for i in (1, 2, 4)]
+    assert "All 3 parts are built, tested and saved." in page and sorted(s.kind for s in sim.saved.values()) == ["Detail Items", "Detail Items", "Doors"], page[:1500]
+    many = keep_many
+    standards.clear(); standards.update(keep_standards)
     # the second time it knows the templates, asks about what passed before, and never writes over the first folder
     shown, page, made, _, _ = press_set([0, all_of_them, False, True], stay)
     assert sorted(made) == [label, label + " (2)"] and shown[2][0] == "Leave out what you have built already?" and shown[2][1].startswith("3 of"), (made, shown)
@@ -294,6 +311,7 @@ try:
     stay = {"home": tempfile.mkdtemp(dir=work)}
     there = os.path.join(stay["home"], "exchange", "families", "reports")
     put(there, "odd.json", [1])
+    put(there, "odder.json", dict(sets[0]["reports"][0], recipe=None))
     one, two, three = sets[0]["reports"]
     put(there, one["job"] + " v1 revit.json", one)
     put(there, two["job"] + " v1 revit.json", dict(two, recipe=dict((k, v) for k, v in two["recipe"].items() if k != "part")))
@@ -302,6 +320,9 @@ try:
     assert shown[2][1].startswith("1 of") and shown[3][0] == "Build 2 parts?" and made == {label: [n + ".rfa" for n in sorted(names[1:3])]}, (shown, made)
     assert "Load %s too, from where you saved it." % names[0] in page and "All 2 parts are built" in page and "pick DET_Sample Boards" in page, page
     drawn = R.part_print(many, many["families"][0])
+    put(there, one["job"] + " v1 revit.json", dict(one, versions=dict(one["versions"], engine="16")))      # another engine drew it
+    assert names[0] not in parts_of.built_before(there, many)
+    put(there, one["job"] + " v1 revit.json", one)
     for change in (lambda f, s: f["fills"][0].update(fill_type="Another"), lambda f, s: f["planes"][0].update(direction=-f["planes"][0]["direction"]),
                    lambda f, s: s[f["planes"][0]["distance"]].update(value=s[f["planes"][0]["distance"]]["value"] + 1)):
         other = copy.deepcopy(many)

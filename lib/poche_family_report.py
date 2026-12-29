@@ -256,6 +256,15 @@ def all_lines(r):
         out += template_lines(r)
         out.append(u"Everything was undone. The family was not changed." if b["undone"] else
                    u"NOT undone. Close the family without saving.")
+    if r.get("plane_types"):
+        left = [p for p in r["plane_types"] if p["read"] != p["wanted"]]
+        out += [u"", u"TYPES OF THE REFERENCE PLANES: %d, not set: %d" % (len(r["plane_types"]), len(left))]
+        out += [u"- %s: %s" % (t, u", ".join(p["plane"] for p in r["plane_types"] if p["wanted"] == t and p not in left))
+                for t in sorted(set(p["wanted"] for p in r["plane_types"] if p not in left))]
+        for t, said in sorted(set((p["wanted"], p["read"]) for p in left)):
+            out.append(u"- Not set to %s: %s. Revit said: %s" % (t, u", ".join(p["plane"] for p in left if (p["wanted"], p["read"]) == (t, said)), said))
+        if left:
+            out.append(u"- No size depends on it. By hand: select the planes and pick their Subcategory in Properties.")
     if r.get("choices"):
         out += [u"", u"FAMILY TYPE PARAMETERS, READ BACK FROM EVERY TYPE"]
         out += [u"- %s in %s: %s%s" % (c["parameter"], c["type"], c["now"] or u"nothing", u"" if c["now"] == c["wanted"] else

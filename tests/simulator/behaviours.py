@@ -32,7 +32,7 @@ SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 SKETCHED = ("ModelLine", "ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
-SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
+SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer", "CLINE_SUBCATEGORY": "ElementId"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "DetailArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
@@ -733,7 +733,7 @@ def _(sim, p, v):
         if q.formula:
             sim.fail("InvalidOperationException", "The parameter is read-only.")
         for t in rec.nested.types:
-            rec.nested.values[t.id][q.id] = v
+            rec.nested.values[t.id][q.id] = v._id if kind == "ElementId" else v
     elif p._key[1] == "ELEM_REFERENCE_NAME":
         set_is_reference(sim, rec, v)
     else:
@@ -746,6 +746,8 @@ def _(sim, p, v):
                 v = 57406
             elif rec.cls == "FamilyInstance" and hasattr(rec, "frame"):      # 32768 read 32770, and 49152 read 49154
                 v |= 2
+        if p._key[1] == "CLINE_SUBCATEGORY":
+            sim.note("whether a script can give a reference plane its subcategory", "The build report shows it")
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True
@@ -1462,6 +1464,24 @@ def cat_rec(sim, c):
 
 
 rule("get", "Family.FamilyCategory", label="reference")(lambda sim, f: category(sim, sim.rec(f).category))
+
+
+@rule("set", "Family.FamilyCategory", label="reference", edits=True)
+def _(sim, f, c):
+    """the family takes the other category, and its own subcategories stay with the old one."""
+    if c is None:
+        sim.fail("ArgumentNullException", "A non-optional argument was null.")
+    rec = cat_rec(sim, c)
+    if rec.builtin not in sim.category_switches:
+        sim.fail("ArgumentException", "The category is not appropriate for this family.")
+    if sim.category_stays:
+        return
+    sim.rec(f).category = sim.state.family_category = c._id
+    sim.state.kind = rec.name
+    if not any(r.parent == c._id and r.name == "Hidden Lines" for r in sim.state.categories.values()):
+        add_category(sim.state, "Hidden Lines", c._id)
+
+
 rule("get", "Settings.Categories", label="reference")(lambda sim, s: sim.make("Categories", _text="Categories"))
 rule("get", "Category.Id", label="reference")(lambda sim, c: sim.eid(c._id))
 rule("get", "Category.Name", label="revit")(lambda sim, c: cat_rec(sim, c).name)
@@ -1966,6 +1986,8 @@ def _(sim, fm, p, f):
         fits = wants == q.kind
     if not fits:
         sim.fail("ArgumentException", "The two parameters are different kinds, or one has a formula, so they can't be linked.")
+    if q.name in sim.loose_links:                    # no error, and no link either
+        return
     sim.state.assoc[(p._eid, p._key)] = q.id
     sim.state.stale = True
 
@@ -1976,6 +1998,13 @@ def _(sim, fm, p):
         return None
     pid = sim.state.assoc.get((p._eid, p._key))
     return pid and sim.make("FamilyParameter", _id=pid)
+
+
+@rule("call", "Material.Create", label="reference", edits=True)
+def _(sim, o, doc, name):
+    if any(m.name == name for m in sim.state.all("Material")):
+        sim.fail("ArgumentException", "The given value for name is already in use as a material element name.")
+    return sim.eid(sim.state.add(Rec("Material", name=name)).id)
 
 
 # ================================================================== nested parts and arrays
@@ -2245,6 +2274,9 @@ def new_state(template):
         patterns[name] = s.add(Rec("LinePatternElement", name=name)).id
     for sub in template["subcategories"]:
         add_category(s, sub["name"], s.family_category, None, sub["pens"], sub["color"], patterns.get(sub["pattern"], -3000010))
+    add_category(s, "Reference Planes", None, "OST_CLines")
+    if template["category"] == "Generic Models":     # a family can be switched to another category
+        add_category(s, "Doors", None, "OST_Doors")
     lines = add_category(s, "Lines", None, "OST_Lines")
     s.add(Rec("GraphicsStyle", name="<Thin Lines>", kind="Projection", category=add_category(s, "<Thin Lines>", lines)))
     s.add(Rec("GraphicsStyle", name="<Invisible lines>", kind="Projection",

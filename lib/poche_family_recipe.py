@@ -341,6 +341,29 @@ def references(family):
     return out
 
 
+def plane_types(family, standards):
+    """[(plane, type)] of every reference plane, the first that fits: "pinned" the template's own, "part" a nested part is held
+    there, "cut" the recipe says that only the drawing ends there, "curve" an arc turns about it and nothing runs along it,
+    "size" all others. An arc or a straight side may end on a curve's plane."""
+    cut = set(n for p in family["planes"] if p.get("type") == u"cut" for n in p.get("pair") or [p.get("name")])
+    part = set(v for n in family.get("nested", []) for v in [h.get("plane") for h in n["holds"]] + [n.get("on")])
+    rounded, used = set(), set()
+    shapes = [outline(s) for s in family.get("solids", [])] + [region(f) for f in family.get("fills", [])]
+    for shape in shapes:
+        used.update(shape.get("between") or [])
+        for loop in shape["loops"]:
+            used.update(side["plane"] for side in loop["sides"] if side["held_by"] not in (u"arc", u"corners"))
+            for c in loop["corners"]:
+                rounded.update(about(c["arc"]) or ())
+    for l in family.get("lines", []):
+        (rounded if l.get("arc") else used).update(h[1] for h in line_holds(l) if h[2] in (u"centre", u"line"))
+        used.add(l.get("on"))
+    out = [(n, u"pinned") for _, n in sorted(origin_planes(family, standards).items())]
+    for name, _ in references(family):
+        out.append((name, u"part" if name in part else u"cut" if name in cut else u"curve" if name in rounded - used else u"size"))
+    return out
+
+
 def reference_plane(family, standards, word):
     """the plane of a nested family that carries an Is Reference word."""
     home = {u"centre_lr": u"X", u"centre_fb": u"Y"}

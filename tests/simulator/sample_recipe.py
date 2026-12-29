@@ -428,7 +428,10 @@ def standards():
                 "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)"}, "views": {"plan": "Ref. Level"}}},
             "parameters": {"kinds": dict((k, {"revit": v}) for k, v in kinds.items()),
                            "groups": dict((k, {"revit": v}) for k, v in groups.items())},
-            "object_styles": {"categories": {"Doors": {"subcategories": {"Panel": style(2, 3)}}, "Detail Items": {"subcategories": {
+            "object_styles": {"reference_planes": {"types": dict((k, {"subcategory": "Sample " + k.capitalize(), "colour": c, "pattern": "Dash", "seen": 1})
+                                                                for k, c in (("pinned", [120, 0, 160]), ("size", [0, 150, 0]), ("part", [0, 90, 220]),
+                                                                             ("cut", [230, 120, 0]), ("curve", [180, 180, 180])))},
+                              "categories": {"Doors": {"subcategories": {"Panel": style(2, 3)}}, "Detail Items": {"subcategories": {
                 "Sample Cut": style(6, None), "Sample Swing": dict(style(1, None), pattern="Dash")}, "fill_types": {
                     "Sample Hatch": {"colour": [90, 90, 90], "grids": [
                         {"angle": 45, "spacing": 3}, {"angle": 45, "spacing": 3, "across": 0.8}]},

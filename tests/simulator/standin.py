@@ -291,6 +291,9 @@ class Sim(object):
         # what a test makes Revit do: refuse a call, or have something to say when a change is kept
         self.template_files = {}            # {path: template} of what Application.NewFamilyDocument can open
         self.behind, self.saved = [], {}    # the states of the files that wait behind a new one, and {path: state} of what was saved
+        self.category_switches = ("OST_Doors", "OST_GenericModel")    # what Revit lets a family in this template become
+        self.category_stays = False         # Revit takes the new category without an error, and keeps the old one
+        self.loose_links = ()               # family parameters that Revit says it linked, and didn't
         self.no_save = None                 # what Revit says when it refuses to save
         self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
         self.stuck = False                  # True = the opening in a template's wall stays where it is
