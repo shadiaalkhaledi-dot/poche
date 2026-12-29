@@ -317,8 +317,12 @@ flat = [f["name"] for f in small if f["kind"] == "2d"]
 to_share = [r["file"] for r in stand if r["family"] in flat and r.get("saved")] if len(small) > 1 else []
 if to_share:
     rows.append((SHARE, u"Make the saved 2D parts shared", u"So a project can keynote each part. %d are saved" % len(to_share)))
+# begin at the family that is open, or else at the next one to build
+open_yet = [r["family"] for r in stand if not r["done"]]
+here = [f["name"] for f in families if open_family and doc.Title.lower() in (f["name"].lower(), f["name"].lower() + u".rfa")]
+begin = (here or ([ALL] if len([n for n in open_yet if n in [f["name"] for f in small]]) > 1 else open_yet) or [None])[0]
 name = rows[0][0] if len(rows) == 1 else D.choose(
-    u"Which family?", rows, eyebrow=u"Families", section=SEC, message=u"Build them in this order. Each one goes inside the next.")
+    u"Which family?", rows, eyebrow=u"Families", section=SEC, message=u"Build them in this order. Each one goes inside the next.", start=begin)
 if name is None:
     script.exit()
 if name == SHARE:
