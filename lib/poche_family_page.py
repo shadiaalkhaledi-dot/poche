@@ -3,6 +3,7 @@
 
 Open at the top: did it pass, a step that only a person can do, what went wrong, which parameters to lock, and what to do now. The rest of the report is
 below it in closed sections. The saved report always holds everything."""
+import poche_family_record as known
 import poche_family_report as report
 import poche_ui as ui
 
@@ -92,14 +93,25 @@ def wrong(r):
     return out
 
 
-def set_page(out, recipe, headline, steps):
+def stands(rows, step):
+    """where every family of the recipe stands, and the next step. rows = poche_family_record.stands(), step = its next_step()."""
+    if not rows:
+        return u""
+    done = len([r for r in rows if r["done"]])
+    marks = {known.WRONG: u"&#10007;", known.STEP: u"&#8226;"}
+    inner = u"".join(row(u"&#10003;" if r["done"] else marks.get(r["state"], u"&#9675;"), u"<b>%s</b><br>%s" % (ui.esc(r["family"]), ui.esc(known.words(r)))) for r in rows)
+    first = row(u"&#8594;", u"<b>What's next.</b> %s" % ui.esc(step)) if step else row(u"&#10003;", u"All of them passed and are saved.")
+    return card(u"Where this recipe stands: %d of %d built" % (done, len(rows)), first + inner)
+
+
+def set_page(out, recipe, headline, steps, stand=u""):
     """the page after a click that built all the small parts: what to do now, then a closed line for each part."""
     rows = out["rows"]
     faults = [u"%s: %s" % (r["family"], r["why"]) for r in rows if r["why"]] + list(out["problems"])
     parts = [ui.header(u"Families", u"%s, the parts" % (recipe.get("detail") or recipe["id"]), headline),
              ui.stats([(u"%d of %d" % (len([r for r in rows if r["saved"]]), len(rows)), u"Parts saved", None)]),
              card(u"What went wrong", u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u"",
-             card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps)))]
+             card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))), stand]
     lines = [(u"%s: %s" % (r["family"], u", ".join([r["result"], u"saved" if r["saved"] else u"not saved"])),
               report.as_text(r["done"]["report"]).split(u"\n") if r["done"] else [r["why"]]) for r in rows]
     parts.append(u'<div class="dt-label">Each part &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (
@@ -107,8 +119,8 @@ def set_page(out, recipe, headline, steps):
     return u'<div class="dt-page">%s</div>' % u"".join(parts)
 
 
-def page(r, name, headline, steps, problems=(), selected=False):
-    """the html of the whole page. steps and headline come from poche_family_run.summary."""
+def page(r, name, headline, steps, problems=(), selected=False, stand=u""):
+    """the html of the whole page. stand = stands(). steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
     out = [ui.header(u"Families", name, headline),
            ui.stats([(u"1 step left" if r.get("by_hand") or r.get("to_place") or r.get("to_link") or r.get("look") else r["result"], u"Result", None),
@@ -118,7 +130,7 @@ def page(r, name, headline, steps, problems=(), selected=False):
     told = card(u"What went wrong" if broke else u"Look at this",
                 u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u""
     out += [tick_list(r), told] if report.to_tick(r) or r["result"] == report.PASSED else [told, tick_list(r)]
-    out.append(card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))))
+    out.append(card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))) + stand)
     parts = [(t, lines) for t, lines in report.sections(r) if not t.upper().startswith(LEFT_OUT)]
     out.append(u'<div class="dt-label">Details of %s &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (
         ui.esc(name), u"".join(fold(i, t, lines) for i, (t, lines) in enumerate(parts))))
