@@ -626,10 +626,13 @@ class Desk(object):
         count = {}
         for r in self.rows:
             if r.text and r.code:
-                count[r.code] = count.get(r.code, 0) + 1
+                count.setdefault(r.code.upper(), []).append(r.code)
         out = []
         for r in self.rows:
-            if r.change() and count.get(r.code, 0) > 1:
+            alike = count.get(r.code.upper(), ())
+            if r.change() and not r.gone and len(alike) > 1 and len(set(alike)) > 1:
+                out.append(u"%s (the list also has %s, so use one way of writing it)" % (r.code, [c for c in alike if c != r.code][0]))
+            elif r.change() and len(alike) > 1:
                 out.append(u"%s (used twice, so give one of them another code in the file itself)" % r.code)
             elif r.change() and not r.gone and [f for f in self.faults.get(r, ()) if f.level == K.STOP]:
                 out.append(r.code or u"a note without a code")

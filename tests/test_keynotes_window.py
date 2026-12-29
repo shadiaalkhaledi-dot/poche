@@ -114,6 +114,10 @@ twice.pick(at(twice, u"201"))
 twice.write(u"CHANGED")
 assert len(twice.stopped()) == 1 and u"used twice" in twice.stopped()[0]
 assert N.Desk([]).new() is None
+other = N.Desk(rows(LIST + [(u"IG1", u"GLASS", u"200")]), {u"ig1": [[(u"Plan", u"A1")]]})
+other.write_missing(u"ig1")
+other.write(u"CLEAR GLASS")
+assert other.stopped() == [u"ig1 (the list also has IG1, so use one way of writing it)"]
 print("WRITING PASSED")
 
 # ---- section, title, code ----
@@ -794,7 +798,7 @@ views = {u"1": view("Detail"), u"2": view("FloorPlan"), u"3": view("FloorPlan", 
 doc = NS(IsFamilyDocument=False, IsModelInCloud=False, IsWorkshared=False, PathName=u"C:/model.rvt", Title=u"model", table=Table(text),
          GetElement=lambda i: views.get(i.ToString()), ports=[NS(SheetId=Id(9), ViewId=Id(1)), NS(SheetId=Id(9), ViewId=Id(3))],
          tags=[tag(u"07001", 1), tag(u"07001", 2), tag(None, 2, u"201"), tag(None, 1, u"SOME WORDS"), tag(u"202", 9)])
-odd = [tag(u"07099", 1), tag(None, 1), tag(None, 2, u"?"), tag(None, 2, u"Steel angle"), tag(u"VAPOUR MEMBRANE", 1, u"07001")]
+odd = [tag(u"07099", 1), tag(None, 1), tag(None, 2, u"?"), tag(None, 2, u"Steel angle"), tag(u"VAPOUR MEMBRANE", 1, u"STEEL ANGLE"), tag(u"07099", 1, u"STEEL ANGLE")]
 T.pyrevit.revit = NS(doc=doc, uidoc=None)
 import poche_keynotes_revit as R      # noqa: E402
 NOTES = dict((x[0], x[1]) for x in LIST if x[1])
@@ -803,7 +807,7 @@ assert found.unread == 1 and found.types == {u"07002": 2} and found.ids[u"202"] 
     u"07001": [[(u"Detail", u"A1.01")], [(u"Plan", u"A1.01")]], u"201": [[(u"Plan", u"A1.01")]], u"202": [[(u"Sheet", u"A1.01")]]}
 doc.tags, plain_tags = odd, doc.tags
 found = R.used(doc, NOTES)
-assert sorted((c, len(found.ids[c])) for c in found.ids) == [(u"", 2), (u"05048", 1), (u"07001", 1), (u"07099", 1)] and not found.unread
+assert sorted((c, len(found.ids[c])) for c in found.ids) == [(u"", 2), (u"05048", 1), (u"07001", 1), (u"07099", 2)] and not found.unread
 doc.tags = plain_tags
 assert R.linked_file(doc) == text and R.linked_file(NS(table=Table(None))) is None
 SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Keynotes.pushbutton", "script.py")
@@ -909,7 +913,7 @@ try:
         choose(w, u"07099")
         T.click(w.tags_b)
     button(look)
-    assert shown == [[(u"07099", 1, u"")]] and not log
+    assert shown == [[(u"07099", 1, u""), (u"07099", 1, u"STEEL ANGLE")]] and not log
     button(lambda w: (w.finish_b.Content == u"Finishes to add 4" or 1 / 0) and T.press(w, T.Key.Escape))
     memory = N.Memory(os.path.join(work, u"exchange", u"keynotes", u"projects.json"))
     memory.keep(u"c:/model.rvt", excel=book)
