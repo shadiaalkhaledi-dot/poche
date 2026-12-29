@@ -135,7 +135,7 @@ PROJECT = {u"GEN_Fin": {"line": u"glass-fin v10 " + B, "placed": 24}, u"GEN_Clam
 rows = L.rows(RECORD, files, PROJECT, [BUILT])
 by = dict((r.name, r) for r in rows)
 assert dict((n, r.state) for n, r in by.items()) == {
-    u"GEN_Fin": u"Older in this %s", u"GEN_Clamp": u"Passed and saved", u"DET_Base": u"Passed, older file saved", u"DET_Leaf": u"Passed and saved",
+    u"GEN_Fin": u"Older in this %s", u"GEN_Clamp": u"Passed, file found", u"DET_Base": u"Passed, older file saved", u"DET_Leaf": u"Passed and saved",
     u"DET_Bolt": u"Passed, file not found", u"DET_Tie": u"One step left", u"DET_Jamb": u"Didn't pass", u"GEN_Old": u"Not made with Poch\u00e9",
     u"GEN_Kept": u"No test report here"}
 assert dict((n, r.here) for n, r in by.items() if r.here) == {u"GEN_Fin": u"older", u"GEN_Clamp": u"unknown", u"GEN_Old": u"unknown", u"DET_Leaf": u"same"}
@@ -150,6 +150,9 @@ assert L.Row(u"C", RECORD[u"GEN_Clamp"], [], {"line": u"glass-fin-clamps v4 " + 
 names = lambda some: [r.name for r in some]
 assert names(L.shown(rows, L.OLDER)) == [u"GEN_Fin"] and len(L.shown(rows, L.HERE)) == 4
 assert names(L.shown(rows, L.UNSAVED)) == [u"DET_Bolt", u"DET_Base"] and names(L.shown(rows, L.ALL, u"timber leaf")) == [u"DET_Leaf"]
+own = dict(RECORD[u"GEN_Clamp"], saved=True, file=files[u"GEN_Clamp"][0]["path"], when="2026-12-28 10:00")
+assert L.Row(u"GEN_Clamp", own, files[u"GEN_Clamp"], None, False).state == u"Passed and saved"       # the record is sure, so the time doesn't count
+assert u"can't say its version" in L.facts(by[u"GEN_Clamp"], None)[2][2]
 print("WHAT IS THERE PASSED")
 
 facts = L.facts(by[u"GEN_Fin"], u"project")
@@ -267,8 +270,8 @@ import json                           # noqa: E402
 import poche_family_record as record  # noqa: E402
 
 
-def report(name, recipe, version, line, where=u"revit", result=u"PASS"):
-    r = {"format": u"dlg-report/1", "job": name, "where": where, "result": result, "when": u"2026-12-26 23:44", "versions": {"engine": u"20"}, "refused": [],
+def report(name, recipe, version, line, where=u"revit", result=u"PASS", own=None):
+    r = {"format": u"dlg-report/1", "family_file": own, "job": name, "where": where, "result": result, "when": u"2026-12-26 23:44", "versions": {"engine": u"20"}, "refused": [],
          "cases": [{"name": u"A", "faults": []}, {"name": u"B", "faults": [], "skipped": u"why"}],
          "recipe": {"id": recipe, "version": version, "family": name, "part": u"sha256:p", "whole": u"sha256:" + line * 8}}
     path = os.path.join(home, "families", "reports", u"%s v%d %s.json" % (name, version, where))
@@ -280,6 +283,9 @@ def report(name, recipe, version, line, where=u"revit", result=u"PASS"):
 
 report(u"GEN_Fin", u"glass-fin", 11, A)
 report(u"GEN_Fin", u"glass-fin", 12, B, u"simulator")       # only Revit counts
+other = put(u"elsewhere/GEN_Else.rfa")                      # built in a file no folder here knows, and saved after its report
+report(u"GEN_Else", u"shelf-unit", 1, B, own=other)
+os.utime(other, (time.time() + 60, time.time() + 60))
 looked, real = [], record.files_in
 record.files_in = lambda places: looked.append(places) or real(places)
 
@@ -291,7 +297,8 @@ def run(doc):
 
 
 def first(w):
-    assert [r.name for r in w.rows] == [u"GEN_Fin", u"DET_Leaf"], [r.name for r in w.rows]
+    assert [r.name for r in w.rows] == [u"GEN_Fin", u"GEN_Else", u"DET_Leaf"], [r.name for r in w.rows]
+    assert w.rows[1].state == u"Passed and saved" and w.rows[1].file["path"].endswith(os.path.join(u"elsewhere", u"GEN_Else.rfa"))
     assert w.rows[0].version == 11 and w.rows[0].state == u"Older in this %s" and w.fact_t_1.Text == u"Passed, 1 size, 26 Dec 2026"
     assert w.rows[0].here == u"older" and w.rows[0].there["placed"] == 5
     T.click(w.folder_b)

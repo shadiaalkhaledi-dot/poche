@@ -101,7 +101,7 @@ class Row(object):
         self.group = OTHER
         sizes = (said or {}).get("sizes") or [0, 0]
         self.passed = bool(said) and (said["result"] == u"PASS" or said["result"] == u"INCOMPLETE" and said.get("left") is False and 0 < sizes[1] == sizes[0])
-        self.file, self.behind = self._file()
+        self.file, self.behind, self.sure = self._file()
         own = self.file and self.file["line"]
         whole = ((said or {}).get("whole") or u"").split(u":")[-1][:8]
         self.newest = (said["recipe"], said["version"], whole or None) if said else own or None
@@ -111,25 +111,24 @@ class Row(object):
         self.mark, self.state = self._state()
 
     def _file(self):
-        """(the file to load, whether it is an older one). A file with a version line says so itself. One without counts as the
-        newest version when it was saved after the test."""
+        """(the file to load, whether it is an older one, whether it surely is the newest). A file with a version line says so itself,
+        and the record knows the file a family was built in. Any other one that was saved after the test is likely it, no more."""
         if not self.files:
-            return None, False
+            return None, False, False
         if not self.said:
-            return self.files[0], False
+            return self.files[0], False, True
         whole = (self.said.get("whole") or u"").split(u":")[-1][:8]
         for f in self.files:
             if f["line"] and (f["line"][2] == whole if whole else f["line"][:2] == (self.said["recipe"], self.said["version"])):
-                return f, False
-        if self.said.get("saved"):                   # the record is sure: the click saved it, or a person did after the test
-            for f in self.files:
-                if not f["line"] and self.said.get("file") and os.path.normcase(f["path"]) == os.path.normcase(self.said["file"]):
-                    return f, False
+                return f, False, True
+        for f in self.files:
+            if self.said.get("saved") and not f["line"] and os.path.normcase(f["path"]) == os.path.normcase(self.said.get("file") or u""):
+                return f, False, True
         tested = clock(self.said.get("when"))
         for f in self.files:
             if not f["line"] and tested is not None and f["when"] >= tested:
-                return f, False
-        return self.files[0], True
+                return f, False, False
+        return self.files[0], True, False
 
     def _here(self):
         """same, older, newer, other, unknown, or None when the project doesn't have it."""
@@ -155,7 +154,9 @@ class Row(object):
             return (LOOK, u"One step left") if self.said["result"] == u"INCOMPLETE" else (STOP, u"Didn't pass")
         if not self.file:
             return STOP, u"Passed, file not found"
-        return (LOOK, u"Passed, older file saved") if self.behind else (OK, u"Passed and saved")
+        if self.behind:
+            return LOOK, u"Passed, older file saved"
+        return (OK, u"Passed and saved") if self.sure else (OK, u"Passed, file found")
 
     def picture(self):
         return ([f["picture"] for f in ([self.file] if self.file else []) + self.files if f["picture"]] or [None])[0]
@@ -231,7 +232,8 @@ def facts(r, kind):
     else:
         out.append((u"Tests in Revit", NONE, u"No report on this computer"))
     if r.file:
-        out.append((u"File", LOOK if r.behind else OK, (u"An older one, saved %s" if r.behind else u"Saved %s") % day(r.file["when"])))
+        out.append((u"File", LOOK if r.behind else OK, (
+            u"An older one, saved %s" if r.behind else u"Saved %s" if r.sure else u"Saved %s, after the test. It can't say its version") % day(r.file["when"])))
     else:
         out.append((u"File", STOP, u"Not in the folders Poch\u00e9 looks in"))
     if kind:

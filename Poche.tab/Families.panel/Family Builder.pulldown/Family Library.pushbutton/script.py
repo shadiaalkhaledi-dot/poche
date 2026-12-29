@@ -67,8 +67,10 @@ def in_model(names):
 
 def read():
     places = [(built, True), (begun, True), (documents(), False)] + [(f, True) for f in L.folders(kept)]
-    paths = L.find(places)
     said = record.record(reports, [built, begun])    # only Poché's own two: it looks in every folder inside, and Documents can be huge
+    paths = L.find(places)
+    seen = set(os.path.normcase(p) for p in paths)
+    paths += [r["file"] for r in said.values() if r["file"] and os.path.normcase(r["file"]) not in seen]      # a family built in a file elsewhere
     files = L.look(paths, local)
     return L.rows(said, files, in_model(set(said) | set(files)), [built])
 
