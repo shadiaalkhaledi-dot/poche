@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """A wall in a family from a wall based generic template: its faces, its type, and an opening that a script cuts in it.
 
-NOTHING HERE HAS BEEN SEEN IN REVIT. The calls are in the reference, what they do is our guess. It is only good for finding mistakes in the trial that asks Revit."""
+Seen in Revit 2025 on 2026-12-28: a script cuts the opening, its sides follow planes locked to the lines of its sketch, not planes locked to the faces it leaves
+in the wall, and a plane locked to a face of the wall goes along when the wall is thicker. The rest is our guess."""
 import behaviours as B
 import model as M
 from formula import NotKnown
@@ -13,8 +14,33 @@ B.SETTINGS["Family"].setdefault("FAMILY_HOSTING_BEHAVIOR", "Integer")
 B.SETTINGS["ReferencePlane"].setdefault("DATUM_PLANE_DEFINES_WALL_CLOSURE", "Integer")
 
 
-def put_wall(state, thickness=150.0, opening=None):
-    """what the template brings: a wall round the origin, a note beside it, and maybe an opening (left, right, bottom, top) in mm."""
+def is_based(entry):
+    """is it the template with a wall and no opening?"""
+    return "host_wall" in entry and not entry.get("planes_given")
+
+
+def as_in(state, entry):
+    """the planes, views and sizes of the wall based template, as the standards list them: its middle isn't at Revit's own 0."""
+    names = entry["origin_planes_in_template"]
+    for p in state.all("ReferencePlane"):
+        about = names["X" if p.axis == 0 else "Y"]
+        p.name, p.is_ref = about["name"], about["is_reference_number"]
+        B.M.shift(p, about["at_in_revit"] * M.MM - p.pos)
+    for name, p in entry["other_planes"].items():
+        state.add(B.new_plane(name, (5, p["at"] * M.MM, 0), (-5, p["at"] * M.MM, 0), (0, 1, 0), p["is_reference_number"]))
+    for v in state.all("ViewSection"):
+        v.name = "Placement Side" if v.name == "Back" else "Back" if v.name == "Front" else v.name
+    state.wall_box = entry["host_wall"]["box"]["x"] + entry["host_wall"]["box"]["z"]
+    height = B.add_param(state, "Default Elevation", "length", "GroupTypeId.Constraints", False, "INSTANCE_ELEVATION_PARAM")
+    for t in state.types:
+        state.values[t.id][height.id] = 1200 * M.MM
+
+
+def put_wall(state, thickness=150.0, opening=None, entry=None):
+    """what the template brings: a wall round the origin, a note beside it, and maybe an opening (left, right, bottom, top) in mm.
+    entry = that template in the standards, to have its planes and views as they are."""
+    if entry:
+        as_in(state, entry)
     kind = state.add(Rec("WallType", name="Sample - %gmm" % thickness, layers=[thickness * M.MM]))
     wall = state.add(Rec("Wall", name=kind.name, elevation=0.0, kind=kind.id, plain=True))
     note = state.add(Rec("TextNote", name="Text", text="Placement Side", at=[0.0, -3.0, 0.0]))
@@ -36,6 +62,10 @@ def cut(state, wall, corners):
     return rec
 
 
+def box_of(sim):
+    return sim.wall_box or getattr(sim.state, "wall_box", None) or (-1500, 1500, 0, 3000)
+
+
 def thickness(state, wall):
     return sum(state.elements[wall.kind].layers)
 
@@ -52,7 +82,7 @@ def where(state, ref):
     rec = state.elements.get(ref[1])
     if ref[0] == "wallface":
         return 1, ref[2] * thickness(state, rec) / 2.0
-    if ref[0] == "reveal":
+    if ref[0] in ("reveal", "cut face"):
         return FLAT[ref[2]], rec.loops[0]["v"][ref[2]][FLAT[ref[2]]]
     return _where(state, ref)
 
@@ -62,15 +92,12 @@ def follow(state, note):
     for d in state.all("Dimension"):
         if d.sub != "align" or not d.locked:
             continue
-        a, b = d.refs if d.refs[1][0] in ("wallface", "reveal") else d.refs[::-1]
-        if b[0] == "wallface":
-            plane = state.elements[a[1]]
-            plane.pos = plane.bubble[1] = plane.free[1] = where(state, b)[1]
-        elif b[0] == "reveal":
+        a, b = d.refs if d.refs[1][0] == "reveal" else d.refs[::-1]
+        if b[0] == "reveal":
             v, axis = state.elements[b[1]].loops[0]["v"], FLAT[b[2]]
             for i in (b[2], (b[2] + 1) % 4):
                 v[i][axis] = _where(state, a)[1]
-    ours = [d for d in state.all("Dimension") if d.sub == "align" and any(r[0] in ("wallface", "reveal") for r in d.refs)]
+    ours = [d for d in state.all("Dimension") if d.sub == "align" and any(r[0] in ("wallface", "reveal", "cut face") for r in d.refs)]
     for d in ours:
         d.sub = "align to the wall"
     try:
@@ -80,7 +107,22 @@ def follow(state, note):
             d.sub = "align"
 
 
-M.where, M.follow = where, follow
+_regenerate = M.regenerate
+
+
+def regenerate(state, note):
+    """first the planes on a face of the wall go where it is, then everything that hangs on them."""
+    for d in state.all("Dimension"):
+        if d.sub == "align" and d.locked and "wallface" in (d.refs[0][0], d.refs[1][0]):
+            a, b = d.refs if d.refs[1][0] == "wallface" else d.refs[::-1]
+            plane = state.elements.get(a[1])
+            if plane is not None and b[1] in state.elements:
+                M.shift(plane, where(state, b)[1] - plane.pos)
+                plane.to_wall = True
+    _regenerate(state, note)
+
+
+M.where, M.follow, M.regenerate = where, follow, regenerate
 
 
 # ------------------------------------------------------------------ the wall
@@ -141,7 +183,7 @@ def _(sim, o, host, profile):
         raise NotKnown("an opening that isn't a rectangle in the wall's plane")
     if sim.opening_at is not None and abs(corners[0][1] - sim.opening_at * thickness(sim.state, sim.rec(host))) > 1e-6:
         sim.fail("InvalidOperationException", "The opening could not be created.")
-    a, b, foot, head = [v * M.MM for v in sim.wall_box or (-1500, 1500, 0, 3000)]
+    a, b, foot, head = [v * M.MM for v in box_of(sim)]
     x, z = [p[0] for p in corners], [p[2] for p in corners]
     if min(x) < a or max(x) > b or max(z) > head or sim.off_the_floor and min(z) < foot + 1e-6:
         sim.fail("InvalidOperationException", "The opening could not be created.")
@@ -150,6 +192,12 @@ def _(sim, o, host, profile):
     rec.fresh = False
     sim.state.stale = True
     return sim.proxy(rec)
+
+
+@rule("call", "FamilyItemFactory.NewControl", label="reference", edits=True)
+def _(sim, o, shape, view, at):
+    sim.note("whether a script can make a flip arrow", "The first family with one shows it")
+    return sim.create(Rec("Control", name=str(shape).split(".")[-1], at=list(at._v), view=view._id))
 
 
 rule("get", "Opening.SketchId", label="reference")(lambda sim, o: sim.eid(sim.rec(o).sketch))
@@ -180,20 +228,20 @@ def shape(sim, w, options):
         faces.append(face(("wallface", rec.id, side), [0, side, 0], [0, side * thickness(sim.state, rec) / 2.0, 0]))
     for o in sim.state.all("Opening"):
         for i in range(4) if not sim.no_reveals else []:
-            faces.append(face(("reveal", o.id, i), [1.0 if ax == FLAT[i] else 0.0 for ax in range(3)], list(o.loops[0]["v"][i])))
+            faces.append(face(("cut face", o.id, i), [1.0 if ax == FLAT[i] else 0.0 for ax in range(3)], list(o.loops[0]["v"][i])))
     return sim.make("GeometryElement", _items=[sim.make("Solid", _faces=faces, _volume=1.0, _edges=[])])
 
 
 def outer(sim, w, view):
     t = thickness(sim.state, sim.rec(w)) / 2.0
-    a, b, foot, head = [v * M.MM for v in sim.wall_box or (-1500, 1500, 0, 3000)]
+    a, b, foot, head = [v * M.MM for v in box_of(sim)]
     return sim.make("BoundingBoxXYZ", _min=[a, -t, foot], _max=[b, t, head])
 
 
 own = lambda sim, e: getattr(sim.rec(e), "loops", None) is not None
 plain = lambda sim, e: getattr(sim.rec(e), "plain", False)
 of_ours("get", "Opening.BoundaryCurves", own, drawn)
-of_ours("get", "Opening.IsRectBoundary", own, lambda sim, o: True)
+of_ours("get", "Opening.IsRectBoundary", own, lambda sim, o: False)        # so Revit says of four straight lines
 of_ours("call", "Element.get_Geometry", plain, shape)
 of_ours("call", "Element.get_BoundingBox", plain, outer)
 of_ours("get", "Curve.Reference", side_of, lambda sim, c: None if sim.no_sketch_lines else sim.make("Reference", _ref=side_of(sim, c)))

@@ -397,6 +397,27 @@ def door_template(plain):
 IDS = {"Plate_Height": "01234567-89ab-4cde-8f01-23456789abcd", "Metal_Finish": "11234567-89ab-4cde-8f01-23456789abcd"}
 
 
+def in_a_wall():
+    """a family that cuts its own hole in the template's wall, with a bracket on each side of it and one plane on the wall's face."""
+    r = recipe()
+    bracket, lock = r["families"][0], lambda axis, ref, plane: {"axis": axis, "how": "lock", "ref": ref, "plane": plane}
+    beside = lambda name, plane: {"name": name, "family": bracket["name"], "type": "Standard", "links": [{"host": "Plate Height", "nested": "Plate Height"}, {
+        "host": "Metal Finish", "nested": "Metal Finish"}], "holds": [lock("X", "centre_lr", plane), lock("Y", "centre_fb", "Trim_Front"), lock("Z", "centre_elev", "Hole_Top")]}
+    wall = {"name": "DOR_Sample Hole", "kind": "3d", "category": "Doors", "template": "Sample Wall.rft", "settings": {"always_vertical": True, "work_plane_based": False},
+            "parameters": [param("Hole Width"), param("Hole Height", instance=True), param("Trim Depth"), param("Plate Height"),
+                           param("Metal Finish", "material", False, "Materials and Finishes")],
+            "planes": [{"pair": ["Hole_Left", "Hole_Right"], "axis": "X", "centred_on": "Center (Left/Right)", "size": "Hole Width"},
+                       {"name": "Hole_Top", "axis": "Z", "from": "Ref. Level", "direction": 1, "distance": "Hole Height"},
+                       {"name": "Wall_Face", "axis": "Y", "template_face": "interior"},
+                       {"name": "Trim_Front", "axis": "Y", "from": "Wall_Face", "direction": -1, "distance": "Trim Depth"}],
+            "opening": {"left": "Hole_Left", "right": "Hole_Right", "bottom": "Ref. Level", "top": "Hole_Top"}, "flip": "single_vertical",
+            "locks": [{"id": "Opening/*", "open": True, "reason": "made up"}, {"id": "Wall_Face/face", "open": True, "reason": "made up"}],
+            "solids": [], "nested": [beside("Left Bracket", "Hole_Left"), beside("Right Bracket", "Hole_Right")],
+            "types": [{"name": "Standard", "set": {}}, {"name": "Wide", "set": {"Hole Width": 1100}}]}
+    r["sizes"].update({"Hole Width": size(900, 700, 1200), "Hole Height": size(2000, 1800, 2200), "Trim Depth": size(20, 10, 30)})
+    return dict(r, families=[bracket, wall], main=wall["name"])
+
+
 def with_shared():
     """the two families with two sizes as shared parameters. The names and the ids are made up."""
     text = json.dumps(recipe()).replace("Plate Height", "Plate_Height").replace("Metal Finish", "Metal_Finish")
@@ -421,6 +442,13 @@ def standards():
                 "planes_given": ["left", "right", "top"],
                 "planes_fixed": {"Inside": {"axis": "Y", "at": -100}, "Outside": {"axis": "Y", "at": 100}},
                 "drops": {"parameters": ["Trim Width"], "lines": ["Sample Swing"]}, "zero": ["Width", "Height"]},
+                "Sample Wall.rft": {
+                "category": "Generic Models", "category_by_hand": ["Doors"], "host": "Wall", "views": {"plan": "Ref. Level", "front": "Back"},
+                "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},
+                "origin_planes_in_template": {"X": {"name": "Center (Left/Right)", "is_reference_number": 1, "at_in_revit": 40},
+                                              "Y": {"name": "Middle", "is_reference_number": 12, "at_in_revit": 0}},
+                "other_planes": {"Behind": {"at": 75, "is_reference_number": 12}}, "planes_given": [], "preset": {"Default Elevation": 0}, "zero": ["Width", "Height"],
+                "host_wall": {"box": {"x": [-1460, 1540], "z": [0, 3000]}, "faces": {"exterior": 75, "interior": -75}}},
                 "Metric Generic Model.rft": {
                 "category": "Generic Models", "category_by_hand": ["Doors"],
                 "origin_planes": {"X": "Center (Left/Right)", "Y": "Center (Front/Back)", "Z": "Ref. Level"},

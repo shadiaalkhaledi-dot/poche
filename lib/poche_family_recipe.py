@@ -16,6 +16,7 @@ COVERED = ("format", "id", "standards", "version", "main", "sizes", "families")
 AXES = u"XYZ"
 SIDES = {u"X": (u"Left", u"Right"), u"Y": (u"Front", u"Back"), u"Z": (u"Bottom", u"Top")}
 GUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
+OPENING = ((u"left", u"X"), (u"right", u"X"), (u"bottom", u"Z"), (u"top", u"Z"))      # the sides of a hole in the wall
 OPEN = (u"corners", u"none", u"arc")                 # held by nothing we know: judged by their corners
 
 try:
@@ -74,6 +75,19 @@ def part_print(recipe, family):
     sizes = dict((n, dict((k, x) for k, x in s.items() if k not in ("source", "assumed"))) for n, s in recipe["sizes"].items() if n in named)
     line = one_line({"family": dict((k, v) for k, v in family.items() if k != "description"), "sizes": sizes, "standards": recipe["standards"]})
     return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def whole_print(recipe, family):
+    """a fingerprint of a family with every family inside it, all the way down. The same as part_print() when nothing is inside."""
+    inside = sorted(set(whole_print(recipe, family_of(recipe, n)) for n in needs(family)))
+    if not inside:
+        return part_print(recipe, family)
+    return u"sha256:" + hashlib.sha256(u"\n".join([part_print(recipe, family)] + inside).encode("utf-8")).hexdigest()
+
+
+def version_line(recipe, family):
+    """what a family says about itself, in the parameter Poche Version."""
+    return u"%s v%s %s" % (recipe["id"], recipe["version"], whole_print(recipe, family).split(u":")[1][:8])
 
 
 def why_not(recipe, standards):
@@ -189,8 +203,11 @@ def not_built_yet(family):
         out.append(u"a 2D part in a 3D family that isn't held to two planes")
     if swaps(family) and family["kind"] != "3d":
         out.append(u"a swapped part in a 2D family")
-    if swaps(family) and given(family):
-        out.append(u"a swapped part in a family with a wall opening")
+    in_wall = family.get("opening") or [p for p in family.get("planes", []) if p.get("template_face")]
+    if in_wall and [k for k in ("solids", "fills", "lines") if family.get(k)] + [n for n in family.get("nested", []) if n.get("on")]:
+        out.append(u"solids, lines or 2D parts in a family that sits in the wall. Put them in a part of their own")
+    if in_wall and swaps(family) or swaps(family) and given(family):
+        out.append(u"a swapped part in a family that sits in a wall")
     return out
 
 
@@ -217,6 +234,12 @@ def fixed_planes(family, standards):
     """{name: (axis, mm)} of the planes a wall template holds to its wall. A recipe may start from them."""
     fixed = standards["templates"][family["template"]].get("planes_fixed") or {}
     return dict((name, (p["axis"], float(p["at"]))) for name, p in fixed.items())
+
+
+def wall_faces(family, standards):
+    """{plane: (which face, mm along Y)} of the planes that the recipe holds to a face of the template's wall."""
+    faces = (standards["templates"][family["template"]].get("host_wall") or {}).get("faces") or {}
+    return dict((p["name"], (p["template_face"], float(faces[p["template_face"]]))) for p in family["planes"] if p.get("template_face"))
 
 
 def given(family):
@@ -315,8 +338,10 @@ def formulas(family):
 
 
 # ------------------------------------------------------------------ planes
-def planes(family, standards, params):
-    """{plane: (axis, position)} from the three placing rules. params = {name: value} with formulas worked out."""
+def planes(family, standards, params, thicker=0.0):
+    """{plane: (axis, position)} from the placing rules. params = {name: value} with formulas worked out. thicker = how much each
+    face of the host wall lies further out than in the template."""
+    faces = wall_faces(family, standards)
     at = dict((name, (axis, 0.0)) for axis, name in origin_planes(family, standards).items())
     at.update(fixed_planes(family, standards))
     for p in family["planes"]:
@@ -327,6 +352,9 @@ def planes(family, standards, params):
         elif "midway_between" in p:
             a, b = p["midway_between"]
             at[p["name"]] = (p["axis"], (at[a][1] + at[b][1]) / 2.0)
+        elif p.get("template_face"):
+            mm = faces[p["name"]][1]
+            at[p["name"]] = (p["axis"], mm + (thicker if mm > 0 else -thicker))
         else:
             at[p["name"]] = (p["axis"], at[p["from"]][1] + p["direction"] * float(params[p["distance"]]))
     return at
@@ -586,6 +614,10 @@ def locks(family):
         for h in n["holds"]:
             how = {"lock": u"nested_ref", "work_plane": u"work_plane", "offset": u"offset"}[h["how"]]
             add(u"%s/%s" % (n["name"], h["axis"]), h.get("plane"), how, h["axis"])
+    for p in [p for p in family["planes"] if p.get("template_face")]:
+        add(p["name"] + u"/face", p["name"], u"wall_face", p["axis"])
+    for side, axis in OPENING if family.get("opening") else ():
+        add(u"Opening/" + side, family["opening"][side], u"opening_edge", axis)
     return out
 
 

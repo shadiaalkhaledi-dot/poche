@@ -290,6 +290,8 @@ class Sim(object):
         self.dynamo_open = None
         # what a test makes Revit do: refuse a call, or have something to say when a change is kept
         self.template_files = {}            # {path: template} of what Application.NewFamilyDocument can open
+        self.path, self.paths = "", []      # where the open file is saved, and the same for the files behind it
+        self.no_picture = None              # why Revit won't export a picture
         self.behind, self.saved = [], {}    # the states of the files that wait behind a new one, and {path: state} of what was saved
         self.category_switches = ("OST_Doors", "OST_GenericModel")    # what Revit lets a family in this template become
         self.category_stays = False         # Revit takes the new category without an error, and keeps the old one
@@ -319,6 +321,7 @@ class Sim(object):
         self.mirrored_ways = ()             # the ways, "view" too, in which it comes out mirrored in a 2D family
         self.turned_2d = False              # True = it starts a quarter turn off
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
+        self.no_formula = None              # what a parameter without a formula says: None, or an empty text. Not seen in Revit yet
         self.all_ticked = None              # "first" or "always" = setting detail levels ticks all three, the first time or every time
         self.may_delete = False             # True = Revit lets a script delete what a template brought
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None
