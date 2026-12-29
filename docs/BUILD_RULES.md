@@ -14,6 +14,7 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 | No f-strings, no `print(..., end=)`, no `nonlocal`, no type hints. Use `u"..."` for text and `%` formatting. | IronPython 2.7 is Python 2. | review |
 | `T` is protected in AutoLISP; in Python avoid shadowing `id`, `type`, `str`. | Past bugs. | review |
 | Element ids as text: `el.Id.ToString()`, not `IntegerValue`. | `IntegerValue` is deprecated in Revit 2024+. | review |
+| An `ElementId` from saved data: `doc.GetElement(unique_id).Id`, not `ElementId(int(text))`. | The whole-number constructor is the old one; without it IronPython can't choose between the others. | review |
 | Writing files: `io.open(path, "w", encoding="utf-8")` and write `u""` text (wrap `json.dumps` in `u"" + ...`). | Python 2 str/unicode mix-ups. | review |
 
 ## 2. Revit API

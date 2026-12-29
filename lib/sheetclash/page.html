@@ -116,6 +116,7 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
     D = window.SHEETCLASH;
     var runs = D.runs, last = runs[runs.length - 1], all = SC.runAll(runs);
     var rules = {}; (D.rules || []).forEach(function (r) { rules[r[0]] = { sev: r[1], text: r[3] }; });
+    var words = function (r) { return (D.words || {})[r] || r; };
     var flags = last.result.flags || [];
     var sev = function (s) { return flags.filter(function (x) { return x.severity === s; }).length; };
     var loaded = last.models.filter(function (m) { return m.loaded !== false; });
@@ -162,7 +163,7 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
     }
     function byDiscipline(items, getModel) {
       var g = {};
-      items.forEach(function (x) { var m = getModel(x); var d = SC.discipline(last, m); (g[d] = g[d] || {})[m] = (g[d][m] || []).concat([x]); });
+      items.forEach(function (x) { var m = getModel(x); var d = SC.discipline(runs, m); (g[d] = g[d] || {})[m] = (g[d][m] || []).concat([x]); });
       return Object.keys(g).sort(function (a, b) { return (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b); })
         .map(function (d) { return [d, g[d]]; });
     }
@@ -175,10 +176,11 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
       out += '<div class="grp"><span class="caps">Numbers used twice</span><small>' + nums.length + '</small></div><div class="rows">';
       out += nums.length ? nums.map(function (n) {
         var hits = dup[n], block = hits.some(function (h) { return h[0].severity === "Block"; });
+        var inside = hits.some(function (h) { return h[0].rule === "NUM-DUP-IN"; });       // then the collection tells them apart
         var what = hits.some(function (h) { return h[0].rule === "NUM-DUP-DISC"; }) ? "same discipline" : hits.some(function (h) { return h[0].rule === "NUM-DUP-IN"; }) ? "same model" : "different disciplines";
         return row(E(hits.map(function (h) { return h[1].number; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(" / ")),
           hits.map(function (h) { return E(h[1].name); }).join(' <span style="color:var(--t3)">·</span> '),
-          hits.map(function (h) { return E(SC.modelName(last, h[1].model)) + ' (' + E(SC.discipline(last, h[1].model)) + ')'; }).join(" · "),
+          hits.map(function (h) { return E(SC.modelName(runs, h[1].model)) + ' (' + E((inside && h[1].collection) || SC.discipline(runs, h[1].model)) + ')'; }).join(" · "),
           what, block ? "var(--ink)" : "#E0960F");
       }).join("") : '<div class="empty">None: every sheet number is used once across all models.</div>';
       out += '</div>';
@@ -190,15 +192,15 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
           models[m].sort(function (a, b) { return ["Block", "Warn", "Info"].indexOf(a.severity) - ["Block", "Warn", "Info"].indexOf(b.severity); }).forEach(function (x) {
             var s = x.uid ? sheetOf(last, m, x.uid) : null;
             out += row(E(s ? s.number : ""), E(s ? s.name : (rules[x.rule] || {}).text || x.rule),
-              E(SC.modelName(last, m)) + ' · ' + E(x.msg), E(x.rule), COLOR[x.severity]);
+              E(SC.modelName(runs, m)) + (s && x.msg === s.number ? '' : ' · ' + E(x.msg)), E(words(x.rule)), COLOR[x.severity]);
           });
         });
         out += '</div>';
       });
       var gen = flags.filter(function (x) { return !x.model; });
       if (gen.length) out += '<div class="grp"><span class="caps">Models</span></div><div class="rows">' +
-        gen.map(function (x) { return row("", E((rules[x.rule] || {}).text || x.rule), E(x.msg), E(x.rule), COLOR[x.severity]); }).join("") + '</div>';
-      if ((last.result.na || []).length) out += '<p class="sub2">Not checked: ' + E(last.result.na.join(", ")) + ' (no sheet collections, or no issue labels yet).</p>';
+        gen.map(function (x) { return row("", E((rules[x.rule] || {}).text || x.rule), E(x.msg), E(words(x.rule)), COLOR[x.severity]); }).join("") + '</div>';
+      if ((last.result.na || []).length) out += '<p class="sub2">Not checked: ' + E(last.result.na.map(words).join(", ")) + ' (no sheet collections, or no issue labels yet).</p>';
       var un = last.models.filter(function (m) { return m.loaded === false; }).map(function (m) { return m.name; });
       if (un.length) out += '<p class="sub2">Not loaded, so not checked: ' + E(un.join(", ")) + '.</p>';
       return out;
@@ -225,7 +227,7 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
               name = a.name.trim() !== b.name.trim() ? SC.wdiff(a.name, b.name) : E(b.name);
             }
             var c = { added: "var(--cf)", removed: "var(--gone)", renamed: "var(--nam)" }[x.kind] || "var(--num)";
-            out += row(num, name, E(SC.modelName(runs[j], m)), E(x.kind), c);
+            out += row(num, name, E(SC.modelName(runs, m)), E(x.kind), c);
           });
         });
         out += '</div>';
@@ -285,15 +287,15 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
       }
       function render() {
         var m = ids.filter(matches).sort(function (a, b) {
-          var da = SC.discipline(last, a.model), db = SC.discipline(last, b.model);
+          var da = SC.discipline(runs, a.model), db = SC.discipline(runs, b.model);
           var na = (a.hist[runs.length - 1] || a.hist.filter(Boolean).pop()).number, nb = (b.hist[runs.length - 1] || b.hist.filter(Boolean).pop()).number;
-          return da.localeCompare(db) || SC.modelName(last, a.model).localeCompare(SC.modelName(last, b.model)) || SC.natural(na, nb);
+          return da.localeCompare(db) || SC.modelName(runs, a.model).localeCompare(SC.modelName(runs, b.model)) || SC.natural(na, nb);
         });
         document.getElementById("rc").textContent = q ? m.length + ' sheet' + (m.length === 1 ? '' : 's') + ' match “' + q + '”' :
           tag ? m.length + ' sheets: ' + tag : m.length + ' sheets changed number or name, are used twice, or were removed. Type to look up any other sheet.';
         var out = "", g = "";
         m.forEach(function (id) {
-          var head = SC.discipline(last, id.model) + " · " + SC.modelName(last, id.model);
+          var head = SC.discipline(runs, id.model) + " · " + SC.modelName(runs, id.model);
           if (head !== g) { out += '<tr class="g"><td colspan="' + (cols.length + 1) + '"><span class="caps">' + E(head) + '</span></td></tr>'; g = head; }
           var prev = null, cells = "";
           var gone = false;
@@ -316,7 +318,7 @@ svg text{font-family:Lexend,"Segoe UI";font-size:11px;fill:var(--t3)}
           out += '<tr>' + cells + '<td>' + todayCell + '</td></tr>';
           var notes = (hist[id.key] || []).filter(function (x) { return x.rule === "HIST-REUSE" || x.rule === "HIST-MOVED-MODEL" || x.rule === "HIST-RENUM-NOREV"; }).map(function (x) { return E(x.msg); });
           var twins = clashNow.length ? ids.filter(function (o) { return o !== id && o.hist[runs.length - 1] && now && o.hist[runs.length - 1].norm === now.norm; }) : [];
-          if (twins.length) notes.unshift('Shares its number with: ' + twins.map(function (o) { return '<button data-go="' + E(o.key) + '">' + E(o.hist[runs.length - 1].number + " " + o.hist[runs.length - 1].name) + ' (' + E(SC.modelName(last, o.model)) + ')</button>'; }).join("; "));
+          if (twins.length) notes.unshift('Shares its number with: ' + twins.map(function (o) { return '<button data-go="' + E(o.key) + '">' + E(o.hist[runs.length - 1].number + " " + o.hist[runs.length - 1].name) + ' (' + E(SC.modelName(runs, o.model)) + ')</button>'; }).join("; "));
           if (notes.length) out += '<tr class="note"><td colspan="' + (cols.length + 1) + '">' + notes.join(" · ") + '</td></tr>';
         });
         document.getElementById("tb").innerHTML = out || '<tr><td colspan="' + (cols.length + 1) + '" class="empty">No sheet has ever had that number or name.</td></tr>';
