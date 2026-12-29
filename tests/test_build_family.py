@@ -156,7 +156,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 13, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 14, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -451,7 +451,16 @@ try:
     assert stand() == ["saved"] * 4 and known.next_step(many, known.stands(many, os.path.join(home, "reports"), places)) is None
     every = known.record(os.path.join(home, "reports"), places)
     assert sorted(every) == sorted(names) and every[boards]["file"] == main and every[boards]["left"] is False and every[boards]["sizes"][0] == every[boards]["sizes"][1] > 0, every
-    assert every[names[0]]["part"] == R.part_print(many, many["families"][0]) and every[names[0]]["saved"] and every[names[0]]["whole"] is None
+    assert every[names[0]]["part"] == every[names[0]]["whole"] == R.part_print(many, many["families"][0]) and every[names[0]]["saved"]
+    # every family says which recipe it comes from: its own print, and that of what is inside it
+    line = lambda state: [(p.formula, p.instance) for p in state.params.values() if p.name == "Poche Version"]
+    for f, state in zip(many["families"], [sim.saved[os.path.join(home, "built", label, n + ".rfa")] for n in names[:3]] + [sim.state]):
+        assert line(state) == [('"%s v%s %s"' % (many["id"], many["version"], R.whole_print(many, f)[7:15]), False)], line(state)
+    assert every[boards]["whole"] == R.whole_print(many, many["families"][3]) != every[boards]["part"]
+    other = copy.deepcopy(many)                      # a part changes: the family that holds it isn't the same any more
+    held = [f for f in other["families"] if f["name"] in R.needs(other["families"][3])][0]
+    held["planes"][0].update(direction=-held["planes"][0]["direction"])
+    assert R.whole_print(other, other["families"][3]) != every[boards]["whole"] and R.part_print(other, other["families"][3]) == every[boards]["part"]
     # a part from an older Poch\u00e9 is to be built again, until the family that holds it has passed
     folder = os.path.join(home, "reports")
     whole_set = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(" set.json")][0]
@@ -479,6 +488,13 @@ try:
     assert len(told) == 1 and "picture" not in told[0] and "parts_report" not in told[0]
     shown = press_set([0, boards, True] + picks[:1], {}, prepare=lambda sim: sim.template_files.clear())[0]
     assert shown[-1][0] == "The new family didn't open" and "File > New > Family" in shown[-1][1], shown
+    # Revit refuses that line: it is told, and the family passes all the same
+    for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):
+        def no_line(sim, way=way):
+            sim.deny = lambda m, a: "No line." if m == way and "Poche Version" in [str(a[0]) if a else ""] + [
+                p.name for p in sim.state.params.values() if p.id == getattr(a[0], "_id", None)] else None
+        page, state = [press([0, bracket["name"], True], prepare=no_line)[i] for i in (1, 3)]
+        assert "all 12 test sizes passed" in page and "No line." in page and "Revit built it" in page and not line(state), (way, page[:3000])
     print("FROM PARTS TO ONE FILE PASSED")
 
     # a part that swaps: the first click builds and says what to tie, the second one checks the same family

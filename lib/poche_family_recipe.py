@@ -77,6 +77,19 @@ def part_print(recipe, family):
     return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
+def whole_print(recipe, family):
+    """a fingerprint of a family with every family inside it, all the way down. The same as part_print() when nothing is inside."""
+    inside = sorted(set(whole_print(recipe, family_of(recipe, n)) for n in needs(family)))
+    if not inside:
+        return part_print(recipe, family)
+    return u"sha256:" + hashlib.sha256(u"\n".join([part_print(recipe, family)] + inside).encode("utf-8")).hexdigest()
+
+
+def version_line(recipe, family):
+    """what a family says about itself, in the parameter Poche Version."""
+    return u"%s v%s %s" % (recipe["id"], recipe["version"], whole_print(recipe, family).split(u":")[1][:8])
+
+
 def why_not(recipe, standards):
     """every reason this recipe may not be built, in plain words. Empty means it may."""
     if recipe.get("format") != FORMAT:

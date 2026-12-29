@@ -29,6 +29,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId GetCategory
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
+  A line about the recipe: SpecTypeId.String.Text  GroupTypeId.IdentityData  FamilyManager.RemoveParameter
   A swap: FamilyManager.AddParameter(name, group, category, instance)  FamilyType.AsElementId  FamilyInstance.Symbol
     FamilyManager: GetAssociatedFamilyParameter Parameters  FamilyParameter.IsInstance  Definition.GetGroupTypeId
     GenericForm.GetVisibility
@@ -65,7 +66,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"19"
+VERSION = u"20"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -179,6 +180,7 @@ def origin(ex):
 
 
 NOT_READABLE = u"not readable"
+VERSION_LINE = u"Poche Version"                      # the parameter every family gets, see Build.version_line()
 FRONT = u"Draw in Foreground"                        # a setting of a placed 2D part that only Revit's Properties show
 IN_VIEW = u"in the view"
 MIDDLE = (u"centre_lr", u"centre_fb")
@@ -3161,7 +3163,26 @@ class Build(object):
         self.test()
         self.in_a_thicker_wall()
         self.lock_fixed_sizes()
+        self.version_line()
 
+    def version_line(self):
+        """the family says which recipe it comes from, in a text that nobody types over. Last of all, so nothing measured depends on it.
+        Without it the family is as good, so a refusal is only told."""
+        line, new, got = R.version_line(self.recipe, self.family), None, None
+        self.start(12, VERSION_LINE)
+        try:
+            new = self.fm.AddParameter(VERSION_LINE, DB.GroupTypeId.IdentityData, DB.SpecTypeId.String.Text, False)
+            self.fm.SetFormula(new, u'"%s"' % line)
+            got = self.fm.get_Parameter(VERSION_LINE).Formula or u"no formula"
+        except Exception as ex:
+            got = first_line(ex)
+            if new is not None:
+                try:
+                    self.fm.RemoveParameter(new)
+                except Exception:                    # an empty line that stays harms nothing
+                    got += u" The empty parameter stayed."
+        self.learned.append({"settles": u"a line in the family that says which recipe it comes from", "asked": VERSION_LINE,
+                             "expected": line, "answer": got.strip(u'"')})
 
 def thicken(doc, wall, mm):
     """the wall gets a copy of its type with one thicker layer."""
@@ -3414,10 +3435,12 @@ def check(doc, recipe, standards, name, made, where=u"revit", when=u"", versions
 
 
 def about_it(recipe, name):
-    """what was built. "part" is the family alone, so it is known again in another recipe or version."""
+    """what was built. "part" is the family alone, so it is known again in another recipe or version. "whole" is
+    the family with all that is inside it, and "line" is what its parameter Poche Version says."""
     own = [f for f in recipe.get("families", []) if f["name"] == name]
     return {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name,
-            "part": R.part_print(recipe, own[0]) if own else None}
+            "part": R.part_print(recipe, own[0]) if own else None, "whole": R.whole_print(recipe, own[0]) if own else None,
+            "line": R.version_line(recipe, own[0]) if own else None}
 
 
 def failed(b):
