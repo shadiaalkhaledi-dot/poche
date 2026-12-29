@@ -444,10 +444,12 @@ try:
     import base64
     assert base64.b64decode(whole["picture"]["base64"]) == b"a picture of Ref. Level at Fine" and whole["parts_report"]["format"] == "dlg-report-set/1" and whole["format"] == "dlg-report/1"
     # it is saved: that shows by the time of its file
-    places = [os.path.join(home, n) for n in ("built", "main")]
+    places, was_home = [os.path.join(home, n) for n in ("built", "main")], os.environ["HOME"]
+    os.environ["HOME"] = stay["home"]                # a report names the file from the person's own folder on
     stand = lambda: [r["state"] for r in known.stands(many, os.path.join(home, "reports"), places)]
     assert stand() == ["saved"] * 3 + ["passed"]
     os.utime(main, (os.path.getmtime(path) + 60,) * 2)
+    assert whole["family_file"] and known.own_file(whole) == main, (whole.get("family_file"), main)
     assert stand() == ["saved"] * 4 and known.next_step(many, known.stands(many, os.path.join(home, "reports"), places)) is None
     every = known.record(os.path.join(home, "reports"), places)
     assert sorted(every) == sorted(names) and every[boards]["file"] == main and every[boards]["left"] is False and every[boards]["sizes"][0] == every[boards]["sizes"][1] > 0, every
@@ -479,6 +481,49 @@ try:
         put(os.path.join(home, "reports"), os.path.basename(path), dict(r, **change))
         os.utime(path, (os.path.getmtime(main) - 30,) * 2)
         assert stand()[3] == state and (known.next_step(many, known.stands(many, os.path.join(home, "reports"), places)) is None) == (state == "saved"), (stand(), state)
+    # only the file that the family was built in counts, saved after its report
+    alone, late = os.path.dirname(path), os.path.getmtime(main)
+    def reports_are(*rows):
+        for i, (result, own, at) in enumerate(rows):
+            p = os.path.join(alone, "%s try %d.json" % (boards, i))
+            put(alone, os.path.basename(p), dict(r, result=result, family_file=own, when="2030-01-01 10:%02d" % i))
+            os.utime(p, (late + at,) * 2)
+        now = known.stands(many, alone, places)[3]
+        for i in range(len(rows)):
+            os.remove(os.path.join(alone, "%s try %d.json" % (boards, i)))
+        return now["state"], now["file"]
+    put(alone, os.path.basename(path), dict(r, where="simulator"))
+    empty = os.path.join(home, "main", label + " (2)", boards + ".rfa")
+    put(os.path.dirname(empty), os.path.basename(empty), "a new family, not built yet")
+    os.utime(empty, (late + 100,) * 2)
+    good, bad = known.report.PASSED, "FAIL"
+    assert reports_are((good, main, -9)) == ("saved", main)
+    assert reports_are((good, main, 9))[0] == "passed", "it passed after the file was saved"
+    assert reports_are((good, None, -9))[0] == reports_are((good, "", -9))[0] == "passed", "no file is known"
+    assert reports_are((good, main, 9), (bad, empty, 200))[0] == "passed", "a new, empty family is not the one that passed"
+    assert reports_are((good, main, -9), (bad, main, -5))[0] == "passed", "the build that went wrong was saved over it"
+    assert reports_are((good, main, -9), (bad, main, 5)) == ("saved", main), "the build that went wrong was not saved"
+    assert reports_are((good, main, -9), (good, main, 5)) == ("saved", main), "checked again, and nothing to save"
+    os.remove(empty)
+    assert known.for_report(os.path.join(os.path.expanduser("~"), "a", "b.rfa")) == os.path.join("~", "a", "b.rfa") and known.own_file({"family_file": known.for_report(main)}) == main
+    # the report stays whole when the writing goes wrong
+    import types
+    sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit")})
+    sys.modules["Autodesk.Revit"].DB = None          # writing the file asks nothing of Revit
+    import poche_family_start as begin
+    for m in ("Autodesk", "Autodesk.Revit", "poche_family_start"):
+        del sys.modules[m]
+    put(alone, "whole.json", {"é": 1})
+    wrong, begin.report.as_json = begin.report.as_json, lambda r: 5
+    try:
+        begin.one_file(os.path.join(alone, "whole.json"), own=main)
+        assert False
+    except TypeError:
+        pass
+    finally:
+        begin.report.as_json = wrong
+    assert R.load(os.path.join(alone, "whole.json")) == {"é": 1} and not [n for n in os.listdir(alone) if n.endswith(".new")]
+    os.environ["HOME"] = was_home
     # no picture, or no new family: it says so, and the report is there all the same
     shown, page, _, _, _ = press_set([0, boards, False], stay)
     assert not page
