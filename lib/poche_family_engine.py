@@ -322,7 +322,7 @@ class Build(object):
         """where a plane or the level is now, in mm along its own axis."""
         e = self.plane[name]
         if isinstance(e, DB.Level):
-            return e.Elevation * MM
+            return e.Elevation * MM - self.zero[2]
         return self.from_zero(e.BubbleEnd)[R.AXES.index(self.at[name][0])]
 
     def allow(self, key, item, work, spare=False):
@@ -580,7 +580,7 @@ class Build(object):
         finally:
             trial.RollBack()
         self.doc.Regenerate()
-        self.learned.append({"settles": u"whether a family in a wall follows a thicker wall", "expected": u"all %d in place" % count, "answer": answer,
+        self.learned.append({"settles": report.THICKER, "expected": u"all %d in place" % count, "answer": answer,
                              "asked": u"every plane, the opening and every part, with the wall %d thick" % THICK})
         if said:
             self.refused.append({"call": self.item, "error": answer, "line": None, "step": self.step,

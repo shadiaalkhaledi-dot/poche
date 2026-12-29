@@ -203,10 +203,11 @@ def not_built_yet(family):
         out.append(u"a 2D part in a 3D family that isn't held to two planes")
     if swaps(family) and family["kind"] != "3d":
         out.append(u"a swapped part in a 2D family")
-    if family.get("opening") and [k for k in ("solids", "fills", "lines") if family.get(k)] + [n for n in family.get("nested", []) if n.get("on")]:
-        out.append(u"solids, lines or 2D parts in the family that cuts the wall. Put them in a part of their own")
-    if family.get("opening") and swaps(family) or swaps(family) and given(family):
-        out.append(u"a swapped part in a family with a wall opening")
+    in_wall = family.get("opening") or [p for p in family.get("planes", []) if p.get("template_face")]
+    if in_wall and [k for k in ("solids", "fills", "lines") if family.get(k)] + [n for n in family.get("nested", []) if n.get("on")]:
+        out.append(u"solids, lines or 2D parts in a family that sits in the wall. Put them in a part of their own")
+    if in_wall and swaps(family) or swaps(family) and given(family):
+        out.append(u"a swapped part in a family that sits in a wall")
     return out
 
 

@@ -87,6 +87,9 @@ def wrong(r):
     if r.get("without") and not b:
         out.append(u"Revit didn't take %d of the locks that hold parts to planes. This family can do without them, and the tests "
                    u"measured those parts. They are under Details." % len(r["without"]))
+    for q in r.get("learned") or []:                 # nothing was measured there: a wall in a project is seldom as thick
+        if q["settles"] == report.THICKER and q["answer"] != q["expected"] and not [x for x in r["refused"] if x.get("error") == q["answer"]]:
+            out.append(u"The check in a thicker wall didn't run: %s Place it once in a thicker wall in a project and look." % q["answer"])
     if d.get("not judged"):
         out.append(u"Revit took out %d of the locks that hold parts to planes. %d of them could not be judged, because their planes "
                    u"never move in the tests: %s" % (len(d["locks"]), len(d["not judged"]), u", ".join(d["not judged"])))
