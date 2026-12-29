@@ -2256,7 +2256,16 @@ def _(sim, o, doc, eid, by):
         sim.fail("ArgumentException", "The part to move does not exist.")
     if rec.cls == "ReferencePlane" and rec.axis is not None:
         if any(d.sub != "align" and any(r[1] == rec.id for r in d.refs) for d in sim.state.all("Dimension")):
-            raise NotKnown("moving a plane that a dimension holds", "Change the dimension's parameter")
+            held = [d for d in sim.state.all("Dimension") if d.sub != "align" and any(r[1] == rec.id for r in d.refs)]
+            if len(held) != 1 or held[0].label is None or held[0].refs[1][1] != rec.id or len(held[0].refs) != 2:
+                raise NotKnown("moving a plane that a dimension holds", "Change the dimension's parameter")
+            sim.note("what a script's move does to a plane that a labelled dimension holds", "The build asks Revit itself, see poche_family_settle.dragged")
+            q = sim.state.params[held[0].label]
+            if held[0].locked:
+                return                               # what we hope for
+            sim.state.values[sim.state.current][q.id] += by._v[rec.axis]
+            sim.state.stale = True
+            return
         rec.bubble, rec.free = [[p[i] + by._v[i] for i in range(3)] for p in (rec.bubble, rec.free)]
         rec.pos = rec.bubble[rec.axis]
         sim.state.stale = True

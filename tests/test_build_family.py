@@ -158,7 +158,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 14, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 16 and "It is held by a typed size on a dimension that was locked before it got its label: it is at 50, the size reads 50 (as expected)" in page, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -717,6 +717,9 @@ try:
     TEMPLATES["no wall"] = plain
     page = press([0, "DOR_Sample Door", True], template="no wall", **given)[1]
     assert "Not built." in page and "'Inside' was not found" in page and "Nothing in the family was changed." in page, page[:2000]
+    # that question goes wrong: it is told, and the family is built all the same
+    page = press([0, panel["name"], True], [(bracket["name"], build_family.build(recipe, standards, bracket["name"])[1])], prepare=lambda sim: setattr(sim, "deny", lambda m, a: "Not that." if m == "ElementTransformUtils.MoveElement" and sim.state.elements[a[1]._id].cls == "ReferencePlane" else None))[1]
+    assert "Revit said: Not that." in page and "test sizes passed" in page, page
     print("BUTTON PASSED")
 
     # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's

@@ -184,7 +184,7 @@ def run(doc, recipe, standards, name, folder, how, where=u"revit", code=None, li
     when, tried, stop, not_tried = u"" + time.strftime("%Y-%m-%d %H:%M"), None, None, None
     say = Progress(folder, u"%s v%s in progress %s.txt" % (name, recipe["version"], time.strftime("%Y-%m-%d %H%M%S")))
     say(u"%s, recipe %s version %s, %s, code %s" % (name, recipe["id"], recipe["version"], how, versions["code"]))
-    learned, undone = settle.ask(doc, say)           # first, in the empty family, so it never touches a built one
+    learned, undone = settle.ask(doc, say, dragging=bool(needs(family)))   # first, in the empty family, so it never touches a built one
     if not undone:
         stop = u"The test questions could not be undone, so nothing was built."
     if R.swaps(family) and not notes:
