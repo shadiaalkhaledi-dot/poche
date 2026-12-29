@@ -87,7 +87,7 @@ html = I.page(I.check(run, ex, 3, S.SET), lambda i, t: u"<a>%s</a>" % t)
 assert "11 things to look at" in html and "<a>A5.1.02</a>" in html and html.count("<div") == html.count("</div>")
 clean = {"models": [dict(S.RUN["models"][0], print_sets={"S": [S.u("A1")]})], "sheets": [S.sheet("A1", "Plan & <b>", 3)]}
 html = I.page(I.check(clean, dict(ex, clouds=[], views=[]), 3, "S"))
-assert "Nothing found" in html and html.count("Clear") == 5
+assert "Nothing found" in html and html.count("Clear") == 4 and "0 views with a printed title" in html
 many = {"models": [dict(S.RUN["models"][0], print_sets={"S": []})], "sheets": [S.sheet("A%d" % i, "N", 3) for i in range(1, 46)]}
 html = I.page(I.check(many, dict(ex, clouds=[], views=[]), 3, "S"))
 assert "5 more like these: A41, A42" in html and html.count(">Fix<") == 40
@@ -102,6 +102,7 @@ class Obj(object):
     def __init__(s, **kw): s.__dict__.update(kw)
 class Par(object):
     def __init__(s, v): s.v = v
+    StorageType = "Integer"
     def AsString(s): return s.v
     def AsValueString(s): return s.v
     def AsInteger(s): return {"No": 0, "Nein": 0, "Yes": 1}[s.v]
@@ -133,6 +134,7 @@ DB = types.ModuleType("DB")
 DB.Revision, DB.ViewSheet, DB.RevisionCloud, DB.FilteredElementCollector = RevApi, Sheet, Cloud, Col
 DB.BuiltInCategory = Obj(OST_RevisionCloudTags=Tag)
 DB.BuiltInParameter = Obj(VIEW_DESCRIPTION="title", VIEWPORT_ATTR_SHOW_LABEL="show")
+DB.StorageType = Obj(Integer="Integer")
 DB.ViewType = Obj(Legend="Legend")
 pr = types.ModuleType("pyrevit"); pr.DB = DB; sys.modules["pyrevit"] = pr
 import poche_issuecheck_revit as RD  # noqa: E402
@@ -154,6 +156,8 @@ assert [(r["seq"], r["number"]) for r in x["revisions"]] == [(1, "7"), (2, "")]
 assert [(v["id"], v["shown"], v["title"]) for v in x["views"]] == [("20", True, ""), ("22", False, "")]   # no legend
 assert [(c["id"], c["seq"], c["tagged"], c["sheets"]) for c in x["clouds"]] == [("40", 2, True, ["S10"]), ("42", 2, False, ["S10"])]
 import io
+els["51"].get_Parameter = lambda b: Obj(StorageType="String", AsInteger=lambda: 0, AsValueString=lambda: "Yes")
+assert RD.read_extra(Obj(GetElement=lambda e: els.get(e.ToString())))["views"][0]["shown"]   # 0 only counts for a whole number
 src = io.open(os.path.join(HERE, "..", "lib", "poche_issuecheck_revit.py"), encoding="utf-8").read()
 assert "DB.Transaction" not in src and ".Set(" not in src
 print("ISSUE CHECK READER PASSED")
