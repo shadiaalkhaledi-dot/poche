@@ -122,6 +122,15 @@ def set_page(out, recipe, headline, steps, stand=u""):
     return u'<div class="dt-page">%s</div>' % u"".join(parts)
 
 
+def share_page(recipe, rows, steps):
+    """the page after ticking Shared in the saved parts."""
+    good = [r for r in rows if r["ok"]]
+    return u'<div class="dt-page">%s</div>' % u"".join([
+        ui.header(u"Families", u"%s, the parts" % (recipe.get("detail") or recipe["id"]), u"%d of %d parts are shared." % (len(good), len(rows))),
+        card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps))),
+        card(u"The parts", u"".join(row(u"&#10003;" if r["ok"] else u"&#10007;", ui.esc(u"%s %s" % (r["path"].replace(u"\\", u"/").split(u"/")[-1], r["said"]))) for r in rows))])
+
+
 def page(r, name, headline, steps, problems=(), selected=False, stand=u""):
     """the html of the whole page. stand = stands(). steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]

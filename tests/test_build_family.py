@@ -137,6 +137,8 @@ try:
         if result.error and not isinstance(result.error, Leave) and not page:      # a page = the button reached its end
             raise result.error
         assert not left, "these answers were never asked for: %s" % left
+        if "shared" in answers:                      # that page has no report
+            return shown, "".join(page), [], sim.state
         saved = os.path.join(home, "exchange", "families", "reports")
         assert opened == [saved][:len(page)] and len(reports) == len(page) and all(saved in r for r in reports), (opened, reports)
         return shown, "".join(page), sorted(os.listdir(saved)) if os.path.isdir(saved) else [], sim.state
@@ -533,6 +535,23 @@ try:
     assert len(told) == 1 and "picture" not in told[0] and "parts_report" not in told[0]
     shown = press_set([0, boards, True] + picks[:1], {}, prepare=lambda sim: sim.template_files.clear())[0]
     assert shown[-1][0] == "The new family didn't open" and "File > New > Family" in shown[-1][1], shown
+    # the saved 2D parts made shared. One that Revit won't save is named, and stays as it was
+    stay = {}
+    press_set([0, all_of_them, True] + picks, stay)
+    built = os.path.join(stay["home"], "exchange", "families", "built", label)
+    flat = [f["name"] for f in many["families"][:3] if f["kind"] == "2d"]
+    is_shared = lambda: [n for n in names[:3] if next(f for f in stay["sim"].saved[os.path.join(built, n + ".rfa")].all("Family") if f.owner).settings.get("FAMILY_SHARED") == 1]
+    assert is_shared() == [] and len(flat) == 2
+    shown, page, _, _, _ = press_set(["pick", os.path.join(stay["home"], "Downloads", "m.json"), "shared", True], stay)
+    assert shown[-1][0] == "Make 2 saved parts shared?" and "2 of 2 parts are shared." in page and is_shared() == sorted(flat, key=names.index), (page, is_shared())
+    assert "Open %s, the one you saved." % boards in page and sorted(os.listdir(built)) == sorted(n + ".rfa" for n in names[:3]), page
+    assert sorted(os.listdir(os.path.join(stay["home"], "exchange", "families", "backups", label))) == sorted(n + ".0001.rfa" for n in flat)
+    page = press_set([0, "shared", True], stay)[1]
+    assert page.count("was shared already") == 2 and not stay["sim"].behind, page
+    stay["sim"].saved.pop(os.path.join(built, flat[0] + ".rfa"))
+    page = press_set([0, "shared", True], stay)[1]
+    assert "1 of 2 parts are shared." in page and flat[0] + ".rfa was left as it is: The file could not be found." in page, page
+    print("SHARED PARTS PASSED")
     # Revit refuses that line: it is told, and the family passes all the same
     for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):
         def no_line(sim, way=way):

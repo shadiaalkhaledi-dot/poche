@@ -347,6 +347,32 @@ def _(sim, d, keep=True):
     return True
 
 
+@rule("call", "Application.OpenDocumentFile", label="reference")
+def _(sim, a, path):
+    if path not in sim.saved:
+        sim.fail("FileNotFoundException", "The file could not be found.")
+    sim.behind.append(sim.state)
+    sim.paths.append(sim.path)
+    sim.state, sim.path = copy.deepcopy(sim.saved[path]), path
+    return sim.make("Document", _text="Family3")
+
+
+@rule("call", "Document.Save", label="reference")
+def _(sim, d):
+    """Revit keeps the file as it was beside the new one, with a number in its name."""
+    if sim.no_save or sim.open:
+        sim.fail("InvalidOperationException", sim.no_save or "There is an open transaction.")
+    if sim.path not in sim.saved:
+        sim.fail("InvalidOperationException", "The document has no file yet.")
+    os.rename(sim.path, sim.path[:-4] + ".0001.rfa")
+    with io.open(sim.path, "w", encoding="utf-8") as f:
+        f.write(u"a simulated family")
+    sim.saved[sim.path] = sim.state
+
+
+rule("get", "Application.Documents", label="reference")(lambda sim, a: [sim.document])
+
+
 @rule("new", "ImageExportOptions", label="reference")
 def _(sim, o):
     o._how = {}
