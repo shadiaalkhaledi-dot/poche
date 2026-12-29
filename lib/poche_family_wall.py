@@ -25,7 +25,7 @@ from poche_names import name_of
 NAME = u"Wall opening trial"
 WHAT, SWITCH = u"what is in the wall based template", u"what changes when a wall based family becomes a door"
 CUT, FACE = u"whether a script can cut an opening in the wall and hold it to planes", u"whether a plane can follow a face of the wall"
-LEFT, RIGHT, TOP, THICK = -500.0, 500.0, 2000.0, 300.0              # mm
+HALF, TOP, THICK = 500.0, 2000.0, 300.0             # mm: half as wide, how high, and the thicker wall. In a small wall the opening is smaller
 SIDES = ((u"exterior", DB.ShellLayerType.Exterior), (u"interior", DB.ShellLayerType.Interior))
 GO = (30.0, 50.0, 80.0)                              # mm: how far the left, right and top planes go
 
@@ -117,6 +117,9 @@ def trial(doc, say):
     ask, undone, whole = Asking(say), True, DB.Transaction(doc, "Poche: opening in a wall")
     try:
         whole.Start()
+        with ask(WHAT, u"a type to read the sizes in"):
+            if doc.FamilyManager.CurrentType is None:
+                doc.FamilyManager.NewType("Poche Test")
         with ask(WHAT, u"the list"):
             contents(doc, ask, WHAT, u"")
         before = parameters(doc, ask)
@@ -199,9 +202,12 @@ def parameters(doc, ask):
     out = {}
     with ask(WHAT, u"the parameters"):
         fm = doc.FamilyManager
-        for p in fm.Parameters:
-            value = u"no type to read it in" if fm.CurrentType is None else u"%s" % (fm.CurrentType.AsValueString(p) or fm.CurrentType.AsString(p) or u"empty")
-            out[p.Definition.Name] = u"%s, %s, number %s%s" % (u"instance" if p.IsInstance else u"type", value, p.Id.ToString(), u", formula " + p.Formula if p.Formula else u"")
+        for p in list(fm.Parameters):
+            name = p.Definition.Name
+            out[name] = u"not read"                  # it is there, whatever goes wrong with reading it
+            with ask(WHAT, u"the parameter " + name):
+                value = u"no type to read it in" if fm.CurrentType is None else u"%s" % (fm.CurrentType.AsValueString(p) or fm.CurrentType.AsString(p) or u"empty")
+                out[name] = u"%s, %s, number %s%s" % (u"instance" if p.IsInstance else u"type", value, p.Id.ToString(), u", formula " + p.Formula if p.Formula else u"")
         ask.told(WHAT, u"the parameters", u", ".join(sorted(out)) or u"none")
     return out
 
@@ -213,9 +219,8 @@ def zero(doc, ask, names):
     try:
         for p in [p for p in fm.Parameters if p.Definition.Name in names and p.Definition.Name in (u"Width", u"Height")]:
             with ask(SWITCH, u"%s set to 0" % p.Definition.Name):
-                if fm.CurrentType is None:
-                    fm.NewType("Poche Test")
                 fm.Set(p, 0.0)
+                doc.Regenerate()
                 ask.told(SWITCH, u"%s set to 0, reads" % p.Definition.Name, u"%g" % round(fm.CurrentType.AsDouble(p) * MM, 2), u"0")
     finally:
         change.RollBack()
@@ -229,7 +234,8 @@ def cut(doc, ask):
     front = sorted([v for v in views if v.ViewType == DB.ViewType.Elevation and abs(v.ViewDirection.Y) > 0.999], key=lambda v: v.ViewDirection.Y)[0]
     at = lambda x, y, z: DB.XYZ(x / MM, y / MM, z / MM)
     middle, there = middle_of(doc, wall), everything(doc, DB.Opening)
-    opening, sides = (there[0], spread(there[0])) if there else (None, (LEFT, RIGHT, 0.0, TOP))
+    ends_at = box_of(wall)
+    opening, sides = (there[0], spread(there[0])) if there else (None, room(ends_at))
     left, right, bottom, top = sides
     if there:
         ask.told(CUT, u"the template brings its own opening, so that one is tried. It runs", words_for(sides))
@@ -237,17 +243,35 @@ def cut(doc, ask):
     planes = ups + [make.NewReferencePlane(at(-900, 0, top), at(900, 0, top), DB.XYZ.BasisY, front)]
     doc.Regenerate()
     follow(doc, ask, wall, plan)
+    with ask(FACE, u"the wall made thicker, before anything is cut"):
+        change = DB.SubTransaction(doc)              # asked by itself, so that a wall that can't be cut still answers it
+        change.Start()
+        try:
+            in_a_thicker_wall(doc, ask, wall, u", before anything is cut")
+        finally:
+            change.RollBack()
+            doc.Regenerate()
     for where, y in ((u"the middle of the wall", middle), (u"the wall's exterior face", face_at(wall, DB.ShellLayerType.Exterior))):
         if opening is None:
             with ask(CUT, u"cutting the opening, drawn in %s" % where):
                 opening = tried(doc, lambda: make.NewOpening(wall, rectangle(left, right, bottom, top, y)))
                 ask.told(CUT, u"cutting the opening, drawn in %s. It runs" % where, words_for(spread(opening)), words_for(sides))
+    if opening is None:                              # is it any opening, or only one that reaches the floor?
+        bottom = sides[2] + (top - sides[2]) / 4.0
+        sides = (left, right, bottom, top)
+        with ask(CUT, u"cutting it once more, lifted off the floor"):
+            opening = tried(doc, lambda: make.NewOpening(wall, rectangle(left, right, bottom, top, middle)))
+            ask.told(CUT, u"cutting it once more, lifted off the floor. It runs", words_for(spread(opening)), words_for(sides))
     if opening is None:
         return
     with ask(CUT, u"what Revit says of the opening"):
         ask.told(CUT, u"what Revit says of the opening", u"a rectangle: %s, cut in the wall: %s" % (opening.IsRectBoundary, opening.Host is not None and opening.Host.Id == wall.Id))
-    goals = [(u"left", planes[0], 0, left), (u"right", planes[1], 0, right), (u"bottom", level, 2, bottom), (u"top", planes[2], 2, top)]
+    goals = [(u"left", planes[0], 0, left), (u"right", planes[1], 0, right), (u"top", planes[2], 2, top)]
+    if abs(bottom - level.Elevation * MM) < 0.1:
+        goals.insert(2, (u"bottom", level, 2, bottom))
     for how, find in ((u"the lines of its sketch", lambda axis, v: sketch_line(doc, opening, axis, v)), (u"the faces it leaves in the wall", lambda axis, v: wall_face(wall, axis, v))):
+        if u"faces" in how and abs(bottom - ends_at[2]) < 0.1:       # an opening down to the wall's foot leaves no face there, only the wall's own
+            goals = [g for g in goals if g[0] != u"bottom"]
         change = DB.SubTransaction(doc)
         change.Start()
         try:
@@ -255,6 +279,22 @@ def cut(doc, ask):
         finally:
             change.RollBack()
             doc.Regenerate()
+
+
+def box_of(wall):
+    """(from, to, foot, head) of the wall in mm, or None where Revit doesn't say."""
+    try:
+        box = wall.get_BoundingBox(None)
+        return box.Min.X * MM, box.Max.X * MM, box.Min.Z * MM, box.Max.Z * MM
+    except Exception:
+        return -HALF * 4, HALF * 4, 0.0, TOP * 2
+
+
+def room(ends_at):
+    """(left, right, bottom, top) of an opening that fits in the wall, also after the planes have moved."""
+    a, b, foot, head = ends_at
+    half, middle = min(HALF, round((b - a) * 0.3)), round((a + b) / 2.0)
+    return middle - half, middle + half, foot, foot + min(TOP, round((head - foot) * 0.7))
 
 
 def tried(doc, work):
@@ -290,16 +330,22 @@ def hold(doc, ask, wall, opening, front, goals, planes, how, find, sides):
             DB.ElementTransformUtils.MoveElement(doc, plane.Id, DB.XYZ(x / MM, 0, z / MM))
         doc.Regenerate()
         ask.told(CUT, u"the planes moved %g left, %g right and %g up%s. The opening runs" % (GO + (by,)), words_for(spread(opening)), goal)
-        ask.told(CUT, u"locks still there" + by, u"%d" % len([l for l in held if l.IsValidObject and l.IsLocked]), u"4")
+    with ask(CUT, u"locks still there" + by):
+        ask.told(CUT, u"locks still there" + by, u"%d" % len([l for l in held if l.IsValidObject and l.IsLocked]), u"%d" % len(goals))
     with ask(FACE, u"the wall made thicker" + by):
-        thicker(doc, wall)
-        ask.told(FACE, u"the wall made %g thick%s. It is" % (THICK, by), u"%g" % round(wall.Width * MM, 2), u"%g" % THICK)
-        for word, side in SIDES:
-            y = u"at %g" % round(face_at(wall, side) + 0.0, 2)
-            ask.told(FACE, u"after that, the wall's %s face%s" % (word, by), y)
-            for p in [p for p in everything(doc, DB.ReferencePlane) if name_of(p) == u"Poche " + word]:
-                ask.told(FACE, u"after that, the plane held to its %s face%s" % (word, by), u"at %g" % round(p.GetPlane().Origin.Y * MM + 0.0, 2), y)
+        in_a_thicker_wall(doc, ask, wall, by)
         ask.told(CUT, u"after that, the opening%s runs" % by, words_for(spread(opening)), goal)
+
+
+def in_a_thicker_wall(doc, ask, wall, by):
+    """make it thicker, then say where its faces went and whether the planes on them went too."""
+    thicker(doc, wall)
+    ask.told(FACE, u"the wall made %g thick%s. It is" % (THICK, by), u"%g" % round(wall.Width * MM, 2), u"%g" % THICK)
+    for word, side in SIDES:
+        y = u"at %g" % round(face_at(wall, side) + 0.0, 2)
+        ask.told(FACE, u"after that, the wall's %s face%s" % (word, by), y)
+        for p in [p for p in everything(doc, DB.ReferencePlane) if name_of(p) == u"Poche " + word]:
+            ask.told(FACE, u"after that, the plane held to its %s face%s" % (word, by), u"at %g" % round(p.GetPlane().Origin.Y * MM + 0.0, 2), y)
 
 
 def locked(doc, view, a, b):

@@ -191,7 +191,7 @@ found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
 if open_family and wall.is_wall_based(doc):
-    options.insert(0, (WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
+    options.append((WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
 choice = D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                   message=u"Pick the file from the family page. These are the newest in your Downloads folder.")

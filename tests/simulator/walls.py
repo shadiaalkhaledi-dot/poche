@@ -141,6 +141,10 @@ def _(sim, o, host, profile):
         raise NotKnown("an opening that isn't a rectangle in the wall's plane")
     if sim.opening_at is not None and abs(corners[0][1] - sim.opening_at * thickness(sim.state, sim.rec(host))) > 1e-6:
         sim.fail("InvalidOperationException", "The opening could not be created.")
+    a, b, foot, head = [v * M.MM for v in sim.wall_box or (-1500, 1500, 0, 3000)]
+    x, z = [p[0] for p in corners], [p[2] for p in corners]
+    if min(x) < a or max(x) > b or max(z) > head or sim.off_the_floor and min(z) < foot + 1e-6:
+        sim.fail("InvalidOperationException", "The opening could not be created.")
     sim.note("whether a script can cut an opening in a wall", "The trial in the wall based template asks")
     rec = cut(sim.state, sim.rec(host), corners)
     rec.fresh = False
@@ -182,7 +186,8 @@ def shape(sim, w, options):
 
 def outer(sim, w, view):
     t = thickness(sim.state, sim.rec(w)) / 2.0
-    return sim.make("BoundingBoxXYZ", _min=[-5.0, -t, 0.0], _max=[5.0, t, 10.0])
+    a, b, foot, head = [v * M.MM for v in sim.wall_box or (-1500, 1500, 0, 3000)]
+    return sim.make("BoundingBoxXYZ", _min=[a, -t, foot], _max=[b, t, head])
 
 
 own = lambda sim, e: getattr(sim.rec(e), "loops", None) is not None
@@ -200,6 +205,14 @@ of_ours("get", "Family.FamilyPlacementType", lambda sim, f: any(getattr(w, "plai
 def _(sim, p):
     rec = sim.rec(p)
     return sim.make("Plane", _n=rec.n if hasattr(rec, "n") else [1.0 if i == rec.axis else 0.0 for i in range(3)], _o=list(rec.bubble))
+
+
+@rule("call", "FamilyType.AsValueString", label="reference")
+def _(sim, t, p):
+    q = B.family_param(sim, p)
+    if sim.unread == q.name:
+        sim.fail("InvalidOperationException", "This parameter can't be read.")
+    return "%g" % round(sim.state.values[t._id][q.id] / M.MM, 2) if q.kind == "length" else None
 
 
 @rule("call", "Parameter.AsValueString", label="reference")

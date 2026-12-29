@@ -186,8 +186,8 @@ def summary(out, recipe, left=None):
         other = [r["family"] for r in rows if not r["saved"] and r["family"] not in stuck]
         for n in stuck:                              # nothing to wait for: a person makes the file and switches it, and builds that one part
             f = R.family_of(recipe, n)
-            steps.append(u"%s: use File > New > Family and pick %s. In Create > Family Category and Parameters pick %s. Then click Build Family, pick %s and save it." % (
-                n, f["template"], f["category"], n))
+            steps.append(u"%s: use File > New > Family and pick %s. In Create > Family Category and Parameters pick %s. Then click Build Family, pick %s, and save it as %s.rfa in %s." % (
+                n, f["template"], f["category"], n, n, out["folder"]))
         if other:
             steps.append(u"%s went wrong and %s not saved. Wait for a new file for %s." % (
                 u" and ".join(other), u"was" if len(other) == 1 else u"were", u"it" if len(other) == 1 else u"them"))
