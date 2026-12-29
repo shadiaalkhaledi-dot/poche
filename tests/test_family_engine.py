@@ -1287,6 +1287,7 @@ for name, r in build_family.build_all(shared, standards):
     assert not [s for s in r["shared"] if s["different"]] and "OFFICE SHARED PARAMETERS (2)" in report.as_text(r)
 r, sim = with_shared()
 assert sim.shared_file == before and not [f for f in sim.shared_groups if os.path.exists(f)]
+assert len(sim.shared_groups) == 2 and all(len(g["Poche"]) == 1 for g in sim.shared_groups.values()), "one file for each, just before it is added"
 mine = [p for p in sim.state.params.values() if p.guid]
 assert sorted((p.name, str(p.guid)) for p in mine) == sorted(sample_recipe.IDS.items()) and mine[0].description == "Plate_Height"
 
@@ -1330,6 +1331,12 @@ try:
         f.write(text.replace("options.GUID = mine", "pass"))
     r, sim = with_shared(folder=folder)
     assert r["result"] == "BROKE" and "no parameter with its id" in r["break"]["error"] and len(r["refused"]) == 2, report.as_text(r)
+    # and one that lets go of the file while its definitions are still to be used, as before 2026-12-29
+    assert text.count("self.held = [book, group]") == 1
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace("self.held = [book, group]", "pass"))
+    r, sim = with_shared(folder=folder)
+    assert r["result"] == "BROKE" and r["break"]["item"] == "Plate_Height" and "not valid" in r["break"]["error"] and sim.shared_file == before, report.as_text(r)
 finally:
     shutil.rmtree(folder)
 assert R.not_built_yet(shared["families"][0]) == []
