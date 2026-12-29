@@ -399,15 +399,15 @@ class Desk(object):
         return K.changes(self.rows)
 
     def _keep(self):
-        self._undo = (self._undo + [(list(self.rows), [(r.code, r.text, r.under, r.gone) for r in self.rows],
+        self._undo = (self._undo + [(list(self.rows), [(r.code, r.text, r.under, r.gone, r.asked) for r in self.rows],
                                      list(self.page), self.open)])[-60:]
 
     def undo(self):
         if self._undo:
             rows, was, self.page, self.open = self._undo.pop()
             self.rows, self._typing = rows, None
-            for r, (code, text, under, gone) in zip(rows, was):
-                r.code, r.text, r.under, r.gone = code, text, under, gone
+            for r, (code, text, under, gone, asked) in zip(rows, was):
+                r.code, r.text, r.under, r.gone, r.asked = code, text, under, gone, asked
             self.look()
 
     def can_undo(self):

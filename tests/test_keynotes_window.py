@@ -239,6 +239,12 @@ d.pick([r for r in d.rows if r.asked][0])
 d.write(u"PIVOT, FLOOR")
 d.recode(u"PV")
 d.move(u"IGL")
+while d.can_undo():                                         # undo keeps what was asked, whatever was done to the note
+    assert u"PIVOT" in d.wanted([{u"text": u"PIVOT"}])
+    d.undo()
+assert d.wanted([{u"text": u"PIVOT"}, {u"text": u"NOT HERE"}]) == {u"PIVOT": [r for r in d.rows if r.asked][0].code}
+d.pick([r for r in d.rows if r.asked][0])
+d.write(u"PIVOT, FLOOR")
 assert d.wanted([{u"text": u"PIVOT"}, {u"text": u"NOT HERE"}]) == {u"PIVOT": d.open.code} and d.open.text == u"PIVOT, FLOOR"
 print("FINISHES PASSED")
 
@@ -942,6 +948,14 @@ try:
     assert button(lambda w: T.click(w.save_b), ok, wanted=[{u"text": u"ONE MORE"}]) is None and log == ["reload", "rollback"]
     assert button(ok, wanted=[{u"text": u"ONE MORE"}]) is None
     doc.table.status = "Success"
+    # the model reads another file, which can't be reached: never linked to ours without asking
+    doc.table = Table(os.path.join(work, u"gone.txt"))
+    assert button(no, wanted=want[:1]) is None and not log
+    assert u"gone.txt" in T.SHOWN[-1].xaml and u"Keynotes.txt" in T.SHOWN[-1].xaml
+    assert button(ok, wanted=want[:1]) == {u"Vapour membrane.": u"07001"} and log == [("link", text), "commit"]
+    doc.table, flat = Table(write(u"flat.txt", b"A\tHeading\t\r\n")), []
+    memory.keep(u"c:/model.rvt", excel=u"")
+    assert button(ok, wanted=want) is None and not log and u"needs a title" in T.SHOWN[-1].title_tb.Text
     doc.IsFamilyDocument = True
     assert button(ok, wanted=want) is None
     button(ok)

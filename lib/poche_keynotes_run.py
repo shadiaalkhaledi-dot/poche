@@ -118,9 +118,14 @@ class Keynotes(object):
             desk.settle(c, key == u"mine")
         return True
 
+    @staticmethod
+    def same(project, linked):
+        """True when the model is linked to the text file this project writes."""
+        return bool(linked) and os.path.normcase(os.path.normpath(linked)) == os.path.normcase(os.path.normpath(project.text))
+
     def reload(self, project, linked):
         """(what to say). Raises when Revit refuses."""
-        same = bool(linked) and os.path.normcase(os.path.normpath(linked)) == os.path.normcase(os.path.normpath(project.text))
+        same = self.same(project, linked)
         told = R.reload_keynotes(self.doc, project.text, same)
         return [u"Keynotes reloaded in this model" if same else u"This model is now linked to the text file"] + (
             [u"Revit also said: " + u"; ".join(told[:5])] if told else [])
@@ -178,8 +183,17 @@ class Keynotes(object):
         desk.use_library(*self.open_library(self.memory.get(model).get(u"finishes"), N.libraries(folders)))
         review = bool(notes)
         if notes:
+            if not desk.groups() and [n for n in notes if n[u"text"] not in desk.wanted(notes)]:
+                D.notice(u"This list needs a title first", u"Every note goes under a title, and this list has none. Add one in the %s, "
+                         u"then try again." % project.target, eyebrow=EYE)
+                return False
             desk.want(notes)
             if not desk.changes() and not project.extra(desk):
+                if not self.same(project, linked) and not D.confirm(
+                        u"Link this model to another keynote file?", u"The notes are all there, but this model reads its keynotes "
+                        u"from another file, or from none.", yes=u"Link it", no=u"Leave it",
+                        detail=u"Now: %s\nThen: %s" % (linked or u"no file", project.text), eyebrow=EYE):
+                    return False
                 try:                                                     # the project has them all: the model may be behind
                     self.reload(project, linked)
                     self.codes = desk.wanted(notes)
