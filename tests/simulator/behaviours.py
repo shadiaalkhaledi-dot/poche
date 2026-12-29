@@ -41,7 +41,7 @@ SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DE
                                "ELEM_FAMILY_AND_TYPE_PARAM": "ElementId", "FOREGROUND": "Integer", "SKETCH_PLANE_PARAM": None},
             "FilledRegion": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}}
 for _c in SOLIDS:
-    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId"}
+    SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "MATERIAL_ID_PARAM": "ElementId", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer"}
 SETTINGS["Extrusion"].update(EXTRUSION_START_PARAM="Double", EXTRUSION_END_PARAM="Double")
 for _c in CURVES:
     SETTINGS[_c] = {"IS_VISIBLE_PARAM": "Integer", "FAMILY_ELEM_SUBCATEGORY": "ElementId", "GEOM_VISIBILITY_PARAM": "Integer",
@@ -761,11 +761,17 @@ def setting(sim, p):
     kind = SETTINGS[rec.cls][name]
     if name == "ELEM_REFERENCE_NAME":
         return rec, kind, rec.is_ref
+    if name == "GEOM_VISIBILITY_PARAM" and rec.cls in SOLIDS:
+        sim.note("which bits of the number behind a solid's Visibility Settings stand for its views", "The tool learns them from the solid itself")
+        return rec, kind, 57406 - sum(bit for n, bit in VIEW_BITS.items() if not (rec.visibility or {}).get("_" + n, True))
     if name == "DATUM_PLANE_DEFINES_ORIGIN":
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
     return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1, "2D part": 57344}.get("2D part" if hasattr(rec, "frame") else rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+
+
+VIEW_BITS = {"IsShownInTopBottom": 2, "IsShownInFrontBack": 4, "IsShownInLeftRight": 8, "IsShownInPlanRCPCut": 16}      # our guess
 
 
 def reads(want):
@@ -1520,6 +1526,8 @@ for _n in ("IsShownInCoarse", "IsShownInMedium", "IsShownInFine", "IsShownInTopB
 @rule("call", "GenericForm.SetVisibility", "SymbolicCurve.SetVisibility", "ModelCurve.SetVisibility",
       "FamilyInstance.SetVisibility", label="reference", edits=True)
 def _(sim, e, vis):
+    if sim.stays_in_plan and sim.rec(e).cls in SOLIDS:
+        sim.fail("InvalidOperationException", "The visibility can't be changed.")
     sim.rec(e).visibility = dict((k, v) for k, v in vis.__dict__.items() if k.startswith("_IsShown"))
 
 
@@ -1529,6 +1537,9 @@ rule("get", "SymbolicCurve.IsDrawnInForeground", label="reference")(lambda sim, 
 @rule("set", "SymbolicCurve.IsDrawnInForeground", label="reference", edits=True)
 def _(sim, e, v):
     sim.rec(e).foreground = v
+
+
+rule("get", "GenericForm.IsSolid", label="reference")(lambda sim, e: getattr(sim.rec(e), "solid", True))
 
 
 @rule("call", "SymbolicCurve.GetVisibility", "GenericForm.GetVisibility", label="reference")
@@ -2218,6 +2229,39 @@ def _(sim, o, doc, eid, axis, angle):
         turned.append(along([v[i] * c + M.cross(a, v)[i] * s + a[i] * d for i in range(3)]))
     rec.frame = tuple(turned)
     sim.state.stale = True
+
+
+def turned_over(rec):
+    """left and right swapped, about the part's own point."""
+    rec.frame = tuple((k, -sign if k == 0 else sign) for k, sign in getattr(rec, "frame", ((0, 1), (1, 1), (2, 1))))
+
+
+@rule("call", "ElementTransformUtils.MirrorElements", label="reference", edits=True)
+def _(sim, o, doc, ids, plane, copies):
+    if sim.no_mirror:
+        sim.fail("InvalidOperationException", "The element can't be mirrored.")
+    if copies or M.main_axis(plane._n) != 0:
+        raise NotKnown("mirroring as a copy, or up and down")
+    sim.note("whether Revit mirrors a detail item in a 3D family, and what its locks do then", "The first swing in a right-hand leaf shows it")
+    for i in list(ids):
+        rec = sim.state.elements[i._id]
+        if rec.cls != "FamilyInstance" or abs(plane._o[0] - rec.point[0]) > 1e-9:
+            raise NotKnown("mirroring this, or about another point than its own")
+        turned_over(rec)
+    sim.state.stale = True
+    return list(ids)
+
+
+rule("get", "FamilyInstance.CanFlipHand", label="reference")(lambda sim, i: sim.can_flip)
+
+
+@rule("call", "FamilyInstance.flipHand", label="reference", edits=True)
+def _(sim, i):
+    if not sim.can_flip:
+        sim.fail("InvalidOperationException", "The hand can't be flipped.")
+    turned_over(sim.rec(i))
+    sim.state.stale = True
+    return True
 
 
 @rule("get", "FamilyInstance.Host", label="reference")

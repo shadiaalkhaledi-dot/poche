@@ -21,9 +21,12 @@ lib/poche_family_record.py, which also moves Revit's backups out of the folders 
 
 In an empty family from the wall based generic template it also offers a trial: can a script cut an opening in the wall that follows
 its planes? The trial is undone, and only its report stays: see lib/poche_family_wall.py.
+
+In the family of a pivot door's leaf with a plan swing loaded, it offers to place that swing: locked to the hinge and the face, linked to the
+width and the thickness, and tested. See lib/poche_family_swing.py.
 """
 __title__ = "Build\nFamily"
-__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
+__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
 
 import io
 import os
@@ -40,6 +43,7 @@ import poche_family_run as run
 import poche_family_set as parts
 import poche_family_share as sharing
 import poche_family_start as start
+import poche_family_swing as swing
 import poche_family_wall as wall
 import poche_outside as outside
 import poche_ui as ui
@@ -50,6 +54,7 @@ TRY_SWAP = True                                      # the trial before a family
 ALL = u"all the small parts"
 SHARE = u"shared"                                    # tick Shared in the 2D parts that are saved
 WALL = u"wall"                                       # the trial in an empty wall based family
+SWING = u"swing"                                     # place a loaded plan swing in the open leaf
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -228,6 +233,45 @@ def try_wall():
     script.exit()
 
 
+def place_swing():
+    """a loaded plan swing goes in the open leaf: placed, locked, linked and tested."""
+    if swing.placed(doc):
+        stop(u"The swing is in already", u"This family has a plan swing. Delete it first if you want Poch\u00e9 to place it again.")
+    try:
+        leaf = swing.Leaf(doc)
+        found = u"\n".join(u"%s from %s, now %g" % (word, p.Definition.Name, round(leaf.size(p), 2)) for word, p in (
+            (u"Width    ", leaf.width), (u"Thickness", leaf.thickness)))
+        near, far, face = name_of(leaf.near), name_of(leaf.far), name_of(leaf.face)
+    except Exception as ex:
+        stop(u"The swing can't be placed here", u"Poch\u00e9 didn't find the leaf's edges and sizes in this family.", u"%s" % ex)
+    types = swing.swings(doc)
+    which = 0 if len(types) == 1 else D.choose(u"Which swing?", [(i, name_of(t), name_of(t.Family)) for i, t in enumerate(types)],
+                                               eyebrow=u"Families", section=SEC, message=u"More than one type is loaded.")
+    if which is None:
+        script.exit()
+    end = D.choose(u"Where is the hinge?", [
+        (swing.START, u"On the left in plan", u"The swing is held to %s" % near),
+        (swing.END, u"On the right in plan", u"The swing goes in mirrored, held to %s" % far)],
+        eyebrow=u"Families", section=SEC, start=swing.guess(doc.Title), message=u"Look at the floor plan with the opening side at the bottom.")
+    if end is None:
+        script.exit()
+    how = D.choose(u"Place the swing in %s?" % doc.Title, [
+        (u"hide", u"Place it, and hide the leaf in plan", u"Only the swing shows in a floor plan. 3D and elevations stay as they are"),
+        (u"place", u"Only place it", u"The leaf stays visible in plan")],
+        eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 locks it to %s and %s, links it, and tries other sizes. Nothing is saved, and one Ctrl+Z takes it out.\n\n%s" % (
+            near if end == swing.START else far, face, found))
+    if how is None:
+        script.exit()
+    done = swing.put_in(doc, types[which], end, how == u"hide", reports, u"Poche button", listen=listen.listen)
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(swing.page(done))
+    if done["file"] and D.confirm(u"The report is saved", swing.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
+                                  detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+    script.exit()
+
+
 def open_folder(path):
     try:
         os.startfile(path)
@@ -273,6 +317,8 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
+if open_family and swing.is_offered(doc):
+    options.insert(0, (SWING, u"Place the plan swing", u"In the open leaf: locks it, links it and tests it"))
 if open_family and wall.is_wall_based(doc):
     options.append((WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
@@ -281,6 +327,8 @@ choice = D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                       u"\n\nA newer Poch\u00e9 is out. Click Help > Update, then pyRevit > Reload, and come back." if is_newer else u""))
 if choice is None:
     script.exit()
+if choice == SWING:
+    place_swing()
 if choice == WALL:
     try_wall()
 if choice == u"pick":

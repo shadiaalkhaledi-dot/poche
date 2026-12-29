@@ -283,6 +283,25 @@ try:
     assert "wall" not in [o[0] for o in press([None])[0][0][3]]
     print("WALL TRIAL PASSED")
 
+    # a door leaf with its plan swing loaded: the button offers to place it, and asks which end the hinge is at
+    import leaves
+
+    def in_a_leaf(answers, state=None):
+        def prepare(sim):
+            sim.state = state or leaves.leaf(TEMPLATES)
+        return press(answers, prepare=prepare)
+    shown, page, files, state = in_a_leaf(["swing", "end", "hide"])
+    assert [s[0] for s in shown][:3] == ["Build a family", "Where is the hinge?", "Place the swing in Family1?"] and shown[0][3][0][1] == "Place the plan swing", shown
+    assert "Edge_Far" in shown[2][1] and "Door Leaf, now 1000" in shown[2][1] and "it followed every test" in page and len(files) == 2 and files[0].startswith("Plan swing in Family1 revit "), (shown, files)
+    assert len([i for i in state.all("FamilyInstance") if i.nested.flat]) == 1
+    shown = in_a_leaf(["swing"], state=state)[0]
+    assert shown[-1][0] == "The swing is in already", shown[-1]
+    for answers in (["swing", None], ["swing", "start", None]):
+        shown, page, files, state = in_a_leaf(answers)
+        assert not page and not files and not [i for i in state.all("FamilyInstance") if i.nested.flat], shown
+    assert "swing" not in [o[0] for o in press([None])[0][0][3]]
+    print("PLAN SWING PASSED")
+
     # everything that has to stop it before anything is made
     def stops(title, answers, **more):
         shown, page, files, state = press(answers, **more)
