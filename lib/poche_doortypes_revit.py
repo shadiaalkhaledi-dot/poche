@@ -98,18 +98,22 @@ def _door(doc, e, phases, known, problems):
     return row
 
 
-def _schedules(doc):
+def _schedules(doc, note):
     rows, doors = [], _key(DB.ElementId(DB.BuiltInCategory.OST_Doors))
     for s in DB.FilteredElementCollector(doc).OfClass(DB.ViewSchedule):
-        d = s.Definition if not s.IsTemplate else None
-        if d is None or _key(d.CategoryId) != doors or d.IsKeySchedule:
-            continue
-        fields = [d.GetField(i) for i in d.GetFieldOrder()]
-        rows.append({"name": name_of(s), "columns": [[f.ColumnHeading or u"", f.GetName(), f.FieldType.ToString()] for f in fields]})
+        try:
+            d = s.Definition if not s.IsTemplate else None
+            if d is None or _key(d.CategoryId) != doors or d.IsKeySchedule:
+                continue
+            fields = [d.GetField(i) for i in d.GetFieldOrder()]
+            rows.append({"name": name_of(s),
+                         "columns": [[f.ColumnHeading or u"", f.GetName(), f.FieldType.ToString()] for f in fields]})
+        except Exception as ex:
+            note(u"schedule %s" % name_of(s), ex)
     return rows
 
 
-def _links(doc):
+def _links(doc, note):
     """the links that hold doors of their own, so the person knows where else to run this"""
     rows, seen = [], set()
     for inst in DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance):
@@ -126,7 +130,7 @@ def _links(doc):
 def read(doc):
     data = {"format": T.FORMAT, "version": T.VERSION, "model": TR.model_name(doc), "units": u"mm",
             "revit": u"%s" % doc.Application.VersionNumber, "exported": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "families": [], "doors": [], "parameters": {}, "schedules": [], "links": [], "problems": []}
+            "families": [], "doors": [], "not_read": 0, "parameters": {}, "schedules": [], "links": [], "problems": []}
     known, types, wrong = data["parameters"], {}, data["problems"]
     doors = _key(DB.ElementId(DB.BuiltInCategory.OST_Doors))
 
@@ -153,10 +157,11 @@ def read(doc):
             if not inside:
                 data["doors"].append(_door(doc, e, phases, known, wrong))
         except Exception as ex:
+            data["not_read"] += 1
             note(u"a placed door", ex)
     for what, reader in (("schedules", _schedules), ("links", _links)):
         try:
-            data[what] = reader(doc)
+            data[what] = reader(doc, note)
         except Exception as ex:
             note(what, ex)
     return data

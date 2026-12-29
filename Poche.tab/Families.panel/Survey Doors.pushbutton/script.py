@@ -26,12 +26,16 @@ if doc is None or doc.IsFamilyDocument:
     script.exit()
 
 data = R.read(doc)
-folder = os.path.join(ui.exchange_dir(__file__), "doors")
-if not os.path.isdir(folder):
-    os.makedirs(folder)
-path = os.path.join(folder, T.file_name(data["model"], time.strftime("%Y-%m-%d %H%M%S")))
-with io.open(path, "w", encoding="utf-8") as f:
-    f.write(u"" + json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False))
+path, unsaved = None, None
+try:
+    folder = os.path.join(ui.exchange_dir(__file__), "doors")
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    path = os.path.join(folder, T.file_name(data["model"], time.strftime("%Y-%m-%d %H%M%S")))
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(u"" + json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False))
+except Exception as ex:                                # the page still shows what was read
+    unsaved = u"The file couldn't be saved: %s" % ex
 
 # ---- the page ----
 out = script.get_output()
@@ -62,7 +66,11 @@ html = [u'<div class="dt-page">', ui.header(u"Doors", u"Survey Doors",
                                            u"How the doors in this model are put together. Nothing is changed.")]
 html.append(ui.stats([(len(data["doors"]), u"Doors placed", None), (len(makes), u"Ways they are made", None),
                       (len(data["families"]), u"Door families and parts", None)]))
-html.append(label(u"Your file") + u'<div class="dt-card"><div class="dt-pre">%s</div></div>' % ui.esc(path))
+html.append(label(u"Your file") + u'<div class="dt-card"><div class="dt-pre">%s</div></div>' % ui.esc(unsaved or path))
+if data["not_read"]:
+    html.append(u'<div class="dt-card dt-pre">%s</div>' % ui.esc(
+        u"%d door%s couldn't be read, so the numbers here are short by that many. The reasons are at the end."
+        % (data["not_read"], u"" if data["not_read"] == 1 else u"s")))
 if makes:
     html.append(label(u"How they are made \u00b7 most used first \u00b7 click one to see its sizes and settings"))
     html.append(u'<div class="dt-rows">%s</div>' % u"".join(
@@ -87,6 +95,7 @@ out.print_html(u"".join(html))
 
 try:                                                   # a help only: the path is on the page either way
     from System.Diagnostics import Process
-    Process.Start("explorer.exe", u'/select,"%s"' % path)
+    if not unsaved:
+        Process.Start("explorer.exe", u'/select,"%s"' % path)
 except Exception:
     pass

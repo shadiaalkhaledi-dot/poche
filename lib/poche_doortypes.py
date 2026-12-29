@@ -10,7 +10,7 @@ No Revit in here. poche_doortypes_revit.py reads the model into this shape:
                 "picks": {parameter: "Family : Type"}, "parts": ["Family : Type"], "params": {name: text}}],
      "parameters": {name: {"instance": bool, "shared": id or None}},
      "schedules": [{"name": .., "columns": [[heading, field name, kind]]}],
-     "links": [{"name": .., "loaded": .., "doors": n}], "problems": [text]}
+     "links": [{"name": .., "loaded": .., "doors": n}], "problems": [text], "not_read": placed doors that failed}
 
 "picks" are the door's own drop-downs that hold a family type, such as the leaf and the frame. "parts" are the shared
 families really placed inside the door. Values are as Revit shows them, in the project's own units.

@@ -140,6 +140,7 @@ def project():
     ViewSchedule(70, u"Doors", Definition=Plain(CategoryId=EID("OST_Doors"), IsKeySchedule=False,
                  GetFieldOrder=lambda: [0, 1], GetField=lambda i: fields[i]))
     ViewSchedule(71, u"Walls", Definition=Plain(CategoryId=EID(-9), IsKeySchedule=False))
+    ViewSchedule(72, u"Odd", Definition=Plain(CategoryId=EID("OST_Doors"), IsKeySchedule=False))
     LinkInstance(80, other=linked); LinkInstance(81, other=linked)
     LinkInstance(82, type=83, other=None); Thing(83, u"Gone.rvt")
     return DOC
@@ -203,13 +204,21 @@ try:
     assert got["parameters"][u"Leaf"] == {"instance": True, "shared": u"id-leaf"} and u"Mark" not in got["parameters"]
     assert got["schedules"] == [{"name": u"Doors", "columns": [[u"NO", u"Mark", u"Instance"], [u"W", u"Leaf width", u"Instance"]]}]
     assert got["links"] == [{"name": u"Other", "loaded": True, "doors": 1}, {"name": u"Gone.rvt", "loaded": False, "doors": 0}]
-    assert got["problems"] == [u"parameter Odd one: no storage", u"a placed door: no host"], got["problems"]
+    assert got["problems"][:2] == [u"parameter Odd one: no storage", u"a placed door: no host"] and got["not_read"] == 1
+    assert len(got["problems"]) == 3 and got["problems"][2].startswith(u"schedule Odd: "), "one odd schedule keeps the others"
     page = PAGES[0]
     assert u"Door &lt;A&gt; : One" in page and u"Frame Frame : Steel" in page and u"D1 (1), D2 (1)" in page
     assert u"Other: 1 doors" in page and files[0] in page and files[0] in OPENED[-1][1]
+    assert u"1 door couldn&#39;t be read" in page or u"1 door couldn't be read" in page
     if os.environ.get("POCHE_KEEP_PAGE"):
         with io.open(os.environ["POCHE_KEEP_PAGE"], "w", encoding="utf-8") as f:
             f.write(page)
+    opened = len(OPENED)
+    with io.open(os.path.join(work, "a file"), "w") as f:
+        f.write(u"")
+    os.environ["POCHE_EXCHANGE"] = os.path.join(work, "a file")
+    assert press(project()) and len(OPENED) == opened, "a folder that can't be written still gives the page"
+    assert u"The file couldn" in PAGES[0] and u"2 placed" in PAGES[0]
 finally:
     shutil.rmtree(work)
 source = u"".join(io.open(os.path.join(ROOT, "lib", n), encoding="utf-8").read() for n in ("poche_doortypes.py", "poche_doortypes_revit.py"))
