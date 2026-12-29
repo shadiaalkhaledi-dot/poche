@@ -35,6 +35,8 @@ CHECKS = [   # key, short label for the strip, heading, what it says when nothin
     (u"number", u"Numbers", u"Sheet numbers used twice", u"Every sheet number in this issue is used once."),
 ]
 
+MOST = 40      # rows shown per check; the rest as one line of numbers
+
 
 def s_(n):
     return u"" if n == 1 else u"s"
@@ -69,9 +71,19 @@ def propose_revision(run, extra):
 
 
 def propose_set(run, seq):
-    """The print set whose sheets match this revision's best, or None."""
+    """The print set whose sheets match this revision's best, or None when even the best shares under half
+    (Survey calls that "no print set" too). A wrong guess would bury the real problems."""
     sets = run[u"models"][0].get(u"print_sets") or {}
-    return P.closest(sets, [s[u"uid"] for s in carrying(host_sheets(run), seq)])[0]
+    best, share = P.closest(sets, [s[u"uid"] for s in carrying(host_sheets(run), seq)])
+    return best if share >= 0.5 else None
+
+
+def set_rows(run, seq):
+    """[(set name, sheets in it, of those with this revision)], best match first."""
+    want = set(s[u"uid"] for s in carrying(host_sheets(run), seq))
+    rows = [(name, len(set(uids)), len(want & set(uids)))
+            for name, uids in (run[u"models"][0].get(u"print_sets") or {}).items()]
+    return sorted(rows, key=lambda r: (-(float(r[2]) / (len(want) + r[1] - r[2]) if r[2] else 0), natural(r[0])))
 
 
 # ---- views without a title --------------------------------------------------------------------
@@ -224,13 +236,16 @@ def page(res, link=None):
     for key, short, head, clean in CHECKS:
         rows, notes = res[u"found"][key], res[u"notes"][key]
         h = [u'<div class="dt-label">%s%s</div><div class="dt-rows">' % (ui.esc(head), u" · %d" % len(rows) if rows else u"")]
-        for r in rows:
+        for r in rows[:MOST]:
             lead = link(r[u"id"], r[u"lead"]) if r[u"id"] else ui.esc(r[u"lead"])
             h.append(u'<div class="dt-row"><div style="width:110px;flex-shrink:0;font-weight:500">%s</div>'
                      u'<div class="dt-main"><div>%s</div><div class="dt-meta">%s</div></div>'
                      u'<div class="dt-right">%s%s</div></div>'
                      % (lead, ui.esc(r[u"name"]), ui.esc(r[u"why"]), ui.dot(r[u"level"]),
                         u"Fix" if r[u"level"] == u"blocked" else u"Look"))
+        if len(rows) > MOST:
+            h.append(u'<div class="dt-row"><div class="dt-main dt-meta">%d more like these: %s</div></div>' % (
+                len(rows) - MOST, ui.esc(u", ".join(r[u"lead"] for r in rows[MOST:]))))
         if not rows and not any(t.startswith(u"Not checked") for t in notes):
             h.append(u'<div class="dt-row"><div class="dt-main dt-meta">%s</div><div class="dt-right">%sClear</div></div>'
                      % (ui.esc(clean), ui.dot("ok")))

@@ -20,6 +20,7 @@ Every tool is checked against a verified reference (Revit API 2025, the Revit SD
 | Sheets | Revisions ▼ Combine Clouds | Adds one new cloud per view, on a revision you pick or a new one, made from the outlines of the chosen revisions' clouds. Never deletes, moves or re-assigns existing clouds or revisions. Whole project or some sheets. Preview, one undo step. |
 | Sheets | Revisions ▼ Wrap Clouds | Same, but the new cloud is one rectangle around all of them in that view (5 mm clear on paper); the preview shows each wrap's printed size. |
 | Sheets | Sheet Clash | Read only. Checks the sheets in the host and every loaded link: same number in two models of one discipline, sheets outside collections, issue revisions that don't match the issued run or print set, and more. Each run is kept (runs/*.json); the history Excel and the page data are rebuilt after every run. |
+| Sheets | Issue Check | Read only. Press before issuing: one revision and its print set. Shows sheets missing from the set, sheets on another current revision, clouds on the wrong revision or with no tag or sheet, views that would print a working name, and sheet numbers used twice. Saves nothing. Sheet Clash looks at every sheet in every model instead, any day. |
 
 ## Install (Windows, pyRevit already installed, no admin rights)
 

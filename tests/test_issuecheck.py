@@ -20,6 +20,8 @@ for r in ex["revisions"]: r["issued"] = True
 assert I.propose_revision(run, ex)["seq"] == 4
 assert I.propose_revision(dict(run, sheets=[]), ex) is None
 assert I.propose_set(run, 3) == S.SET and I.propose_set(run, 99) is None
+assert I.propose_set(run, 4) is None                                         # one sheet of ten: no good guess
+assert [r[0] for r in I.set_rows(run, 3)] == [S.SET, "50% REVIEW - ZONE 9C", "EMPTY"] and I.set_rows(run, 3)[0][1:] == (10, 8)
 assert P.closest({"a": [1, 2], "b": [1, 2, 3], "c": []}, [1, 2, 3]) == ("b", 1.0) and P.closest({}, [1]) == (None, 0.0)
 
 # the five checks
@@ -75,6 +77,9 @@ assert "11 things to look at" in html and "<a>A5.1.02</a>" in html and html.coun
 clean = {"models": [dict(S.RUN["models"][0], print_sets={"S": [S.u("A1")]})], "sheets": [S.sheet("A1", "Plan & <b>", 3)]}
 html = I.page(I.check(clean, dict(ex, clouds=[], views=[]), 3, "S"))
 assert "Nothing found" in html and html.count("Clear") == 5
+many = {"models": [dict(S.RUN["models"][0], print_sets={"S": []})], "sheets": [S.sheet("A%d" % i, "N", 3) for i in range(1, 46)]}
+html = I.page(I.check(many, dict(ex, clouds=[], views=[]), 3, "S"))
+assert "5 more like these: A41, A42" in html and html.count(">Fix<") == 40
 print("ISSUE CHECK RULES PASSED")
 
 
@@ -88,7 +93,8 @@ class Par(object):
     def __init__(s, v): s.v = v
     def AsString(s): return s.v
     def AsValueString(s): return s.v
-els = {}
+import collections
+els = collections.OrderedDict()                # IronPython dicts keep no order
 def el(cls, i, **kw):
     e = cls(); e.__dict__.update(kw); e.Id = EID(i); els[str(i)] = e
     e.GetTypeId = lambda: EID(kw.get("typ", 0)); return e
@@ -135,6 +141,54 @@ x = RD.read_extra(Obj(GetElement=lambda e: els.get(e.ToString())))
 assert [(r["seq"], r["number"]) for r in x["revisions"]] == [(1, "7"), (2, "")]
 assert [(v["id"], v["shown"], v["title"]) for v in x["views"]] == [("20", True, ""), ("22", False, "")]   # no legend
 assert [(c["id"], c["seq"], c["tagged"], c["sheets"]) for c in x["clouds"]] == [("40", 2, True, ["S10"]), ("42", 2, False, ["S10"])]
-src = open(os.path.join(HERE, "..", "lib", "poche_issuecheck_revit.py"), encoding="utf-8").read()
+import io
+src = io.open(os.path.join(HERE, "..", "lib", "poche_issuecheck_revit.py"), encoding="utf-8").read()
 assert "DB.Transaction" not in src and ".Set(" not in src
 print("ISSUE CHECK READER PASSED")
+
+
+# ---- the button: what each click leads to ----------------------------------------------------------
+class Out(object):
+    def __init__(s): s.html, s.links = [], []
+    def linkify(s, i, t): s.links.append(i.ToString()); return u"<a>%s</a>" % t
+    def print_html(s, h): s.html.append(h)
+    def set_title(s, t): pass
+    def add_style(s, t): pass
+ANS, SEEN, SAID = [], [], []
+D = types.ModuleType("poche_dialogs")
+D.choose = lambda title, opts, **kw: (SEEN.append(opts), ANS.pop(0))[1]
+D.pick = lambda rows, title, **kw: (SEEN.append(rows), ANS.pop(0))[1]
+D.notice = lambda title, *a, **kw: SAID.append(title)
+sys.modules["poche_dialogs"] = D
+now = {}
+RV = types.ModuleType("poche_sheetcheck_revit")
+RV.read_run = lambda doc, **kw: now["run"]
+sys.modules["poche_sheetcheck_revit"] = RV
+RD.read_extra = lambda doc: now["ex"]
+DB.ElementId = lambda i: EID(i)
+pr.revit = Obj(doc=Obj())
+pr.script = Obj(get_output=lambda: now["out"])
+import poche_issuecheck_run as RUN  # noqa: E402
+
+def press(*answers, **kw):
+    run, ex = fresh()
+    ex["revisions"][3]["issued"] = True
+    kw.get("change", lambda r, e: None)(run, ex)
+    now.update(run=run, ex=ex, out=Out())
+    ANS[:], SEEN[:], SAID[:] = answers, [], []
+    RUN.main()
+    assert not ANS
+    return u"".join(now["out"].html)
+
+html = press("go")
+assert [o[0] for o in SEEN[0]] == ["go", "rev", "set"] and "Rev 3" in SEEN[0][0][2] and S.SET in SEEN[0][0][2]
+assert "11 things" in html and len(now["out"].links) == 11
+assert press(None) == u"" and press("rev", None, None) == u""
+html = press("rev", "4", "go")                                # Addendum 1: no set fits, so it says so
+assert "no print set" in html and "Not checked" in html and [o[0] for o in SEEN[2]] == ["set", "go", "rev"]
+assert [r[0] for r in SEEN[1]] == ["4", "3", "2", "1"]
+html = press("set", "1", "go")                                # the set's place in the list, not its name
+assert "50% REVIEW" in html
+assert press(change=lambda r, e: e.update(revisions=[])) == u"" and SAID
+assert press(change=lambda r, e: r["models"][0].update(print_sets={}) or None, *["go"]) and [o[0] for o in SEEN[0]] == ["go", "rev"]
+print("ISSUE CHECK BUTTON PASSED")
