@@ -202,6 +202,11 @@ def check(run, extra, seq, set_name, ignore=None):
         notes[u"titles"].append(u"%d more view%s %s an empty Title on Sheet, but the view name reads fine in print."
                                 % (readable, s_(readable), u"has" if readable == 1 else u"have"))
 
+    looked = len([v for v in extra[u"views"] if v[u"sheet"] in issue and v.get(u"shown", True)])
+    notes[u"titles"].append(u"%d view%s with a printed title looked at." % (looked, s_(looked)))
+    if not looked:
+        part.add(u"titles")            # nothing looked at is not the same as nothing wrong
+
     # 5. numbers: Sheet Clash's own rule over every model, then only the numbers this issue uses.
     #    Working sheets (Z*, *XX* ...) are left out as Sheet Clash does, unless they are in this issue.
     pats = [p for p, _w in SC.DEFAULT_IGNORE] if ignore is None else ignore
