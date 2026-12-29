@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Detail Starter's two windows: pick the details and the sheet, then look at the sheet before anything is made.
+"""Detail Starter's three windows: pick the details and the sheet, check what the notes say, then look at the sheet
+before anything is made. They only show and pick. None of them touches the model or writes a file.
 
-They only show and pick. Neither touches the model or writes a file.
-
-    pick(state) -> LOOK | SETTLE | SEND | PREVIEW | SET | None     what was ticked is in the state
-    preview(plan, sheet label, way, ...) -> True to make it
+    pick(state)                 -> LOOK | GO | SET | None     what was ticked is in the state
+    words(state, table)         -> ADD | GO | BACK | None     what the notes say now is in state.words
+    preview(plan, sheet number) -> True to make it
 """
 import poche_dialogs as D
 import poche_details as P
 
 EYE = u"Detail Starter"
-LOOK, SETTLE, SEND, PREVIEW, SET = u"look", u"settle", u"send", u"preview", u"set"
+LOOK, GO, SET, ADD, BACK = u"look", u"go", u"set", u"add", u"back"
 GREY, FAINT = u"#6B6F76", u"#B9B4AB"
 CAPS = u'Foreground="#6B6F76" FontFamily="Jost, Segoe UI" FontSize="10.5" FontWeight="Medium"'
 
@@ -67,7 +67,7 @@ def sheet_xaml(plan, notes=True, wide=760.0, high=500.0):
         left, up = plan.drawing(i)
         s, (x0, _, _, y1) = float(v[u"scale"]), v[u"box"]
         out.append(drawing(v, k, left * k, (top - up) * k, 0.5))
-        for note, code in plan.tags(v) if notes else []:
+        for _, note, code in plan.tags(i) if notes else []:
             a, corner, b, middle = P.leader(v, note)
             points = [((left + (x - x0) / s) * k, (top - up + (y1 - y) / s) * k) for x, y in [a] + ([corner] if corner else []) + [b]]
             out.append(u'<Polyline Points="%s" Stroke="%s" StrokeThickness="0.6"/>' % (
@@ -94,23 +94,18 @@ def _list(name, multi, items, high):
             % (name, high, u"Multiple" if multi else u"Single", style, u"".join(items)))
 
 
-def _line(dot, text, sub=u"", links=u""):
+def _line(dot, text, sub=u""):
     return (u'<StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="7" Height="7" Fill="%s" '
-            u'VerticalAlignment="Top" Margin="0,5,9,0"/><StackPanel Width="250"><TextBlock Text="%s" TextWrapping="Wrap"/>%s%s'
+            u'VerticalAlignment="Top" Margin="0,5,9,0"/><StackPanel Width="250"><TextBlock Text="%s" TextWrapping="Wrap"/>%s'
             u'</StackPanel></StackPanel>' % (dot, D.esc(text), u'<TextBlock Text="%s" Foreground="#5D6168" FontSize="12" '
-                                             u'TextWrapping="Wrap"/>' % D.esc(sub) if sub else u"", links))
-
-
-def _link(name, text):
-    return (u'<Button x:Name="%s" Content="%s" Style="{StaticResource Link}" Foreground="#1B2430" HorizontalAlignment="Left" '
-            u'Margin="0,3,0,0"/>' % (name, D.esc(text)))
+                                             u'TextWrapping="Wrap"/>' % D.esc(sub) if sub else u""))
 
 
 class State(object):
     """what the window shows, and what was picked in it. The button fills in the first part."""
     def __init__(self, sets):
         self.sets, self.set, self.ticked, self.sheet, self.search = sets, sets[0], None, None, u""
-        self.sheets, self.stops, self.matches = [], {}, {}
+        self.sheets, self.stops, self.matches, self.words = [], {}, {}, {}
 
     def open(self, s):
         self.set, self.ticked = s, None
@@ -161,7 +156,7 @@ class _Pick(D.PocheWindow):
                     u'<TextBlock Text="%s" %s Margin="0,16,0,8"/>' % (D.esc(D.spaced(u"Keynotes")), CAPS), self._notes())
                 ).replace(u"@ACCENT@", D.ui.MATERIALS["sheets"])
         D.PocheWindow.__init__(self, u"Which details do you need?", body,
-                               [(u"again_b", u"Look again", u"secondary"), (u"go_b", u"Show preview", u"primary")],
+                               [(u"again_b", u"Look again", u"secondary"), (u"go_b", u"Check the notes", u"primary")],
                                message=u"Poch\u00e9 makes the views, places the details and keynotes, and puts them on your sheet.",
                                eyebrow=EYE, width=1020, foot=u"Nothing changes in the model until you press Make them.")
         for i, item in enumerate(self.views_lb.Items):
@@ -181,23 +176,15 @@ class _Pick(D.PocheWindow):
         self.sheets_lb.SelectionChanged += self._ready
         self.again_b.Click += lambda a, b: self._leave(LOOK)
         self.go_b.Click += lambda a, b: self.accept()
-        for name, what in ((u"settle_b", SETTLE), (u"send_b", SEND)):
-            button = self.FindName(name)
-            if button is not None:
-                button.Click += lambda a, b, what=what: self._leave(what)
         self._ready()
 
     def _notes(self):
-        m = self.state.matches
-        count = dict((k, sum(1 for x in m.values() if x.state == k)) for k in (P.FOUND, P.CLOSE, P.MISSING))
-        out = [_line(u"#9FB8A3", _count(count[P.FOUND], u"%d note found in this model", u"%d notes found in this model"))]
-        if count[P.CLOSE]:
-            out.append(_line(u"#E0960F", _count(count[P.CLOSE], u"%d note is close to one you have", u"%d notes are close to ones you have"),
-                             links=_link(u"settle_b", u"Compare them")))
-        if count[P.MISSING]:
-            out.append(_line(u"#E0960F", _count(count[P.MISSING], u"%d note isn't in this model yet", u"%d notes aren't in this model yet"),
-                             u"Left off the drawing until you add them.", _link(u"send_b", u"Send them to Keynotes")))
-        return u"".join(out)
+        found, new = [sum(1 for x in self.state.matches.values() if x.state == k) for k in (P.FOUND, P.MISSING)]
+        out = _line(u"#9FB8A3", _count(found, u"%d note is in this project", u"%d notes are in this project"))
+        if new:
+            out += _line(u"#E0960F", _count(new, u"%d note is new here", u"%d notes are new here"),
+                         u"You check the words next, then Poch\u00e9 adds them to the keynote file.")
+        return out
 
     def _filter(self, sender=None, args=None):
         from System.Windows import Visibility
@@ -229,7 +216,7 @@ class _Pick(D.PocheWindow):
 
     def accept(self):
         if self.go_b.IsEnabled:
-            self._leave(PREVIEW)
+            self._leave(GO)
 
 
 def pick(state):
@@ -238,24 +225,106 @@ def pick(state):
     return w.result
 
 
+# ---- what the notes say ------------------------------------------------------------------------
+class _Words(D.PocheWindow):
+    def __init__(self, state, table):
+        self.state, self.table, self.keys = state, table, P.keys_of(state.views())
+        where = dict((k, []) for k in self.keys)
+        for v in state.views():
+            for k in P.keys_of([v]):
+                where[k].append(v[u"title"])
+        rows, self.offers = [], []
+        for i, k in enumerate(self.keys):
+            links = u""
+            near = [(u"Use %s: %s" % x, x[1]) for x in state.matches[k].near]
+            if state.matches[k].state == P.OFF:
+                near = [(u"Put it back: %s" % P.words_of(state.set, k), P.words_of(state.set, k))]
+            for say, text in near:
+                links += (u'<Button x:Name="o%d_b" Content="%s" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="2,4,0,0"/>'
+                          % (len(self.offers), D.esc(say)))
+                self.offers.append((i, text))
+            rows.append(
+                u'<Grid Margin="0,0,8,12"><Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/>'
+                u'<ColumnDefinition Width="190"/></Grid.ColumnDefinitions><TextBlock x:Name="c%d_t" Margin="0,9,0,0"/><StackPanel Grid.Column="1">'
+                u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="2" Text="%s" Foreground="#5D6168" FontSize="12" '
+                u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, links, D.esc(u", ".join(where[k]))))
+        body = (u'<ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
+                u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>' % u"".join(rows))
+        D.PocheWindow.__init__(self, u"What will the notes say?", body,
+                               [(u"back_b", u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
+                                (u"go_b", u"Show preview", u"primary")],
+                               message=u"Change any words here. A note that says the same as one in this project gets its code. "
+                                       u"Clear a note to leave it off.",
+                               eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file first, then on the drawing.")
+        self.boxes = [getattr(self, "w%d_tb" % i) for i in range(len(self.keys))]
+        for box, k in zip(self.boxes, self.keys):
+            box.Text = state.matches[k].text
+            box.TextChanged += self._look
+        for n, (i, text) in enumerate(self.offers):
+            getattr(self, "o%d_b" % n).Click += lambda a, b, i=i, text=text: self._use(i, text)
+        self.back_b.Click += lambda a, b: self._leave(BACK)
+        self.skip_b.Click += lambda a, b: self._leave(GO)
+        self.go_b.Click += lambda a, b: self.accept()
+        self._look()
+
+    def _use(self, i, text):
+        self.boxes[i].Text = text
+
+    def _look(self, sender=None, args=None):
+        """the code of each note as it reads now, and what the button will do."""
+        from System.Windows import Visibility
+        new = set()
+        for i, box in enumerate(self.boxes):
+            code, words = P.code_for(box.Text, self.table), P.plain(box.Text)
+            getattr(self, "c%d_t" % i).Text = code or (u"New" if words else u"Left off")
+            if words and not code:
+                new.add(words)
+        self.new = len(new)
+        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if new else u"Show preview"
+        self.skip_b.Visibility = Visibility.Visible if new else Visibility.Collapsed
+
+    def _leave(self, what):
+        self.state.words = dict((k, box.Text) for k, box in zip(self.keys, self.boxes))
+        self.done(what)
+
+    def accept(self):
+        self._leave(ADD if self.new else GO)
+
+
+def words(state, table):
+    w = _Words(state, table)
+    w.ShowDialog()
+    return w.result
+
+
 # ---- the preview -----------------------------------------------------------------------------
+def left_out(plan, most=None):
+    """["note: why"] for the keynotes that can't be placed."""
+    out = []
+    for _, text, said in plan.why:
+        line = u"%s: %s" % (text, said[-1] if u"no part" in said[0] else said[0])
+        if line not in out:
+            out.append(line)
+    return out if most is None or len(out) <= most else out[:most] + [u"and %d more" % (len(out) - most)]
+
+
 class _Preview(D.PocheWindow):
-    def __init__(self, plan, sheet, way, why):
-        tags = plan.tag_count() if way else 0
+    def __init__(self, plan, sheet):
+        tags = plan.tag_count()
         lines = [(len(plan.views), u"drafting view, set to Fine", u"drafting views, set to Fine"),
                  (len(plan.views), u"detail placed", u"details placed, one in each view"),
                  (tags, u"keynote, grey", u"keynotes, grey"),
-                 (1 if way and plan.list_new else 0, u"keynote list for this sheet", u"")]
+                 (1 if tags and plan.list_new else 0, u"keynote list for this sheet", u"")]
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
                         for n, one, many in lines if n)
-        left = sum(1 for m in plan.matches.values() if not m.code)
-        warn = []
-        if not way and plan.codes:
-            warn.append(u"The keynotes are left out. " + why)
+        left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), []
+        if plan.why:
+            warn.append(_count(len(plan.why), u"%d keynote is left out.\n", u"%d keynotes are left out.\n") + u"\n".join(left_out(plan, 4)))
         if left:
-            warn.append(_count(left, u"%d note isn't in this model yet, so it is left out.", u"%d notes aren't in this model yet, so they are left out."))
+            warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
+                               u"%d notes aren't in the keynote file, so they are left out."))
         off = plan.beside()
         if off:
             warn.append(u"No room on the sheet: %s. Poch\u00e9 puts it to the right of the sheet, for you to move." % u", ".join(off))
@@ -263,7 +332,7 @@ class _Preview(D.PocheWindow):
                          u'<TextBlock Text="%s" TextWrapping="Wrap" FontSize="12"/></Border>' % D.esc(w) for w in warn)
         body = (u'<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
                 u'%s<StackPanel Grid.Column="1" Margin="24,0,0,0"><TextBlock Text="%s" %s Margin="0,0,0,12"/>%s</StackPanel></Grid>'
-                % (sheet_xaml(plan, bool(way)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
+                % (sheet_xaml(plan, bool(tags)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
         D.PocheWindow.__init__(self, u"Sheet %s, before you make it" % sheet, body,
                                [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Make them", u"primary")],
                                message=u"Dashed boxes are already on the sheet. You can move anything in Revit afterwards.",
@@ -275,7 +344,7 @@ class _Preview(D.PocheWindow):
         self.done(True)
 
 
-def preview(plan, sheet, way, why=u""):
-    w = _Preview(plan, sheet, way, why)
+def preview(plan, sheet):
+    w = _Preview(plan, sheet)
     w.ShowDialog()
     return w.result is True

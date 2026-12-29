@@ -7,10 +7,11 @@ scale of each view and what each note points at. It holds the words of a note, n
     {"format": "poche-details/1", "id", "name", "version",
      "notes": {key: {"text", "id" (in the keynote bank, only a hint), "group"}},
      "views": [{"title", "family", "type", "scale", "box": [left, right, bottom, top],
-                "notes": [{"note": key, "at": [x, y], "side": "L|R|TL|TR|BL|BR"}],
+                "notes": [{"note": key, "at": [x, y], "side": "L|R|TL|TR|BL|BR", "part": [family, type]}],
                 "sketch": [{"d": path, "w": pen, "dash": true, "fill": "#RRGGBB"}]}]}
 
-box and at are model mm from the family's own origin. sketch is in paper mm, from the upper left of the box, downwards.
+part is the nested family the note is about; without it the note needs the keynote point. A keynote sits on a family's
+type, so one part can't have two notes. box and at are model mm from the family's own origin. sketch is in paper mm, from the upper left of the box, downwards.
 Leaders are straight (L, R) or have one square corner (T, B: up or down first, then left or right to the note).
 Sheets are in paper mm from the lower left, like Revit's. Runs on IronPython 2.7 and CPython 3.
 """
@@ -27,8 +28,9 @@ LEAD, STUB, TAG, ROW = 8.0, 4.0, 12.0, 4.5      # paper mm: leader past the draw
 GAP, EDGE, TITLE, STRIP = 8.0, 12.0, 14.0, 0.2  # between views, at the sheet's edge, a view's title, share kept for the title block
 LIST_WIDTH, LIST_ROW = 80.0, 7.0                # the keynote list
 SIDES = (u"L", u"R", u"TL", u"TR", u"BL", u"BR")
-FOUND, CLOSE, MISSING = u"found", u"close", u"missing"
-CLOSE_FROM = 0.6                                # how close a note must be to ask about it
+FOUND, MISSING, OFF = u"found", u"missing", u"off"
+CLOSE_FROM = 0.6                                # how close a note must be to offer it
+PART, POINT = u"part", u"point"                 # what a keynote is on: the part itself, or the keynote point
 
 
 # ---- the file ------------------------------------------------------------------------------
@@ -46,6 +48,7 @@ def faults(s):
         if any(bad_chars(x) for x in [s[u"name"]] + titles):
             out.append(u"Its name or a title has a character that Revit doesn't take in a view's name.")
         s[u"version"] + 0
+        about = {}
         for v in s[u"views"]:
             if v[u"scale"] != int(v[u"scale"]) or not 1 <= v[u"scale"] <= 24000:
                 out.append(u"%s: Revit takes only whole numbers for a scale, not 1 : %s." % (v[u"title"], v[u"scale"]))
@@ -57,6 +60,10 @@ def faults(s):
                 x, y = n[u"at"]
                 if n[u"side"] not in SIDES or not s[u"notes"][n[u"note"]][u"text"] or not (x0 <= x <= x1 and y0 <= y <= y1):
                     out.append(u"%s: the note %s has no words or points outside the detail." % (v[u"title"], n[u"note"]))
+                if n.get(u"part"):
+                    family, kind = n[u"part"]
+                    if about.setdefault((family, kind), n[u"note"]) != n[u"note"]:
+                        out.append(u"%s, %s has two notes: %s and %s." % (family, kind, about[(family, kind)], n[u"note"]))
             out += [u"%s: %s" % (v[u"title"], x) for x in clashes(v)]
     except (KeyError, TypeError, ValueError, IndexError) as ex:
         out.append(u"Something is missing in it: %s." % ex)
@@ -162,28 +169,45 @@ def open_notes(entries):
 
 
 class Match(object):
-    """state, the project's code when it is known, and otherwise the close notes: [(code, text)]."""
-    def __init__(self, state, code=None, near=()):
-        self.state, self.code, self.near = state, code, list(near)
+    """a note's words, its state, the project's code when it has one, and otherwise the close notes: [(code, text)]."""
+    def __init__(self, text, state, code=None, near=()):
+        self.text, self.state, self.code, self.near = text, state, code, list(near)
 
 
-def match(s, wanted, table, answers=None):
-    """{note key: Match}. table: open_notes(...). answers: what a person said before, {words: [code or "", its words then]}."""
-    by_words, by_code, out = {}, {}, {}
-    for code, text in table:
-        by_words.setdefault(plain(text), code)
-        by_code.setdefault(code, plain(text))
-    for key in wanted:
-        words = plain(s[u"notes"][key][u"text"])
-        said = (answers or {}).get(words)
-        if words in by_words:
-            out[key] = Match(FOUND, by_words[words])
-        elif said and said[0] and by_code.get(said[0]) == said[1]:  # an answer counts while that note says the same
-            out[key] = Match(FOUND, said[0])
+def words_of(s, key, mine=None):
+    """what a note says: what a person made of it in this model, else the file's words."""
+    return (mine or {}).get(key, s[u"notes"][key][u"text"])
+
+
+def code_for(text, table):
+    """the project's code for these words, or None. table: open_notes(...)"""
+    words = plain(text)
+    return next((c for c, t in table if plain(t) == words), None) if words else None
+
+
+def match(s, keys, table, mine=None):
+    """{note key: Match}. mine: {key: the words a person made of it}. Empty words leave the note off."""
+    out = {}
+    for key in keys:
+        text = words_of(s, key, mine)
+        code = code_for(text, table)
+        if not plain(text):
+            out[key] = Match(u"", OFF)
+        elif code:
+            out[key] = Match(text, FOUND, code)
         else:
-            near = [(c, t) for _, _, c, t in K.closest(words, table, 3, CLOSE_FROM)]
-            asked = bool(said) and not said[0]
-            out[key] = Match(CLOSE if near and not asked else MISSING, None, near)
+            out[key] = Match(text, MISSING, None, [(c, t) for _, _, c, t in K.closest(plain(text), table, 2, CLOSE_FROM)])
+    return out
+
+
+def to_add(s, matches):
+    """[{"text", "group", "prefix"}] for the keynote file, each wording once."""
+    out, seen = [], set()
+    for key in sorted(matches):
+        m = matches[key]
+        if m.state == MISSING and plain(m.text) not in seen:
+            seen.add(plain(m.text))
+            out.append({u"text": K.clean(m.text), u"group": s[u"notes"][key].get(u"group") or u"", u"prefix": u""})
     return out
 
 
@@ -197,15 +221,8 @@ def keys_of(views):
     return out
 
 
-def wanted_file(s, keys, model):
-    """what the Keynotes window reads: notes this model doesn't have yet."""
-    return {u"format": u"poche-keynotes", u"version": 1, u"model": model,
-            u"notes": [{u"text": s[u"notes"][k][u"text"], u"group": s[u"notes"][k].get(u"group") or u"", u"prefix": u""}
-                       for k in keys]}
-
-
 class Memory(object):
-    """what a person said about close notes, per model."""
+    """the words a person changed, per model and detail file: {model: {set id: {note key: words}}}."""
     def __init__(self, path):
         self.path, self.data = path, {}
         try:
@@ -214,11 +231,17 @@ class Memory(object):
         except (IOError, OSError, ValueError):
             pass
 
-    def of(self, model):
-        return self.data.get(model) or {}
+    def of(self, model, s):
+        return dict(self.data.get(model, {}).get(s[u"id"], {}))
 
-    def keep(self, model, text, code, now):
-        self.data.setdefault(model, {})[plain(text)] = [code or u"", plain(now or u"")]
+    def keep(self, model, s, words):
+        """words: {note key: text}. Only what differs from the file is kept."""
+        mine = self.of(model, s)
+        for key, text in words.items():
+            mine.pop(key, None)
+            if text != s[u"notes"][key][u"text"]:
+                mine[key] = text
+        self.data.setdefault(model, {})[s[u"id"]] = mine
         write_json(self.path, self.data)
 
 
@@ -274,7 +297,7 @@ class Plan(object):
     """what will be made: views (set view, name, box on the sheet or None), notes, and where the list goes."""
     def __init__(self, s, views, matches, sheet, taken, list_there):
         self.set, self.matches, self.sheet, self.taken = s, matches, sheet, list(taken)
-        self.views = list(views)
+        self.views, self.ways, self.why = list(views), None, []         # ways: {(view, note): PART or POINT}, after the trial
         self.codes = sorted(set(matches[k].code for k in keys_of(views) if matches[k].code))
         sizes = [(size(v)[0], size(v)[1] + TITLE) for v in views]
         self.list_new = bool(self.codes) and not list_there
@@ -287,12 +310,13 @@ class Plan(object):
     def name(self, view):
         return u"%s - %s" % (self.set[u"name"], view[u"title"])
 
-    def tags(self, view):
-        """[(note, code)] that can be placed."""
-        return [(n, self.matches[n[u"note"]].code) for n in view[u"notes"] if self.matches[n[u"note"]].code]
+    def tags(self, i):
+        """[(which note, note, code)] of view i: what can be placed, once the trial said how."""
+        out = [(k, n, self.matches[n[u"note"]].code) for k, n in enumerate(self.views[i][u"notes"])]
+        return [x for x in out if x[2] and (self.ways is None or (i, x[0]) in self.ways)]
 
     def tag_count(self):
-        return sum(len(self.tags(v)) for v in self.views)
+        return sum(len(self.tags(i)) for i in range(len(self.views)))
 
     def drawing(self, i):
         """left and top of view i's drawing on the sheet, without its notes."""

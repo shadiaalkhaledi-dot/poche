@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """Detail Starter and the open model: what is loaded, the sheets, the keynotes, and making the views.
 
-look(doc, set) and sheets(doc) only read. way_of_notes(doc, ...) tries out a keynote and takes it back. make(doc, plan)
-is one transaction: views, details, keynotes, viewports and the keynote list, or nothing at all.
+sheets(doc) and the other readers only read. try_notes(doc, plan, kind) places everything on views of its own, sees
+which keynotes hold, and takes it all back. make(doc, plan, ...) is one transaction: views, details, keynotes, viewports
+and the keynote list, or nothing at all.
 
-How a keynote gets its code. Revit lets a person choose a code for one tag (a user keynote); its reference doesn't say
-that a script can. So Poche tries two tags with two codes and looks if both keep theirs:
-  OWN    the code is written on the tag itself
-  POINT  a small loaded family marks each place, with one type per code, and an ordinary element keynote reads it
-  None   neither works: everything but the keynotes is made
+Every keynote is an element keynote: it shows the code on the type of what it points at.
+  PART    the nested part itself, once its family is shared. Its type in this project gets the code when it has none.
+          A type that has another code already is left alone, because other drawings may show it
+  POINT   a small loaded family that marks the place, with one type per code, where there is no part to point at
+A note that can't have either is left out, and the preview says why.
 Families are never loaded from here.
 
 API (Revit API 25.5):
@@ -16,6 +17,7 @@ API (Revit API 25.5):
   ViewSheet.GetAllViewports, Viewport.Create / SetBoxCenter / GetBoxOutline / CanAddViewToSheet,
   ViewSchedule.CreateKeynoteLegend ...................................................... db-u-v.md
   ItemFactoryBase.NewFamilyInstance(XYZ, FamilySymbol, View)
+  FamilyInstance.GetSubComponentIds / Symbol, LocationPoint.Point, SubTransaction ........ db-f.md, db-j-l.md, db-s.md
   FamilySymbol.IsActive / Activate, Family.GetFamilySymbolIds, ElementType.Duplicate ..... db-e.md, db-f.md
   IndependentTag.Create(doc, type, view, reference, leader, orientation, point), LeaderEndCondition,
   SetLeaderEnd, SetLeaderElbow, TagHeadPosition .......................................... db-g-i.md
@@ -30,7 +32,7 @@ import poche_details as P
 
 MM = 304.8
 POINT_FAMILY = u"DET_01_Keynote Point"
-OWN, POINT = u"own", u"point"
+PART, POINT = P.PART, P.POINT
 LIST_NAME = u"Keynotes by sheet"
 GREY = (107, 111, 118)
 A1 = (841.0, 594.0)
@@ -172,19 +174,59 @@ def _point_symbol(doc, code):
     return _ready(symbol)
 
 
-def _tag(doc, view, detail, kind, way, code, start, corner, end, head):
-    """one keynote. start, corner, end and head in mm. Returns the tag."""
-    on = detail
-    if way == POINT:
-        on = doc.Create.NewFamilyInstance(_at(*start), _point_symbol(doc, code), view)
-        doc.Regenerate()
+def _parts(doc, detail):
+    """[((family, type), instance)] of the shared parts inside a placed detail, however deep."""
+    out, ids = [], list(detail.GetSubComponentIds())
+    while ids:
+        e = doc.GetElement(ids.pop(0))
+        if isinstance(e, DB.FamilyInstance):
+            out.append(((name_of(e.Symbol.Family), name_of(e.Symbol)), e))
+            ids += list(e.GetSubComponentIds())
+    return out
+
+
+def _nearest(parts, note):
+    """the part a note is about. When the detail has it more than once: the one nearest to where the note points."""
+    mine = [e for key, e in parts if key == tuple(note[u"part"])]
+
+    def far(e):
+        p = getattr(e.Location, "Point", None)
+        return (p.X * MM - note[u"at"][0]) ** 2 + (p.Y * MM - note[u"at"][1]) ** 2 if p is not None else 1e12
+    return min(mine, key=far) if mine else None
+
+
+def _code_on(e):
+    """the code a tag shows, or the one on a family's type."""
+    p = e.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM if isinstance(e, DB.FamilySymbol) else DB.BuiltInParameter.KEY_VALUE)
+    return (p.AsString() or u"") if p is not None else u""
+
+
+def _on_part(doc, parts, note, code):
+    """the part to tag, its type holding the code. Raises in words when it can't be."""
+    if not note.get(u"part"):
+        raise Exception(u"It has no part of its own.")
+    part = _nearest(parts, note)
+    if part is None:
+        raise Exception(u"%s isn't a shared family yet." % note[u"part"][0])
+    has = _code_on(part.Symbol)
+    if has and has != code:
+        raise Exception(u"%s, %s has keynote %s already." % (tuple(note[u"part"]) + (has,)))
+    if not has:
+        part.Symbol.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM).Set(code)
+    return part
+
+
+def _on_point(doc, view, note, code):
+    if not _point_types(doc):
+        raise Exception(u"%s isn't loaded." % POINT_FAMILY)
+    return doc.Create.NewFamilyInstance(_at(*note[u"at"]), _point_symbol(doc, code), view)
+
+
+def _tag(doc, view, on, kind, code, start, corner, end, head):
+    """one keynote on an element, and a check that it shows its code. start, corner, end and head in mm."""
+    doc.Regenerate()
     ref = DB.Reference(on)
     tag = DB.IndependentTag.Create(doc, kind.Id, view.Id, ref, True, DB.TagOrientation.Horizontal, _at(*start))
-    if way == OWN:
-        p = tag.get_Parameter(DB.BuiltInParameter.KEY_VALUE)
-        if p is None or p.IsReadOnly:
-            raise Exception(u"Revit doesn't let a script write the code on a keynote.")
-        p.Set(code)
     if tag.CanLeaderEndConditionBeAssigned(DB.LeaderEndCondition.Free):
         tag.LeaderEndCondition = DB.LeaderEndCondition.Free
     tag.TagHeadPosition = _at(*head)
@@ -192,47 +234,55 @@ def _tag(doc, view, detail, kind, way, code, start, corner, end, head):
         tag.SetLeaderEnd(ref, _at(*start))
     middle = corner or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
     tag.SetLeaderElbow(ref, _at(*middle))                            # on the line itself for a straight leader
-    return tag
+    doc.Regenerate()
+    if _code_on(tag) != code:
+        raise Exception(u"The keynote shows %s instead of %s." % (_code_on(tag) or u"nothing", code))
 
 
-def _code_on(tag):
-    p = tag.get_Parameter(DB.BuiltInParameter.KEY_VALUE)
-    return (p.AsString() or u"") if p is not None else u""
+def _note(doc, view, parts, note, code, kind, way, v):
+    on = _on_part(doc, parts, note, code) if way == PART else _on_point(doc, view, note, code)
+    _tag(doc, view, on, kind, code, *P.leader(v, note))
 
 
-def _type_code(symbol):
-    p = symbol.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM)
-    return (p.AsString() or u"") if p is not None else u""
+def _draw(doc, v):
+    """a view with its detail: (view, the shared parts in it)."""
+    view = _view(doc, v[u"scale"])
+    detail = doc.Create.NewFamilyInstance(_at(0, 0), _ready(loaded(doc)[(v[u"family"], v[u"type"])]), view)
+    doc.Regenerate()
+    return view, _parts(doc, detail)
 
 
-def way_of_notes(doc, symbol, kind, codes):
-    """(OWN | POINT | None, [why not]). Tries both on a view that is taken back, so nothing stays in the model."""
-    said, tries = [], [OWN] + ([POINT] if _point_types(doc) else [])
-    codes = list(codes[:2])
-    for way in tries:
-        t = DB.Transaction(doc, u"Poch\u00e9: try a keynote")
-        t.Start()
-        try:
-            view, before = _view(doc, 5), _type_code(symbol)
-            detail = doc.Create.NewFamilyInstance(_at(0, 0), _ready(symbol), view)
-            doc.Regenerate()
-            tags = [_tag(doc, view, detail, kind, way, c, (0, 40.0 * i), None, (100, 40.0 * i), (130, 40.0 * i))
-                    for i, c in enumerate(codes)]
-            doc.Regenerate()
-            got = [_code_on(x) for x in tags]
-            if got != codes:
-                raise Exception(u"The keynotes show %s instead of %s." % (u", ".join(got) or u"nothing", u", ".join(codes)))
-            if way == OWN and _type_code(symbol) != before:         # the code went to the family, not to the one keynote
-                raise Exception(u"The code changed the detail family instead of the one keynote.")
-            return way, said
-        except Exception as ex:
-            said.append(u"%s: %s" % (u"On the keynote itself" if way == OWN else u"With the keynote point", ex))
-        finally:
-            if t.HasStarted() and not t.HasEnded():
-                t.RollBack()
-    if POINT not in tries:
-        said.append(u"With the keynote point: %s isn't loaded." % POINT_FAMILY)
-    return None, said
+def _back(t):
+    if t.HasStarted() and not t.HasEnded():
+        t.RollBack()
+
+
+def try_notes(doc, plan, kind):
+    """finds out what each keynote can sit on: plan.ways, and plan.why for the ones left out. Nothing stays in the model."""
+    ways, why = {}, []
+    t = DB.Transaction(doc, u"Poch\u00e9: try the keynotes")
+    t.Start()
+    try:
+        for i, v in enumerate(plan.views):
+            view, parts = _draw(doc, v)
+            for k, note, code in plan.tags(i):
+                said = []
+                for way in (PART, POINT):
+                    s = DB.SubTransaction(doc)
+                    s.Start()
+                    try:
+                        _note(doc, view, parts, note, code, kind, way, v)
+                        s.Commit()
+                        ways[(i, k)] = way
+                        break
+                    except Exception as ex:
+                        said.append(u"%s" % ex)
+                        _back(s)
+                else:
+                    why.append((v[u"title"], plan.matches[note[u"note"]].text, said))
+    finally:
+        _back(t)
+    plan.ways, plan.why = ways, why
 
 
 def _keynote_list(doc):
@@ -251,30 +301,28 @@ def _keynote_list(doc):
 
 class Made(object):
     def __init__(self):
-        self.views, self.tags, self.wrong, self.list = [], 0, [], None
+        self.views, self.tags, self.list = [], 0, None
 
 
 # ---- making --------------------------------------------------------------------------------
-def make(doc, plan, paper, way, kind):
+def make(doc, plan, paper, kind):
     """everything of the plan in one undo step. Raises when Revit refuses, and then nothing was changed."""
-    made, have, checks = Made(), loaded(doc), []
+    made = Made()
     t = DB.Transaction(doc, u"Poch\u00e9: detail starter")
     t.Start()
     try:
         for i, v in enumerate(plan.views):
-            view = _view(doc, v[u"scale"])
+            view, parts = _draw(doc, v)
             view.Name = plan.name(v)
             p = view.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             if p is not None and not p.IsReadOnly:
                 p.Set(v[u"title"].upper())
-            detail = doc.Create.NewFamilyInstance(_at(0, 0), _ready(have[(v[u"family"], v[u"type"])]), view)
-            doc.Regenerate()
-            for note, code in plan.tags(v) if way else []:
-                checks.append((_tag(doc, view, detail, kind, way, code, *P.leader(v, note)), code))
-            if way:
-                look = DB.OverrideGraphicSettings()
-                look.SetProjectionLineColor(DB.Color(*GREY))
-                view.SetCategoryOverrides(DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags), look)
+            for k, note, code in plan.tags(i):
+                _note(doc, view, parts, note, code, kind, plan.ways[(i, k)], v)
+                made.tags += 1
+            look = DB.OverrideGraphicSettings()
+            look.SetProjectionLineColor(DB.Color(*GREY))
+            view.SetCategoryOverrides(DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags), look)
             doc.Regenerate()
             if not DB.Viewport.CanAddViewToSheet(doc, paper.sheet.Id, view.Id):
                 raise Exception(u"Revit won't put %s on this sheet." % plan.name(v))
@@ -283,11 +331,7 @@ def make(doc, plan, paper, way, kind):
             doc.Regenerate()
             port.SetBoxCenter(middle)
             made.views.append(plan.name(v))
-        for tag, code in checks:
-            made.tags += 1
-            if _code_on(tag) != code:
-                raise Exception(u"A keynote shows %s instead of %s." % (_code_on(tag) or u"nothing", code))
-        if way and plan.list_spot:
+        if plan.list_spot and made.tags:
             schedule = _keynote_list(doc)
             DB.ScheduleSheetInstance.Create(doc, paper.sheet.Id, schedule.Id, paper.at(plan.list_spot[0], plan.list_spot[3]))
             made.list = name_of(schedule)
@@ -295,6 +339,5 @@ def make(doc, plan, paper, way, kind):
             raise Exception(u"Revit didn't keep the change.")
         return made
     except Exception:
-        if t.HasStarted() and not t.HasEnded():
-            t.RollBack()
+        _back(t)
         raise

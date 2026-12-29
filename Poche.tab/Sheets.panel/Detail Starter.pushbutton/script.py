@@ -2,16 +2,18 @@
 """Sheets > Detail Starter. Pick a door or wall type, and get its details on a sheet.
 
 1. Reads the detail files from Downloads and exchange\\details, and which detail families are loaded.
-2. You pick the details and a sheet. Notes are looked up in this model's keynotes by their words.
-3. A preview of the sheet, then one transaction: views, details, keynotes, viewports and the keynote list.
+2. You pick the details and a sheet, then check what the notes say. The Keynotes tool adds the new ones to this project's
+   keynote file, with its own window and backups.
+3. A preview of the sheet, then one transaction: views, details, element keynotes, viewports and the keynote list.
 
 Families are never loaded from here: the window says which one to load. Revit API: see lib/poche_details_revit.py.
 """
 __title__ = "Detail\nStarter"
 __doc__ = (u"Sets up a sheet with the details of a door or wall type: the views, the details, their keynotes and the keynote "
-           u"list, with a preview first.\n\n"
+           u"list. You check the notes first, and see the sheet before it is made.\n\n"
            u"Use when: you start the detail sheet of a door or wall whose detail families are loaded.\n"
-           u"Changes in the model: adds drafting views and puts them on the sheet you pick. One undo step.")
+           u"Changes in the model: adds drafting views and puts them on the sheet you pick. Gives each part's type its keynote. "
+           u"One undo step. New notes go in the project's keynote file, with a backup; undo doesn't take those back.")
 
 import os
 
@@ -20,6 +22,7 @@ import poche_details as P
 import poche_details_revit as R
 import poche_details_window as W
 import poche_dialogs as D
+import poche_keynotes_add as A
 import poche_ui as ui
 from poche_sheetcheck_revit import model_key, model_path
 
@@ -33,7 +36,7 @@ def say(title, message, detail=None):
     D.notice(title, message, detail=detail, eyebrow=EYE)
 
 
-def look(state, answers):
+def look(state, mine):
     """reads the model again into the state."""
     have, names = R.loaded(doc), R.view_names(doc)
     families = set(f for f, _ in have)
@@ -48,61 +51,64 @@ def look(state, answers):
     state.sheets = R.sheets(doc)
     if state.ticked is not None:
         state.ticked = [t for t in state.ticked if t not in state.stops]
-    state.matches = P.match(state.set, P.keys_of(state.set[u"views"]), P.open_notes(R.keynotes(doc)), answers)
+    state.matches = P.match(state.set, P.keys_of(state.set[u"views"]), P.open_notes(R.keynotes(doc)), mine)
 
 
-def settle(state, memory, model):
-    """asks about each note that is close to one in the model."""
-    for key in sorted(k for k, m in state.matches.items() if m.state == P.CLOSE):
-        text, near = state.set[u"notes"][key][u"text"], state.matches[key].near
-        code = D.choose(u"Is it one of these?", [(c, u"%s   %s" % (c, t), None) for c, t in near] +
-                        [(u"", u"No, it's a new note", u"It is left off the drawing until you add it.")],
-                        message=u"The detail says: %s" % text, eyebrow=EYE, width=620)
-        if code is None:
-            return
-        memory.keep(model, text, code, dict(near).get(code))
-
-
-def send(state, model):
-    """leaves the missing notes for the Keynotes window."""
-    keys = [k for k in P.keys_of(state.set[u"views"]) if state.matches[k].state == P.MISSING]
-    name = u"".join(c for c in doc.Title if c not in u'\\/:*?"<>|')
-    P.write_json(os.path.join(exchange, u"keynotes", u"Poche wanted notes %s.json" % name), P.wanted_file(state.set, keys, model))
-    say(u"The notes are waiting in Keynotes", u"Open Sheets > Keynotes, add the ones you want and save. Then come back here.",
-        u"\n".join(state.set[u"notes"][k][u"text"] for k in keys))
+def notes(state, memory, model):
+    """what the notes say, until each has a code or is left out on purpose. False to go back to the first window."""
+    keys = P.keys_of(state.views())
+    while True:
+        table = P.open_notes(R.keynotes(doc))
+        state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
+        state.words = {}
+        what = W.words(state, table)
+        memory.keep(model, state.set, state.words)
+        if what in (None, W.BACK):
+            return False
+        state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
+        if what == W.GO:
+            return True
+        codes = A.add(doc, os.path.join(exchange, u"keynotes"), P.to_add(state.set, state.matches))
+        if codes is None:                                            # its window has said why
+            continue
+        # the words may have been changed there too: what the file says now is what the detail says
+        now = dict(P.open_notes(R.keynotes(doc)))
+        by_words = dict((P.plain(t), now[c]) for t, c in codes.items() if c in now)
+        memory.keep(model, state.set, dict((k, by_words[P.plain(m.text)]) for k, m in state.matches.items()
+                                           if m.state == P.MISSING and P.plain(m.text) in by_words))
+        state.matches = P.match(state.set, keys, P.open_notes(R.keynotes(doc)), memory.of(model, state.set))
+        if not any(m.state == P.MISSING for m in state.matches.values()):
+            return True
 
 
 def go(state):
     """the preview, then the making. True when it is made."""
-    sheet = R.sheet_by(doc, state.sheet)
-    views = state.views()
-    paper, kind = R.Paper(doc, sheet), R.tag_type(doc)
-    matches = dict((k, state.matches[k]) for k in P.keys_of(views))
-    plan = P.Plan(state.set, views, matches, paper.size, paper.taken, paper.list_there)
-    way, why, said = None, u"", []
+    sheet, kind = R.sheet_by(doc, state.sheet), R.tag_type(doc)
+    paper = R.Paper(doc, sheet)
+    plan = P.Plan(state.set, state.views(), state.matches, paper.size, paper.taken, paper.list_there)
     if plan.codes and kind is None:
-        why = u"This model has no keynote tag. Load one, then press Look again."
-    elif plan.codes:
-        first = views[0]
-        way, said = R.way_of_notes(doc, R.loaded(doc)[(first[u"family"], first[u"type"])], kind, plan.codes)
-        if way is None:
-            why = u"Revit didn't let Poch\u00e9 write them. Load the family %s, go back, then press Look again." % R.POINT_FAMILY
-            if len(said) > 1 and u"isn't loaded" not in said[-1]:
-                why = u"Revit didn't let Poch\u00e9 write them. " + u" ".join(said)
-    if not W.preview(plan, sheet.SheetNumber, way, why):
+        plan.ways, plan.why = {}, [(u"", u"Every note", [u"This model has no keynote tag. Load one, then try again."])]
+    else:
+        try:
+            R.try_notes(doc, plan, kind)
+        except Exception as ex:
+            say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s" % ex)
+            return False
+    if not W.preview(plan, sheet.SheetNumber):
         return False
     try:
-        made = R.make(doc, plan, paper, way, kind)
+        made = R.make(doc, plan, paper, kind)
     except Exception as ex:
-        say(u"Nothing was changed", u"Revit didn't accept it.", u"\n".join([u"%s" % ex] + said))
+        say(u"Nothing was changed", u"Revit didn't accept it.", u"%s" % ex)
         return False
-    lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", with the keynote point" if way == R.POINT else u"")]
+    points = sum(1 for way in plan.ways.values() if way == R.POINT)
+    lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", %d of them on a keynote point" % points if points else u"")]
     if made.list:
         lines.append(u"Keynote list: %s" % made.list)
-    if way is None:
-        lines += said
+    if plan.why:
+        lines += [u"", u"Keynotes left out:"] + W.left_out(plan)
     if plan.beside():
-        lines.append(u"Beside the sheet, for you to move: %s" % u", ".join(plan.beside()))
+        lines += [u"", u"Beside the sheet, for you to move: %s" % u", ".join(plan.beside())]
     say(u"The details are on %s" % sheet.SheetNumber, u"Ctrl+Z takes it all back.", u"\n".join(lines))
     return True
 
@@ -116,18 +122,15 @@ def main():
         say(u"No details yet", u"Put a detail file (Poche details ... .json) in Downloads, then try again.",
             u"\n".join(u"%s: %s" % b for b in bad) or None)
         return
-    memory, model, state = P.Memory(os.path.join(HOME, u"answers", u"answers.json")), model_key(model_path(doc)), W.State(sets)
+    memory, model, state = P.Memory(os.path.join(HOME, u"words", u"words.json")), model_key(model_path(doc)), W.State(sets)
     while True:
-        look(state, memory.of(model))
+        look(state, memory.of(model, state.set))
         what = W.pick(state)
         if what is None:
             return
-        if what == W.SETTLE:
-            settle(state, memory, model)
-        elif what == W.SEND:
-            send(state, model)
-        elif what == W.PREVIEW and go(state):
-            return
+        while what == W.GO and notes(state, memory, model):
+            if go(state):
+                return
 
 
 main()
