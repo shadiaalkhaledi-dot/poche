@@ -34,7 +34,8 @@ NONE = EID(-1)
 class Param(object):
     def __init__(s, name, value, text=None):
         s.Definition, s.value, s.text, s.HasValue = Plain(Name=name), value, text, value is not None
-        s.Id = EID("EDITED_BY" if name == u"Edited by" else next(IDS))
+        s.Id = EID({u"Edited by": "EDITED_BY", u"Workset": "ELEM_PARTITION_PARAM",
+                    u"Type Name": "SYMBOL_NAME_PARAM"}.get(name) or next(IDS))
         s.StorageType = "string" if text is None else "other"
     def AsString(s): return s.value
     def AsDouble(s): return s.value
@@ -100,7 +101,7 @@ class Names(object):
 class Known(object):
     """only names seen in RevitAPI.dll 2025, so a wrong one fails here as it would in Revit"""
     names = ("ALL_MODEL_TYPE_NAME ALL_MODEL_TYPE_MARK ALL_MODEL_TYPE_COMMENTS ALL_MODEL_TYPE_IMAGE ALL_MODEL_DESCRIPTION "
-             "FIRE_RATING EDITED_BY HOST_AREA_COMPUTED CURVE_ELEM_LENGTH WALL_USER_HEIGHT_PARAM").split()
+             "SYMBOL_NAME_PARAM SYMBOL_FAMILY_NAME_PARAM ALL_MODEL_FAMILY_NAME FIRE_RATING EDITED_BY ELEM_PARTITION_PARAM IFC_TYPE_GUID HOST_AREA_COMPUTED CURVE_ELEM_LENGTH WALL_USER_HEIGHT_PARAM").split()
     def __getattr__(s, n):
         if n not in s.names: raise AttributeError(n)
         return n
@@ -118,7 +119,7 @@ def project():
     DOC = Doc()
     DOC.Phases = [Thing(1, u"Existing"), Thing(2, u"New")]
     Material(10, u"Board \u00e9", [Param(u"Description", u"BOARD")]); Material(11, u"Stud")
-    WallType(20, u"P2 \u00e9", [Param(u"Note", u"abc"), Param(u"Note", u"abd"), Param(u"Edited by", u"somebody"), Param(u"Empty", u""), Param(u"Fire Rating", u"1 HR"), Broken()],
+    WallType(20, u"P2 \u00e9", [Param(u"Note", u"abc"), Param(u"Note", u"abd"), Param(u"Edited by", u"somebody"), Param(u"Workset", u"W"), Param(u"Empty", u""), Param(u"Fire Rating", u"1 HR"), Broken()],
              {"FIRE_RATING": Param(u"", u"1 HR"), "ALL_MODEL_TYPE_MARK": Param(u"", u"P2")},
              cs=Structure((u"Finish1", 10, 15.9), (u"Structure", 11, 92), (u"Membrane", -1, 0)))
     WallType(21, u"Unused <x>", cs=Structure((u"Structure", 11, 92), (u"Structure", 11, 92)))
@@ -189,6 +190,7 @@ try:
         (u"Finish1", u"Board \u00e9", 15.9, False, False), (u"Structure", u"Stud", 92.0, True, True), (u"Membrane", None, 0.0, False, False)]
     assert p2["width"] == 107.9 and p2["fire_rating"] == u"1 HR" and p2["type_mark"] == u"P2" and p2["function"] == u"Interior"
     assert p2["params"] == {u"Note": u"abc", u"Note (2)": u"abd", u"Fire Rating": u"1 HR"} and p2["problems"] == [u"parameter Odd one: no storage"]
+    assert p2["texts"] == [u"Note", u"Note (2)", u"Fire Rating"]
     assert p2["used"] == {"count": 2, "in_stacked": 1, "area_m2": 10.0, "length_m": 4.0, "phases": {u"Existing": 1, u"New": 1},
                           "demolished": 1, "in_options": 1}, p2["used"]
     assert by[u"Two high"]["stack"] == [{"type": u"P2 \u00e9", "height": 900.0}] and by[u"Two high"]["layers"] == []

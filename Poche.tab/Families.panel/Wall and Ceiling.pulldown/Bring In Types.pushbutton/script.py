@@ -134,6 +134,7 @@ if source is None:
     picked = [L.with_materials(t, chosen) for t in picked]
 else:
     fresh = [m for m in T.materials_of(picked) if m not in have]
+start = K.base(doc, picked[0]["group"]) if source is None else None        # one heading is picked, so one group
 checks = [u"%s: %s" % (t["name"], t["check"]) for t in picked if t.get("check")]
 
 
@@ -146,6 +147,8 @@ detail = upto([u"%s   %s" % (t["name"], u" + ".join(T.layer_words(x) for x in t[
 for title, rows in ((u"New materials:", fresh), (u"Left without a material:", without), (u"To check:", checks)):
     if rows:
         detail += [u"", title] + upto(rows)
+if start is not None:
+    detail += [u"", u"Cost and other numbers that the list doesn't give start as they are in %s." % name_of(start)]
 words = (u"%s come%s along." % (some(len(fresh), u"new material"), u"s" if len(fresh) == 1 else u"") if source
          else u"Only this project's own materials are used.")
 if not D.confirm(u"Bring %s into this project?" % some(len(picked), u"type"),
@@ -157,40 +160,53 @@ if not D.confirm(u"Bring %s into this project?" % some(len(picked), u"type"),
 error = B.bring(source, doc, picked) if source else K.make(doc, picked)
 if error:
     stop(u"Nothing was changed", u"The types were not brought in. Everything was undone.", error)
-after = T.checked(picked, B.read(doc)[0])
-notes = [u"%s: rated by its name, but no ULC number on the type. Add it by hand." % t["name"]
-         for t in picked if T.no_listing(t)] + checks + notes
-if without:
-    notes.insert(0, u"No material on the layers that asked for: %s" % u", ".join(without))
-extra = sorted((set(name_of(m) for m in DB.FilteredElementCollector(doc).OfClass(DB.Material)) - have) - set(fresh))
-if extra:
-    notes.insert(0, u"New materials that were not expected: %s" % u", ".join(extra))
-wrong = [r for r in after if r[1]]
 
-path = os.path.join(folder, T.file_name(u"brought into " + R.model_name(doc), time.strftime("%Y-%m-%d %H%M%S")))
+
+def look():
+    """read the types again, save the report and show the page"""
+    global notes
+    after = T.checked(picked, B.read(doc)[0])
+    notes = [u"%s: rated by its name, but no ULC number on the type. Add it by hand." % t["name"]
+             for t in picked if T.no_listing(t)] + checks + notes
+    if without:
+        notes.insert(0, u"No material on the layers that asked for: %s" % u", ".join(without))
+    extra = sorted((set(name_of(m) for m in DB.FilteredElementCollector(doc).OfClass(DB.Material)) - have) - set(fresh))
+    if extra:
+        notes.insert(0, u"New materials that were not expected: %s" % u", ".join(extra))
+    wrong = [r for r in after if r[1]]
+
+    path = os.path.join(folder, T.file_name(u"brought into " + R.model_name(doc), time.strftime("%Y-%m-%d %H%M%S")))
+    try:
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps({"format": u"poche-types-brought", "version": 1, "from": source_name,
+                                      "types": [{"name": n, "wrong": w} for n, w in after], "new_materials": fresh,
+                                      "notes": notes}, indent=1, sort_keys=True, ensure_ascii=False))
+    except (IOError, OSError) as ex:
+        notes.append(u"The report could not be saved: %s" % ex)
+        path = None
+
+    out = script.get_output()
+    accent = ui.setup(out, u"Poch\u00e9 \u00b7 Bring In Types", "families")
+    by_name = dict((t["name"], t) for t in picked)
+    lines = u"".join(
+        u'<div class="dt-row"><div class="dt-main"><div class="dt-title" style="text-transform:none;letter-spacing:.02em">%s'
+        u'</div><div class="dt-meta">%s</div></div><div class="dt-right">%s%s</div></div>'
+        % (ui.esc(n), ui.esc(u"; ".join(w) or T.meta(by_name[n])), ui.dot("attention" if w else "ok"),
+           u"look at this one" if w else u"same as the other project" if source else u"as in the list") for n, w in after)
+    more = u"".join(u'<div class="dt-label">%s</div><div class="dt-card dt-pre">%s</div>' % (t, ui.esc(x)) for t, x in (
+        (u"New materials", u"\n".join(fresh)), (u"Notes", u"\n".join(notes)), (u"Report", path)) if x)
+    out.print_html(u'<div class="dt-page">%s%s<div class="dt-rows">%s</div>%s%s</div>' % (
+        ui.header(u"Wall and Ceiling", u"Bring In Types", u"From %s. One undo takes it all back." % source_name),
+        ui.stats([(len(after), u"Brought in", None), (len(fresh), u"New materials", None),
+                  (len(wrong), u"To look at", "attention" if wrong else None)]),
+        lines, more, ui.footer([u"ElementTransformUtils.CopyElements" if source else u"ElementType.Duplicate", u"CompoundStructure"])))
+
+
 try:
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    with io.open(path, "w", encoding="utf-8") as f:
-        f.write(u"" + json.dumps({"format": u"poche-types-brought", "version": 1, "from": source_name,
-                                  "types": [{"name": n, "wrong": w} for n, w in after], "new_materials": fresh,
-                                  "notes": notes}, indent=1, sort_keys=True, ensure_ascii=False))
-except (IOError, OSError) as ex:
-    notes.append(u"The report could not be saved: %s" % ex)
-    path = None
-
-out = script.get_output()
-accent = ui.setup(out, u"Poch\u00e9 \u00b7 Bring In Types", "families")
-by_name = dict((t["name"], t) for t in picked)
-lines = u"".join(
-    u'<div class="dt-row"><div class="dt-main"><div class="dt-title" style="text-transform:none;letter-spacing:.02em">%s'
-    u'</div><div class="dt-meta">%s</div></div><div class="dt-right">%s%s</div></div>'
-    % (ui.esc(n), ui.esc(u"; ".join(w) or T.meta(by_name[n])), ui.dot("attention" if w else "ok"),
-       u"look at this one" if w else u"same as the other project" if source else u"as in the list") for n, w in after)
-more = u"".join(u'<div class="dt-label">%s</div><div class="dt-card dt-pre">%s</div>' % (t, ui.esc(x)) for t, x in (
-    (u"New materials", u"\n".join(fresh)), (u"Notes", u"\n".join(notes)), (u"Report", path)) if x)
-out.print_html(u'<div class="dt-page">%s%s<div class="dt-rows">%s</div>%s%s</div>' % (
-    ui.header(u"Wall and Ceiling", u"Bring In Types", u"From %s. One undo takes it all back." % source_name),
-    ui.stats([(len(after), u"Brought in", None), (len(fresh), u"New materials", None),
-              (len(wrong), u"To look at", "attention" if wrong else None)]),
-    lines, more, ui.footer([u"ElementTransformUtils.CopyElements" if source else u"ElementType.Duplicate", u"CompoundStructure"])))
+    look()
+except Exception as ex:                                # the types are in by now, so say it whatever happens here
+    stop(u"The types are in, but not checked", u"%s came in. Then the check stopped, so look at them yourself. One undo "
+         u"takes them back." % some(len(picked), u"type").capitalize(), u"%s\n\n%s" % (
+             ex, u"\n".join(upto([t["name"] for t in picked]))))

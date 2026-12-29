@@ -52,13 +52,19 @@ def _built_in(e, name):
     return _text(e.get_Parameter(getattr(DB.BuiltInParameter, name)))
 
 
-def _params(e, problems):
-    """every parameter that holds something, by the name Revit shows. Never "Edited by": it holds a person's name"""
-    out, person = {}, _key(DB.ElementId(DB.BuiltInParameter.EDITED_BY))
+def not_settings():
+    """ids of what Revit keeps for itself on every type: who edits it (a person's name), its workset, its IFC number"""
+    b = DB.BuiltInParameter
+    return set(_key(DB.ElementId(x)) for x in (b.EDITED_BY, b.ELEM_PARTITION_PARAM, b.IFC_TYPE_GUID))
+
+
+def _params(e, problems, texts=None):
+    """every setting that holds something, by the name Revit shows. The names of the typed ones also go into texts"""
+    out, skip = {}, not_settings()
     for p in e.Parameters:
         name = None
         try:
-            if _key(p.Id) == person:
+            if _key(p.Id) in skip:
                 continue
             name = p.Definition.Name
             v = _text(p)
@@ -66,6 +72,8 @@ def _params(e, problems):
                 if out.get(name, v) != v:              # two parameters can show the same name
                     name += u" (2)"
                 out[name] = v
+                if texts is not None and p.StorageType == DB.StorageType.String:
+                    texts.append(name)
         except Exception as ex:
             problems.append(u"parameter %s: %s" % (name or u"?", ex))
     return out
@@ -92,7 +100,7 @@ def _layers(doc, cs, materials):
 def _read_type(doc, group, t, materials):
     problems = []
     row = {"group": group, "id": _key(t.Id), "uid": t.UniqueId, "name": name_of(t), "family": u"", "layers": [],
-           "params": {}, "used": {"count": 0}, "problems": problems}
+           "params": {}, "texts": [], "used": {"count": 0}, "problems": problems}
 
     def part(what, read):
         try:
@@ -122,7 +130,7 @@ def _read_type(doc, group, t, materials):
     part(u"layers", structure)
     part(u"rating", lambda: row.update(fire_rating=_built_in(t, "FIRE_RATING")))
     part(u"type mark", lambda: row.update(type_mark=_built_in(t, "ALL_MODEL_TYPE_MARK")))
-    part(u"parameters", lambda: row.update(params=_params(t, problems)))
+    part(u"parameters", lambda: row.update(params=_params(t, problems, row["texts"])))
     return row
 
 

@@ -83,6 +83,7 @@ def as_type(entry):
          "width": sum(x["mm"] for x in layers), "used": {}, "check": entry.get("check"),
          "params": dict((k, entry[v]) for k, v in ((u"Description", "description"), (u"Type Comments", "comments"))
                         if entry.get(v))}
+    t["texts"] = sorted(t["params"])
     if entry["group"] == u"Walls":
         t.update(function=entry["function"], wraps_at_openings=u"None", wraps_at_ends=u"None")
     return t
