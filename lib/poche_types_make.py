@@ -47,13 +47,23 @@ def _structure(t, ids):
 
 
 def _empty(new):
-    """take out the text and the picture that came with the duplicate"""
+    """take out the text and the picture that came with the duplicate. Returns [(parameter, its text)] for what Revit kept"""
+    kept, skip = [], R.not_settings()
     for p in new.Parameters:
-        if not p.IsReadOnly and p.HasValue and p.StorageType == DB.StorageType.String and p.AsString():
-            p.Set(u"")
+        if p.IsReadOnly or not p.HasValue or p.StorageType != DB.StorageType.String or p.Id.ToString() in skip:
+            continue
+        old = p.AsString()
+        if old:
+            try:
+                p.Set(u"")
+            except Exception:                          # some text can't be empty: it is read again just below, and named
+                pass
+            if p.AsString():
+                kept.append((p, old))
     p = new.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_IMAGE)
     if p is not None and not p.IsReadOnly:
         p.Set(DB.ElementId.InvalidElementId)
+    return kept
 
 
 def _write(new, built_in, value):
@@ -63,7 +73,8 @@ def _write(new, built_in, value):
 
 
 def make(doc, types):
-    """make these types. None when it worked, else why nothing was changed. Each type gets its "family" filled in"""
+    """make these types. None when it worked, else why nothing was changed. Each type gets its "family" filled in,
+    and "stayed": the names of inherited texts that Revit kept, with "start", the type they came from"""
     ids = dict((name_of(m), m.Id) for m in DB.FilteredElementCollector(doc).OfClass(DB.Material))
     change = DB.Transaction(doc, u"Poch\u00e9: make types")
     change.Start()
@@ -78,7 +89,7 @@ def make(doc, types):
             if start is None:
                 raise ValueError(u"this project has no plain type to start from")
             new = start.Duplicate(t["name"])
-            _empty(new)
+            kept = _empty(new)
             new.SetCompoundStructure(_structure(t, ids))
             if t["group"] == u"Walls":
                 new.Function = getattr(DB.WallFunction, t["function"])
@@ -86,7 +97,8 @@ def make(doc, types):
                 _write(new, built_in, t[key])
             for key, built_in in MORE:
                 _write(new, built_in, t["params"].get(key))
-            t["family"] = u"%s" % new.FamilyName
+            t["family"], t["start"] = u"%s" % new.FamilyName, name_of(start)
+            t["stayed"] = [p.Definition.Name for p, old in kept if p.AsString() == old]
         if change.Commit() != DB.TransactionStatus.Committed:
             return u"Revit did not keep the change."
     except Exception as ex:

@@ -77,7 +77,9 @@ class Words(object):
 def writable(p):
     p.IsReadOnly = False
     return p
-def set_value(p, v): p.value, p.HasValue = v, True
+def set_value(p, v):
+    if p.Definition.Name == u"Refuses" and not v: raise Exception("can't be empty")
+    if p.Definition.Name != u"Sticks" or v: p.value, p.HasValue = v, True
 F.Param.Set = set_value
 def duplicate(t, name):
     F.DOC = HERE
@@ -202,11 +204,12 @@ try:
     save(2, dict(data, types=[])); save(3, data)
     first = lambda rows: rows[0][0]
 
+    STUBBORN = []
     def with_more():
         ours()
         F.WallType(66, u"Our own name", built={"ALL_MODEL_TYPE_MARK": F.Param(u"", u"M-1")}, cs=F.Structure((u"Structure", 50, 92)))
         old = F.Param(u"Note", u"left over"); old.IsReadOnly = False
-        F.WallType(59, u"A start", [old], cs=F.Structure((u"Structure", 50, 92)))
+        F.WallType(59, u"A start", [old] + STUBBORN, cs=F.Structure((u"Structure", 50, 92)))
         F.CeilingType(67, u"Any ceiling", cs=F.Structure((u"Structure", 50, 92)))
     list_press = lambda answers: press(answers, others=False, fill=with_more)
 
@@ -232,6 +235,21 @@ try:
     assert list_press([first, lambda rows: [rows[0][0]], lambda rows: rows[1][0], yes])
     assert u"No material on the layers that asked for: Odd stud" in F.PAGES[0]
     assert list_press([lambda rows: rows[1][0], everything, first, yes]) and u"as in the list" in F.PAGES[0]
+
+    assert any(u"start as they are in Any ceiling." in a[2] for a in ASKED if len(a) == 3), "the preview names the start"
+    STUBBORN[:] = [writable(F.Param(n, u"old")) for n in (u"Refuses", u"Sticks")] + [writable(F.Param(u"Workset", u"W"))]
+    assert list_press([first, everything, first, yes]) and HERE.log == ["start", "commit"], F.SAID
+    assert F.PAGES[0].count(u"Revit kept this from A start: Refuses, Sticks") == 2 and u"as in the list" not in F.PAGES[0]
+    del STUBBORN[:]
+    write = poche_types_make._write
+    poche_types_make._write = lambda new, b, v: write(new, b, v + u"?" if v and b == "ALL_MODEL_TYPE_COMMENTS" else v)
+    assert list_press([first, everything, first, yes])
+    assert u"Type Comments says \u201cULC X123?\u201d, not \u201cULC X123\u201d" in F.PAGES[0]
+    poche_types_make._write = write
+    check, T.checked = T.checked, None
+    assert not list_press([first, everything, first, yes]) and HERE.log == ["start", "commit"] and not F.PAGES
+    assert u"The types are in, but not checked" == F.SAID[0][0] and u"2 types came in" in F.SAID[0][1] and u"X9zR2" in F.SAID[0][2]
+    T.checked = check
     TROUBLE[0] = "make"
     assert not list_press([first, everything, first, yes]) and HERE.log == ["start", "undo"] and same()
     assert F.SAID[0][2] == u"X9zR2: Revit refused the layers"

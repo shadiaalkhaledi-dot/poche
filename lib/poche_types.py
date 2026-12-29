@@ -5,7 +5,7 @@ No Revit in here. poche_types_revit.py reads the model into this shape:
 
     {"format": "poche-types", "version": 1, "model": name, "revit": "2025", "exported": "2026-12-29 09:00", "units": "mm",
      "types": [{"group": "Walls", "family": "Basic Wall", "name": .., "kind": "Basic", "function": "Interior",
-                "width": 152.4, "fire_rating": .., "type_mark": .., "layers": [layer], "params": {name: text},
+                "width": 152.4, "fire_rating": .., "type_mark": .., "layers": [layer], "params": {name: text}, "texts": [names of the typed ones],
                 "used": {"count": 3, "length_m": .., "area_m2": .., "phases": {phase: n}, "demolished": n, "in_options": n,
                          "in_stacked": n}, "stack": [{"type": .., "height": ..}], "problems": [text]}],
      "materials": {name: {parameter: text}}, "in_place": {"Walls": n}, "links": [{"name": .., "loaded": .., "Walls": n}]}
@@ -168,5 +168,10 @@ def checked(asked, now):
         lost = sorted(n for n in t["params"] if n not in mine["params"])
         if lost:
             wrong.append(u"this project has no value for: %s" % u", ".join(lost))
+        # only typed text is compared word for word: a number is shown in each project's own units
+        other = [n for n in sorted(t.get("texts", [])) if n in mine["params"] and mine["params"][n] != t["params"][n]]
+        wrong += [u"%s says \u201c%s\u201d, not \u201c%s\u201d" % (n, mine["params"][n], t["params"][n]) for n in other]
+        if t.get("stayed"):
+            wrong.append(u"Revit kept this from %s: %s" % (t["start"], u", ".join(t["stayed"])))
         rows.append((t["name"], wrong))
     return rows
