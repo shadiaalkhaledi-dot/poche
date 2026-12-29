@@ -619,12 +619,15 @@ def bend_again(state, rec, before, note, held=None):
     note("whether an arc keeps its radius when both its ends move with their planes", "The first 2D family with an arc shows it")
     if state.stiff_arcs:
         return
+    if length(sub(rec.b, rec.a)) <= TOL:
+        raise SizeError("an arc has a length of 0 mm")
     if held:
         chord = sub(rec.b, rec.a)                            # the centre lies square to the middle of the chord
         half, way = [(rec.a[i] + rec.b[i]) / 2.0 for i in range(3)], unit(cross(rec.view_n, chord))
         axis, pos = max(held.items(), key=lambda h: abs(way[h[0]]))
         c = [half[i] + way[i] * (pos - half[axis]) / way[axis] for i in range(3)]
-        out = unit(sub(half, c))
+        out = sub(half, c)
+        out = way if length(out) <= TOL else unit(out)       # a half circle: its centre lies on the chord
         rec.mid = [c[i] + out[i] * length(sub(rec.a, c)) for i in range(3)]
         return
     radius, chord = length(sub(a, arc_centre(a, b, mid))), sub(rec.b, rec.a)

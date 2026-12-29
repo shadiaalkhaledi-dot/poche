@@ -1974,7 +1974,7 @@ rule("call", "Family.GetFamilySymbolIds", label="reference")(
 
 @rule("call", "ItemFactoryBase.NewFamilyInstance", label="revit", edits=True)
 def _(sim, o, point, symbol, where, *more):
-    if not sim.state.flat and sim.rec(symbol if point._sim_type == "XYZ" else more[0]).cls == "FamilySymbol" and sim.state.elements[
+    if (sim.flat_in_flat or not sim.state.flat) and sim.rec(symbol if point._sim_type == "XYZ" else more[0]).cls == "FamilySymbol" and sim.state.elements[
             sim.rec(symbol if point._sim_type == "XYZ" else more[0]).family].nested.flat:
         return flat_in_3d(sim, point, symbol, where, *more)
     if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
@@ -2080,7 +2080,8 @@ def place_by_hand(state, family, points, lock=True, type_name=None, levels=None)
         rec = Rec("FamilyInstance", name=s.name, point=[v / 304.8 for v in point], type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
         if levels is not None:
             rec.settings["GEOM_VISIBILITY_PARAM"] = levels
-        rec.frame = ((1, -1), (2, 1), (0, -1))
+        if not state.flat:
+            rec.frame = ((1, -1), (2, 1), (0, -1))
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):
             axis = planes[name].axis

@@ -609,6 +609,30 @@ def draw(prepare=None, folder=build_family.LIB):
     return build_family.build(drawing, standards, drawing["main"], (("DET_Sample Square", square),), engine_folder=folder, prepare=prepare)[0]
 
 
+# a 2D part in a 2D family: nobody has seen how Revit takes it. In a 3D family it refused the first way on 2026-12-26
+plain = json.loads(json.dumps(drawing))
+del plain["families"][1]["nested"][0]["links"]
+
+
+def draw_part(recipe, ways=None):
+    def prepare(sim):
+        if ways is not None:
+            sim.flat_in_flat, sim.flat_ways = True, ways
+    return build_family.build(recipe, standards, drawing["main"], (("DET_Sample Square", square),), prepare=prepare)[0]
+for one in (plain, drawing):                         # without links and with them
+    for ways, how in ((None, "placed in the view"), (("sketch", "point"), "placed on a work plane that faces the view. Refused in the view: Family cannot be placed")):
+        r = draw_part(one, ways)
+        assert fine(r) and not r["refused"] and not r["to_place"] and [m for m in r["log"] if how in m["what"]], report.as_text(r)
+        assert [q["answer"] for q in r["learned"] if q["asked"] == "the placement type of DET_Sample Square"] == ["ViewBased"], r["learned"]
+r = draw_part(plain, ())                             # no way at all: the rest is built, and a person places it
+steps = str(report.place_step(r))
+assert r["result"] == "INCOMPLETE" and [p["part"] for p in r["to_place"]] == ["Tube"] and "takes no way" not in report.as_text(r), report.as_text(r)
+assert "Click Create > Detail Component and pick DET_Sample Square, type Standard" in steps and "Work Plane" not in steps and "Foreground" not in steps, steps
+r = draw_part(drawing, ())                           # with links it can't be left to a person yet
+assert r["result"] == "BROKE" and "Revit takes no way to place 'Tube'. The first answer: Family cannot be placed" in report.as_text(r), report.as_text(r)
+print("2D PART IN A 2D FAMILY PASSED")
+
+
 def levels(sim_seen):
     sim = sim_seen[0]
     got = sorted(e.settings["GEOM_VISIBILITY_PARAM"] for e in sim.state.elements.values()

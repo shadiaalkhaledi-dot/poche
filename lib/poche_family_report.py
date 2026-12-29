@@ -104,7 +104,7 @@ def look_step(r):
 
 
 def place_step(r):
-    """[(title, lines)] for the 2D parts that Revit lets no script place in a 3D family."""
+    """[(title, lines)] for the 2D parts that Revit lets no script place."""
     parts = r.get("to_place") or []
     if not parts:
         return []
@@ -112,8 +112,8 @@ def place_step(r):
     same = [p for p in parts if (p["family"], p["type"], p["view"], p["on"]) == (first["family"], first["type"], first["view"], first["on"])] == parts
     begin = lambda p: [
         u"open the view %s from the Project Browser. At the bottom of the view, set the detail level to Fine." % p["view"],
-        u"click Annotate > Detail Component and pick %s, type %s." % (p["family"], p["type"]),
-        u"on the ribbon pick Place on Work Plane. On the bar under it, see that Placement Plane is %s." % p["on"]]
+        u"click %s > Detail Component and pick %s, type %s." % (u"Annotate" if p["on"] else u"Create", p["family"], p["type"])] + ([
+        u"on the ribbon pick Place on Work Plane. On the bar under it, see that Placement Plane is %s." % p["on"]] if p["on"] else [])
     lines = [] if not same else [l[0].upper() + l[1:] for l in begin(first)]
     for p in parts:
         if not same:
@@ -125,8 +125,9 @@ def place_step(r):
             lines.append(u"%s: in its Properties, next to Visibility/Graphics Overrides, click Edit and tick only %s." % (p["part"], u" and ".join(p["detail"])))
         if p.get("visible"):
             lines.append(u"%s: in its Properties, click the small box beside Visible and pick %s." % (p["part"], p["visible"]))
-    lines += [u"Select %s and see that Draw in Foreground is ticked in Properties." % (u"it" if one else u"all %d" % len(parts)),
-              u"Click Build Family again and pick Check. Poch\u00e9 then checks every size before you save."]
+    if first["on"]:
+        lines.append(u"Select %s and see that Draw in Foreground is ticked in Properties." % (u"it" if one else u"all %d" % len(parts)))
+    lines.append(u"Click Build Family again and pick Check. Poch\u00e9 then checks every size before you save.")
     return [(u"Place %s by hand" % (parts[0]["part"] if one else u"%d 2D parts" % len(parts)), lines)]
 
 
@@ -253,7 +254,8 @@ def all_lines(r):
         out += [u"- %s: %s" % (u"ERROR" if m["error"] else u"warning", m["text"]) for m in r["revit_said"]]
     if r["cases"]:
         bad = [c for c in r["cases"] if c.get("faults")]
-        out += [u"", u"TEST SIZES: %d, with faults: %d" % (len(r["cases"]), len(bad))]
+        left_out = len([c for c in r["cases"] if c.get("skipped")])
+        out += [u"", u"TEST SIZES: %d, with faults: %d%s" % (len(r["cases"]) - left_out, len(bad), u". %d more skipped" % left_out if left_out else u"")]
         took = [c["seconds"] for c in r["cases"] if c.get("seconds") is not None]
         if took:
             out.append(u"Each size took %.1f seconds on average, %.1f at most." % (sum(took) / len(took), max(took)))

@@ -301,6 +301,7 @@ class Sim(object):
         self.no_edges = None                # "ever" or "border" = a fill gives nothing to lock, or not once its border is set
         self.no_centre = None               # "mark" or "ever" = a circle gives no centre until its mark is on, or never
         self.own_depth = None               # mm: Revit puts a 2D part there along its view, whatever a script asks
+        self.flat_in_flat = False           # True = a 2D family takes a nested 2D part only as a 3D family does, see flat_ways
         self.flat_ways = ("sketch", "datum", "direction", "face", "point", "level")      # how Revit took a 2D part in a 3D family on
                                             # 2026-12-26. It refused "view" and "own face". Point and level lay it on the floor
         self.turned_2d = False              # True = it starts a quarter turn off
