@@ -13,4 +13,4 @@ TransactionManager.Instance.ForceCloseTransaction()
 fm = doc.FamilyManager
 t = Transaction(doc, "broken on purpose")
 t.Start()
-doc.ActiveView.Scale
+doc.ActiveView.DisplayStyle

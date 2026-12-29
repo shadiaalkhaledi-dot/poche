@@ -475,7 +475,13 @@ assert r["break"] and "The opening could not be created." in r["break"]["error"]
 r = in_the_wall(deny=no(lambda m, a: m.endswith("NewControl")))[0]
 assert fine(r) and "In the view 'Ref. Level' click Create > Control, pick Single Vertical" in r["refused"][0]["why"], r["refused"]
 r = in_the_wall(deny=no(lambda m, a: m.endswith("Duplicate")))[0]
-assert fine(r) and thicker(r) == [False] and not r["refused"], r["learned"]        # it couldn't be tried: said, and nothing more
+assert fine(r) and thicker(r) == [False] and not r["refused"], r["learned"]        # it couldn't be tried: the page says so
+assert [w for w in poche_family_page.wrong(r) if w.startswith("The check in a thicker wall didn't run: No.")] and not [w for w in poche_family_page.wrong(in_the_wall()[0]) if "thicker" in w]
+on_its_face = copy.deepcopy(holed["families"][1])    # held to the wall's face, with a part of its own and no hole
+on_its_face.pop("opening")
+assert R.not_built_yet(on_its_face) == []
+on_its_face["solids"] = copy.deepcopy(bracket["solids"])
+assert "Put them in a part of their own" in R.not_built_yet(on_its_face)[0]
 other_wall = copy.deepcopy(standards)
 other_wall["templates"]["Sample Wall.rft"]["host_wall"]["faces"]["interior"] = -100
 r = build_family.build(holed, other_wall, hole, ((bracket["name"], plate),))[0]
@@ -1755,26 +1761,34 @@ print("PARTS THAT STAY BEHIND PASSED")
 # ---- 7. the same engine in real IronPython 2.7, where the .NET SDK is installed
 import in_ironpython
 if in_ironpython.console():
-    for (name, mine), theirs in zip(clean, in_ironpython.reports(recipe, standards)):
+    twice = sample_recipe.boards()
+    door = json.loads(json.dumps(recipe).replace('"Generic Models"', '"Doors"'))      # its category was switched by hand
+    by_hand = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
+    by_hand["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])
+    # each is a run of its own, so three go at a time and wait here until they are asked for
+    pool = concurrent.futures.ThreadPoolExecutor(3)
+    going = dict((id(x), pool.submit(in_ironpython.reports, x, by_hand if x is door else standards, in_one_go=x is twice)) for x in (
+        recipe, twice, swapping, symbolic, shared, drawing, hatched, flat_part, holed, house, door, too_thin, refused))
+    real = lambda x: going[id(x)].result()
+    for (name, mine), theirs in zip(clean, real(recipe)):
         assert not theirs["break"], theirs["break"]
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
         assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (18 if name == panel["name"] else 0), name
-    twice = sample_recipe.boards()
-    for (which, mine), theirs in zip(build_family.build_all(twice, standards), in_ironpython.reports(twice, standards, in_one_go=True)):
+    for (which, mine), theirs in zip(build_family.build_all(twice, standards), real(twice)):
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and fine(theirs), which
-    one, two = in_ironpython.reports(swapping, standards)[2], None
+    one, two = real(swapping)[2], None
     two = one["second"]
     for r in (one, two):
         assert not r["break"] and compare.compare_cases(clicks()[0]["report"]["cases"], r["cases"])[0] == [], report.as_text(r)
     assert one["by_hand"] and not two["by_hand"] and not one["said"][0], one["said"]
-    theirs = in_ironpython.reports(symbolic, standards)[0]
+    theirs = real(symbolic)[0]
     assert compare.compare_cases(with_lines()[0]["cases"], theirs["cases"])[0] == [] and not theirs["said"][0] and not theirs["refused"], report.as_text(theirs)
-    for r in in_ironpython.reports(shared, standards):
+    for r in real(shared):
         assert not r["break"] and len(r["shared"]) == 2 and not [s for s in r["shared"] if s["different"]], report.as_text(r)
     for r in (drawing, hatched, flat_part):
-        for (name, mine), theirs in zip(build_family.build_all(r, standards), in_ironpython.reports(r, standards)):
+        for (name, mine), theirs in zip(build_family.build_all(r, standards), real(r)):
             assert not theirs["break"] and not theirs["refused"], report.as_text(theirs)
             assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], name
             assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
@@ -1789,19 +1803,16 @@ if in_ironpython.console():
     one = in_ironpython.reports(middles, standards, flat_ways=[])[1]
     assert len(one["to_place"]) == 2 and one["second"]["placed"] == ["Upper Dot", "Side Dot"] and not one["second"]["to_place"], one["to_place"]
     assert compare.compare_cases(with_part(given=middles)[0]["cases"], one["second"]["cases"])[0] == [], report.as_text(one["second"])
-    for (name, mine), theirs in zip(build_family.build_all(holed, standards), in_ironpython.reports(holed, standards)):
+    for (name, mine), theirs in zip(build_family.build_all(holed, standards), real(holed)):
         assert theirs["result"] == "NO DIFFERENCE EXPECTED" and fine(mine), report.as_text(theirs)
         assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and thicker(theirs) == thicker(mine), report.as_text(theirs)
-    for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
+    for (name, mine), theirs in zip(doors, real(house)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
-    door = json.loads(json.dumps(recipe).replace('"Generic Models"', '"Doors"'))      # its category was switched by hand
-    by_hand = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
-    by_hand["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])
-    assert not [r["break"] for r in in_ironpython.reports(door, by_hand) if r["break"]]
-    thin = in_ironpython.reports(too_thin, standards)[0]
+    assert not [r["break"] for r in real(door) if r["break"]]
+    thin = real(too_thin)[0]
     assert thin["result"] == "FAIL" and refused_sizes(thin) == thin_cases, (thin["break"], refused_sizes(thin))
-    late = in_ironpython.reports(refused, standards)[0]["break"]
+    late = real(refused)[0]["break"]
     assert late["kind"] == "a size that breaks" and late["error_type"] == "ApplicationException", late
     print("REAL IRONPYTHON PASSED (same steps, same numbers, Revit's own errors told apart from ours)")
 else:
