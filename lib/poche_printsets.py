@@ -46,6 +46,22 @@ def bad_chars(name):
     return u"".join(sorted(set(c for c in _u(name) if c in INVALID_CHARS)))
 
 
+# ---- which set belongs to a revision ----------------------------------------
+def closest(sets, sheets):
+    """(set key, share 0..1): the set whose sheets match these best (shared / all in either), or (None, 0.0).
+    sets: {key: sheet ids}. Used by Survey (set beside each revision) and Issue Check (the set it proposes)."""
+    want = set(sheets)
+    best, score = None, 0.0
+    for sid in sorted(sets):
+        have = set(sets[sid])
+        if not have or not want:
+            continue
+        j = float(len(want & have)) / len(want | have)
+        if j > score:
+            best, score = sid, j
+    return best, score
+
+
 # ---- plan building and validation -------------------------------------------
 class Change(object):
     def __init__(self, set_id, current, new_name=None, action=u"keep", group=u"", reason=u""):
