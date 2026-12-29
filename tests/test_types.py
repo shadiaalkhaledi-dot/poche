@@ -29,16 +29,18 @@ class Word(object):
 class EID(object):
     def __init__(s, v): s.v = v
     def ToString(s): return str(s.v)
+IDS = iter(range(100000, 999999))
 NONE = EID(-1)
 class Param(object):
     def __init__(s, name, value, text=None):
         s.Definition, s.value, s.text, s.HasValue = Plain(Name=name), value, text, value is not None
+        s.Id = EID("EDITED_BY" if name == u"Edited by" else next(IDS))
         s.StorageType = "string" if text is None else "other"
     def AsString(s): return s.value
     def AsDouble(s): return s.value
     def AsValueString(s): return s.text
 class Broken(object):
-    HasValue, Definition = True, Plain(Name=u"Odd one")
+    Id, HasValue, Definition = EID(5), True, Plain(Name=u"Odd one")
     @property
     def StorageType(s): raise Exception("no storage")
 class Thing(object):
@@ -109,7 +111,7 @@ def project():
     DOC = Doc()
     DOC.Phases = [Thing(1, u"Existing"), Thing(2, u"New")]
     Material(10, u"Board \u00e9", [Param(u"Description", u"BOARD")]); Material(11, u"Stud")
-    WallType(20, u"P2 \u00e9", [Param(u"Note", u"abc"), Param(u"Empty", u""), Param(u"Fire Rating", u"1 HR"), Broken()],
+    WallType(20, u"P2 \u00e9", [Param(u"Note", u"abc"), Param(u"Note", u"abd"), Param(u"Edited by", u"somebody"), Param(u"Empty", u""), Param(u"Fire Rating", u"1 HR"), Broken()],
              {"FIRE_RATING": Param(u"", u"1 HR"), "ALL_MODEL_TYPE_MARK": Param(u"", u"P2")},
              cs=Structure((u"Finish1", 10, 15.9), (u"Structure", 11, 92), (u"Membrane", -1, 0)))
     WallType(21, u"Unused <x>", cs=Structure((u"Structure", 11, 92), (u"Structure", 11, 92)))
@@ -179,7 +181,7 @@ try:
     assert [(x["function"], x["material"], x["mm"], x["core"], x["structural"]) for x in p2["layers"]] == [
         (u"Finish1", u"Board \u00e9", 15.9, False, False), (u"Structure", u"Stud", 92.0, True, True), (u"Membrane", None, 0.0, False, False)]
     assert p2["width"] == 107.9 and p2["fire_rating"] == u"1 HR" and p2["type_mark"] == u"P2" and p2["function"] == u"Interior"
-    assert p2["params"] == {u"Note": u"abc", u"Fire Rating": u"1 HR"} and p2["problems"] == [u"parameter Odd one: no storage"]
+    assert p2["params"] == {u"Note": u"abc", u"Note (2)": u"abd", u"Fire Rating": u"1 HR"} and p2["problems"] == [u"parameter Odd one: no storage"]
     assert p2["used"] == {"count": 2, "in_stacked": 1, "area_m2": 10.0, "length_m": 4.0, "phases": {u"Existing": 1, u"New": 1},
                           "demolished": 1, "in_options": 1}, p2["used"]
     assert by[u"Two high"]["stack"] == [{"type": u"P2 \u00e9", "height": 900.0}] and by[u"Two high"]["layers"] == []
@@ -188,6 +190,7 @@ try:
     assert got["links"] == [{"name": u"Other", "loaded": True, u"Walls": 1, u"Ceilings": 0}, {"name": u"Gone.rvt", "loaded": False}]
     assert T.totals(got) == [(u"Walls", 3, 2), (u"Ceilings", 1, 1)]
     page = PAGES[0]
+    assert u"somebody" not in page and u"somebody" not in json.dumps(got, ensure_ascii=False), "no person's name"
     assert u"Unused &lt;x&gt;" in page and u"15.9 Board \u00e9" in page and u"rating 1 HR" in page and u"Odd one" in page
     for left, text in ((u"Finish 1", u"15.9 Board \u00e9"), (u"Structure, core", u"92 Stud"), (u"Wall function", u"Interior"), (u"Note", u"abc")):
         assert u">%s</span>%s</div>" % (left, text) in page, left

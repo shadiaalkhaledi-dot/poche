@@ -82,7 +82,8 @@ if elsewhere:
         + u"\nOpen that model and run Survey Types there to read its types."))
 if wrong:
     html.append(label(u"Not read \u00b7 %d" % len(wrong)) + u'<div class="dt-card dt-pre">%s</div>'
-                % ui.esc(u"\n".join(wrong[:40])))
+                % ui.esc(u"\n".join(wrong[:40] + ([u"and %d more, all in the file" % (len(wrong) - 40)]
+                                               if len(wrong) > 40 else []))))
 html.append(ui.footer([u"WallType", u"CompoundStructure", u"CompoundStructureLayer", u"Parameter"]) + u'</div>')
 out.print_html(u"".join(html))
 

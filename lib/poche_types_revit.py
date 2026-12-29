@@ -12,7 +12,7 @@ API used, checked against the Revit API 2025 reference:
   CompoundStructureLayer: Function, MaterialId, Width, LayerCapFlag
   Wall: IsStackedWall, IsStackedWallMember, GetStackedWallMemberIds
   Element: GetTypeId, CreatedPhaseId, DemolishedPhaseId, DesignOption, get_Parameter, Parameters
-  Parameter: AsString, AsValueString, AsDouble, HasValue, StorageType
+  Parameter: Id, AsString, AsValueString, AsDouble, HasValue, StorageType
   RevitLinkInstance.GetLinkDocument
 """
 import datetime
@@ -53,14 +53,18 @@ def _built_in(e, name):
 
 
 def _params(e, problems):
-    """every parameter that holds something, by the name Revit shows"""
-    out = {}
+    """every parameter that holds something, by the name Revit shows. Never "Edited by": it holds a person's name"""
+    out, person = {}, _key(DB.ElementId(DB.BuiltInParameter.EDITED_BY))
     for p in e.Parameters:
         name = None
         try:
+            if _key(p.Id) == person:
+                continue
             name = p.Definition.Name
             v = _text(p)
             if v:
+                if out.get(name, v) != v:              # two parameters can show the same name
+                    name += u" (2)"
                 out[name] = v
         except Exception as ex:
             problems.append(u"parameter %s: %s" % (name or u"?", ex))
