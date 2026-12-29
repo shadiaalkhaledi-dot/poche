@@ -229,6 +229,13 @@ d.undo()
 assert len(d.to_add()) == 2 and at(d, u"IGL1").text == u""
 d.use_library(u"", [])
 assert d.to_add() == [] and not d.stopped()
+d.want([{u"text": u"Old glass, tinted."}, {u"text": u"PIVOT", u"group": u"05"}, {u"text": u"pivot."}])     # for another tool
+assert d.open is None and not d.can_undo() and len([r for r in d.rows if r.asked]) == 1
+d.pick([r for r in d.rows if r.asked][0])
+d.write(u"PIVOT, FLOOR")
+d.recode(u"PV")
+d.move(u"IGL")
+assert d.wanted([{u"text": u"PIVOT"}, {u"text": u"NOT HERE"}]) == {u"PIVOT": d.open.code} and d.open.text == u"PIVOT, FLOOR"
 print("FINISHES PASSED")
 
 # ---- spelling ----
@@ -801,26 +808,29 @@ doc.tags = plain_tags
 assert R.linked_file(doc) == text and R.linked_file(NS(table=Table(None))) is None
 SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Keynotes.pushbutton", "script.py")
 E.save, tries = plain_save, []
+import poche_keynotes_run as RUN      # noqa: E402
+import poche_keynotes_add as ADD      # noqa: E402
 
 
-def button(*steps):
+def button(*steps, **more):
     """presses the button. Each step is what the person does in the next window. Everything has to be used."""
     del log[:]
+    wanted = more.get("wanted")
     T.SCRIPT.extend(steps)
     with io.open(SCRIPT_FILE, encoding="utf-8") as f:
         source = f.read().split(u"\nmain()\n")[0]
     space = {"__file__": SCRIPT_FILE, "__name__": "button"}
     exec(compile(source, SCRIPT_FILE, "exec"), space)
-    space["T"] = NS(run=lambda path, home: (tries.append(path), os.path.isdir(home) or os.makedirs(home),
+    RUN.T = NS(run=lambda path, home: (tries.append(path), os.path.isdir(home) or os.makedirs(home),
                                             NS(folder=home, as_text=lambda: u"report", good=lambda: good[0], lines=[(False, u"A check", u"")]))[2])
     # its save was bound before the stand-in took Excel's place
     keep = P.Project.save
     P.Project.save = lambda self, desk, publish: keep(self, desk, publish, write=plain_save)
     try:
-        space["main"]()
+        return ADD.add(doc, os.path.join(work, u"exchange", u"keynotes"), wanted) if wanted else space["main"]()
     finally:
         P.Project.save = keep
-    assert not T.SCRIPT and not picked, T.SCRIPT
+        assert not T.SCRIPT and not picked, T.SCRIPT
 
 
 def write_one(words):
@@ -901,7 +911,35 @@ try:
     button(look)
     assert shown == [[(u"07099", 1, u"")]] and not log
     button(lambda w: (w.finish_b.Content == u"Finishes to add 4" or 1 / 0) and T.press(w, T.Key.Escape))
+    memory = N.Memory(os.path.join(work, u"exchange", u"keynotes", u"projects.json"))
+    memory.keep(u"c:/model.rvt", excel=book)
+    # another tool's notes: one is there, two are new, and one of them gets other words and another title in the window
+    want = [{u"text": u"Vapour membrane."}, {u"text": u"STEEL PIVOT", u"group": u"05"}, {u"text": u"SILICONE SEALANT", u"group": u"", u"prefix": u"SE1"}]
+
+    def review(w):
+        assert seen(w.review_g) and not seen(w.text_ck) and [x.State for x in w.diff_lb.Items] == [u"New", u"New"]
+        assert [x.Text.split(u"\n")[1] for x in w.diff_lb.Items] == [u"Under Div 05  METALS", u"Under Div 07  THERMAL"]
+        T.click(w.back_b)
+        choose(w, u"SE1")
+        type_in(w, u"SEALANT AT PIVOT")
+        w.group_cb.SelectedIndex = 0                         # moved, so it gets that title's next code
+        T.click(w.save_b)
+        T.click(w.save_b)
+    codes_now = button(review, ok, wanted=want)
+    back = dict((r.code, (r.text, r.under)) for r in E.read(book).rows if r.text)
+    assert codes_now[u"Vapour membrane."] == u"07001" and log == ["reload", "commit"]
+    assert back[codes_now[u"STEEL PIVOT"]] == (u"STEEL PIVOT", u"Div 05")
+    assert back[codes_now[u"SILICONE SEALANT"]] == (u"SEALANT AT PIVOT", u"Div 05") and b"SEALANT AT PIVOT" in read(text)
+    assert button(wanted=want[:2]) == {u"Vapour membrane.": u"07001", u"STEEL PIVOT": codes_now[u"STEEL PIVOT"]} and log == ["reload", "commit"]
+    was = read(book)
+    leave = lambda w: (T.click(w.back_b), T.SCRIPT.append(lambda n: T.click(n.ok_b)), T.click(w.back_b))    # noqa: E731
+    assert button(leave, wanted=[{u"text": u"ONE MORE"}]) is None and read(book) == was and not log
+    doc.table.status = "Failure"
+    assert button(lambda w: T.click(w.save_b), ok, wanted=[{u"text": u"ONE MORE"}]) is None and log == ["reload", "rollback"]
+    assert button(ok, wanted=[{u"text": u"ONE MORE"}]) is None
+    doc.table.status = "Success"
     doc.IsFamilyDocument = True
+    assert button(ok, wanted=want) is None
     button(ok)
     print("BUTTON PASSED")
 finally:

@@ -215,8 +215,8 @@ def _see(control, yes):
 
 
 class _Keynotes(D.PocheWindow):
-    def __init__(self, desk, about, target, habits, extra, review, library):
-        self.library = library
+    def __init__(self, desk, about, target, habits, extra, review, library, must):
+        self.library, self.must = library, must
         self.desk, self.target, self.habits, self.extra = desk, target, habits, extra
         self.reviewing, self._busy, self._recoded, self.behind = False, True, False, len(extra(desk))
         width, height = _room()
@@ -719,15 +719,16 @@ class _Keynotes(D.PocheWindow):
         if on:
             words = {K.ADDED: u"New", K.CHANGED: u"Changed", K.REMOVED: u"Removed"}
             mine, more = desk.changes(), self.extra(desk)
-            lines = []
+            lines, names = [], dict((t.code, u"%s  %s" % (t.code, t.text)) for _, t in desk.titles())
             for state, some in ((u"", mine), (u"In the Excel already. ", more)):
                 for c in some:
                     was, now = c.was or (u"", u""), c.now or (u"", u"")
-                    moved = c.kind == K.CHANGED and was[1] != now[1]
-                    lines.append(N.Line(u"diff", c.code, now[0] + (u"\nMoves to %s" % now[1] if moved else u""),
+                    moved = u"\nMoves to %s" if c.kind == K.CHANGED and was[1] != now[1] else u"\nUnder %s" if c.kind == K.ADDED else u""
+                    lines.append(N.Line(u"diff", c.code, now[0] + (moved % names.get(now[1], now[1]) if moved else u""),
                                         state + (words[c.kind] if not state else u"%s in the text file" % words[c.kind]),
                                         was[0] if was[0] != now[0] else u""))
             self.diff_lb.ItemsSource = lines
+            _see(self.text_ck, not self.must)
             self.review_tb.Text = u"Only these notes are written to the %s. Everything else in it stays as it is. A backup is made first." % self.target
             stopped = desk.stopped()
             self.stop_tb.Text = u"Go back and fix these first: %s." % u", ".join(stopped) if stopped else u""
@@ -770,11 +771,12 @@ class _Keynotes(D.PocheWindow):
                                   yes=u"Leave", no=u"Stay", danger=True, eyebrow=u"Keynotes")
 
 
-def show(desk, about, target=u"Excel", habits=(), extra=lambda desk: [], review=False, library=lambda: None):
+def show(desk, about, target=u"Excel", habits=(), extra=lambda desk: [], review=False, library=lambda: None, must=False):
     """(SAVE, also write and reload), (FILES, False) for another file, (SELECT, False), or (None, False). target: what the notes are written to, "Excel" or "text file".
     extra(desk): [Change] the text file needs besides, because the Excel is newer. review: open on what will change.
-    library(): asks which finishes library this project uses. (name, finishes), or None to leave it as it is."""
-    w = _Keynotes(desk, about, target, habits, extra, review, library)
+    library(): asks which finishes library this project uses. (name, finishes), or None to leave it as it is.
+    must: the text file and the reload are part of the save, so there is no box for them."""
+    w = _Keynotes(desk, about, target, habits, extra, review, library, must)
     try:
         w.ShowDialog()
     finally:
