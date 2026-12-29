@@ -205,13 +205,17 @@ def check(run, extra, seq, set_name, ignore=None):
     kept = dict(run)
     kept[u"sheets"] = [dict(s) for s in run[u"sheets"] if mine(s) or not SC.is_working(s[u"number"], pats)]
     res = SC.check(kept, {}, None)
-    hits = set((f[u"model"], f[u"uid"]) for f in res[u"flags"] if f[u"rule"] in DUP_RULES)
+    hits = {}                          # sheet -> True when Sheet Clash calls any of its clashes a Block
+    for f in res[u"flags"]:
+        if f[u"rule"] in DUP_RULES:
+            k = (f[u"model"], f[u"uid"])
+            hits[k] = hits.get(k, False) or f[u"severity"] == u"Block"
     names = dict((m[u"key"], m[u"name"]) for m in run[u"models"])
     for s in sorted([s for s in kept[u"sheets"] if mine(s) and (s[u"model"], s[u"uid"]) in hits],
                     key=lambda s: natural(s[u"number"])):
         others = [o for o in kept[u"sheets"] if o[u"norm"] == s[u"norm"] and
                   (o[u"model"], o[u"uid"]) != (s[u"model"], s[u"uid"])]
-        add(u"number", u"blocked", s[u"number"], s[u"eid"], s[u"name"], u"Also %s." % u"; ".join(
+        add(u"number", u"blocked" if hits[(s[u"model"], s[u"uid"])] else u"attention", s[u"number"], s[u"eid"], s[u"name"], u"Also %s." % u"; ".join(
             u"%s %s in %s" % (o[u"number"], o[u"name"], u"this model" if o[u"model"] == host[u"key"] else names[o[u"model"]])
             for o in others))
     away = [m[u"name"] for m in run[u"models"] if not m.get(u"loaded")]

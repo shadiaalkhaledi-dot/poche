@@ -58,6 +58,11 @@ run["sheets"] += [S.sheet("ZZZ", "Other", model="link"), S.sheet("A1.01.01", "Tw
 assert leads(I.check(run, ex, 3, S.SET), "number") == ["A1.1.01", "A3.1.01"]
 run["models"][0]["print_sets"][S.SET].append(S.u("ZZZ"))
 assert leads(I.check(run, ex, 3, S.SET), "number") == ["A1.1.01", "A3.1.01"]   # the link's ZZZ is still a working sheet
+# how serious a clash is comes from Sheet Clash: a Block here, only a warning between disciplines
+run, ex = fresh()
+assert I.check(run, ex, 3, S.SET)["found"]["number"][0]["level"] == "blocked"
+run["sheets"] += [S.sheet("M%d" % i, "Duct plan", model="link") for i in range(5)]     # the link reads as Mechanical
+assert I.check(run, ex, 3, S.SET)["found"]["number"][0]["level"] == "attention"
 # placeholders never count
 run, ex = fresh()
 ph = S.sheet("A7.1.01", "Later", 3); ph["placeholder"] = True
