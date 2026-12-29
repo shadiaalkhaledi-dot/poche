@@ -34,7 +34,8 @@ NONE = EID(-1)
 class Param(object):
     def __init__(s, name, value, text=None):
         s.Definition, s.value, s.text, s.HasValue = Plain(Name=name), value, text, value is not None
-        s.Id = EID({u"Edited by": "EDITED_BY", u"Workset": "ELEM_PARTITION_PARAM"}.get(name) or next(IDS))
+        s.Id = EID({u"Edited by": "EDITED_BY", u"Workset": "ELEM_PARTITION_PARAM",
+                    u"Type Name": "SYMBOL_NAME_PARAM"}.get(name) or next(IDS))
         s.StorageType = "string" if text is None else "other"
     def AsString(s): return s.value
     def AsDouble(s): return s.value
@@ -100,7 +101,7 @@ class Names(object):
 class Known(object):
     """only names seen in RevitAPI.dll 2025, so a wrong one fails here as it would in Revit"""
     names = ("ALL_MODEL_TYPE_NAME ALL_MODEL_TYPE_MARK ALL_MODEL_TYPE_COMMENTS ALL_MODEL_TYPE_IMAGE ALL_MODEL_DESCRIPTION "
-             "FIRE_RATING EDITED_BY ELEM_PARTITION_PARAM IFC_TYPE_GUID HOST_AREA_COMPUTED CURVE_ELEM_LENGTH WALL_USER_HEIGHT_PARAM").split()
+             "SYMBOL_NAME_PARAM SYMBOL_FAMILY_NAME_PARAM ALL_MODEL_FAMILY_NAME FIRE_RATING EDITED_BY ELEM_PARTITION_PARAM IFC_TYPE_GUID HOST_AREA_COMPUTED CURVE_ELEM_LENGTH WALL_USER_HEIGHT_PARAM").split()
     def __getattr__(s, n):
         if n not in s.names: raise AttributeError(n)
         return n

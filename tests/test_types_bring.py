@@ -78,7 +78,7 @@ def writable(p):
     p.IsReadOnly = False
     return p
 def set_value(p, v):
-    if p.Definition.Name == u"Refuses" and not v: raise Exception("can't be empty")
+    if p.Definition.Name in (u"Refuses", u"Type Name") and not v: raise Exception("can't be empty")
     if p.Definition.Name != u"Sticks" or v: p.value, p.HasValue = v, True
 F.Param.Set = set_value
 def duplicate(t, name):
@@ -86,6 +86,7 @@ def duplicate(t, name):
     text = dict((n, writable(F.Param(w, None))) for n, w in (("FIRE_RATING", u"Fire Rating"), ("ALL_MODEL_TYPE_MARK", u"Type Mark"),
                 ("ALL_MODEL_DESCRIPTION", u"Description"), ("ALL_MODEL_TYPE_COMMENTS", u"Type Comments")))
     own = [writable(F.Param(p.Definition.Name, p.value)) for p in t.Parameters]
+    own.append(writable(F.Param(u"Type Name", name)))
     return type(t)(max(HERE.all) + 1, name, own + list(text.values()), text)
 def set_structure(t, cs):
     if TROUBLE[0] == "make": raise Exception("Revit refused the layers")

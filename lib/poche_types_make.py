@@ -48,7 +48,9 @@ def _structure(t, ids):
 
 def _empty(new):
     """take out the text and the picture that came with the duplicate. Returns [(parameter, its text)] for what Revit kept"""
-    kept, skip = [], R.not_settings()
+    b = DB.BuiltInParameter                            # its own name is a text too, and Revit takes no empty name
+    names = (b.SYMBOL_NAME_PARAM, b.SYMBOL_FAMILY_NAME_PARAM, b.ALL_MODEL_FAMILY_NAME)
+    kept, skip = [], R.not_settings() | set(DB.ElementId(x).ToString() for x in names)
     for p in new.Parameters:
         if p.IsReadOnly or not p.HasValue or p.StorageType != DB.StorageType.String or p.Id.ToString() in skip:
             continue
