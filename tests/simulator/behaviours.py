@@ -4,6 +4,7 @@ Error texts are Revit's own words only where a real run showed them. The rest ar
 
 edits=True means Revit needs an open transaction for it (that part is from the reference)."""
 import copy
+import io
 import math
 import os
 import sys
@@ -310,6 +311,39 @@ rule("get", "Document.PathName", label="assumed")(lambda sim, d: "")
 rule("get", "Document.Title", label="assumed")(lambda sim, d: "Family1")
 rule("get", "Document.IsModifiable", label="reference")(lambda sim, d: bool(sim.open))
 rule("get", "Document.IsReadOnly", label="reference")(lambda sim, d: False)
+rule("get", "Application.FamilyTemplatePath", label="reference")(lambda sim, a: "templates")
+
+
+@rule("call", "Application.NewFamilyDocument", label="reference")
+def _(sim, a, path):
+    if path not in sim.template_files:
+        sim.fail("ArgumentException", "The new family document cannot be created.")
+    sim.behind.append(sim.state)                     # the script works in one file at a time, so one state is enough
+    sim.state = new_state(sim.template_files[path])
+    return sim.make("Document", _text="Family2")
+
+
+@rule("call", "Document.SaveAs", label="reference")
+def _(sim, d, path):
+    if sim.no_save:
+        sim.fail("InvalidOperationException", sim.no_save)
+    if sim.open:
+        sim.fail("InvalidOperationException", "There is an open transaction.")
+    if os.path.exists(path):
+        sim.fail("InvalidOperationException", "The file exists already.")
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(u"a simulated family")
+    sim.saved[path] = sim.state
+
+
+@rule("call", "Document.Close", label="reference")
+def _(sim, d, keep=True):
+    if keep or sim.open or not sim.behind:
+        sim.fail("InvalidOperationException", "This document can't be closed.")
+    sim.state = sim.behind.pop()
+    return True
+
+
 rule("get", "Application.VersionNumber", label="revit")(lambda sim, a: "2025")
 rule("get", "Application.ShortCurveTolerance", label="revit")(lambda sim, a: M.SHORT)
 rule("get", "Document.OwnerFamily", label="reference")(
@@ -1995,7 +2029,12 @@ def _(sim, o, point, symbol, where, *more):
     inner = fam.nested.copy()
     inner.current = s.type_id
     rec = Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={}, visibility=None)
+    if fam.nested.flat and "view" in sim.mirrored_ways:
+        rec.frame = MIRRORED
     return sim.create(rec, fam.name)
+
+
+MIRRORED = ((0, -1), (1, 1), (2, -1))                 # left and right swapped, as seen from above
 
 
 def flat_in_3d(sim, first, *more):
@@ -2027,6 +2066,9 @@ def flat_in_3d(sim, first, *more):
     inner = fam.nested.copy()
     inner.current = s.type_id
     rec = Rec("FamilyInstance", name=s.name, point=list(point._v), type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
+    if sim.state.flat and way in sim.mirrored_ways:
+        rec.frame = MIRRORED
+        return sim.create(rec, fam.name)
     if way in ("level", "point"):                    # it lies on the floor, whatever view it was meant for
         return sim.create(rec, fam.name)
     if sim.own_depth is not None:                    # it goes in the plane of the view, whatever the point says
@@ -2068,7 +2110,7 @@ def _(sim, i):
     return None
 
 
-def place_by_hand(state, family, points, lock=True, type_name=None, levels=None):
+def place_by_hand(state, family, points, lock=True, type_name=None, levels=None, mirrored=False):
     """what a person does with Annotate > Detail Component and Align in the view from the left. points = [(point in mm, the names of the two planes)].
     lock = with both padlocks closed. levels = the number behind its Visibility Settings."""
     fam = [f for f in state.all("Family") if f.name == family][0]
@@ -2082,6 +2124,8 @@ def place_by_hand(state, family, points, lock=True, type_name=None, levels=None)
             rec.settings["GEOM_VISIBILITY_PARAM"] = levels
         if not state.flat:
             rec.frame = ((1, -1), (2, 1), (0, -1))
+        elif mirrored:
+            rec.frame = MIRRORED
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):
             axis = planes[name].axis
@@ -2275,6 +2319,15 @@ def tie_by_hand(state, parameter, parts=None):
     placed = state.all("FamilyInstance")
     for i in range(len(placed)) if parts is None else parts:
         state.assoc[(placed[i].id, ("setting", "ELEM_TYPE_PARAM"))] = state.param_named(parameter).id
+    state.stale = True
+
+
+def link_by_hand(state, links):
+    """what a person does with the small box beside a parameter in Properties. links = [(which placed part from 0, its parameter, ours)]."""
+    placed = state.all("FamilyInstance")
+    for i, inner, ours in links:
+        p = [p for p in placed[i].nested.params.values() if p.name == inner][0]
+        state.assoc[(placed[i].id, ("nested", p.id))] = state.param_named(ours).id
     state.stale = True
 
 

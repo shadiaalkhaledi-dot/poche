@@ -43,14 +43,15 @@ def console():
     return path
 
 
-def reports(recipe, standards, **revit):
-    """the reports of every family of a recipe, from real IronPython. revit = settings of the simulated Revit, see standin.Sim."""
+def reports(recipe, standards, in_one_go=False, **revit):
+    """the reports of every family of a recipe, from real IronPython. revit = settings of the simulated Revit, see standin.Sim.
+    in_one_go = build and save all its small parts once more, as the button's one click does."""
     folder, work = simulate.data_folder(), tempfile.mkdtemp()
     templates = simulate.data()[1]
     job, out = os.path.join(work, "job.json"), os.path.join(work, "out.json")
     try:
         with io.open(job, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"revit": revit, "recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
+            f.write(json.dumps({"set": in_one_go, "revit": revit, "recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
                                 "calls": os.path.join(folder, "revit-2025-calls.json"),
                                 "templates": dict((f["name"], build_family.template_of(templates, standards, f))
                                                   for f in recipe["families"])}))

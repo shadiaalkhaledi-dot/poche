@@ -72,6 +72,10 @@ def why_not(recipe, standards):
     elif recipe["standards"] < standards["version"] and uses_changed(recipe, standards):
         out.append(u"It was written against standards version %s. What it uses has changed in version %s, so it has to be checked again." % (
             recipe["standards"], standards["version"]))
+    most = ((standards.get("model_limits") or {}).get("plane_limit") or {}).get("max")
+    for f in recipe["families"] if most and recipe["standards"] >= 2 else []:          # a rule since version 2
+        if own_planes(f) > most:
+            out.append(u"%s has %d reference planes of its own. The limit is %d: split it into smaller families." % (f["name"], own_planes(f), most))
     now = fingerprint(recipe)
     for key, who in (("tables_approved", u"The yes to the tables"), ("check_stamp", u"The page's check stamp")):
         entry = recipe["approval"].get(key)
@@ -80,6 +84,11 @@ def why_not(recipe, standards):
         elif entry.get("fingerprint") != now:
             out.append(who + u" was for an earlier version. The recipe has changed since.")
     return out
+
+
+def own_planes(family):
+    """how many planes the recipe adds to the template's, as a person sees them in the family."""
+    return sum(len(p.get("pair") or [1]) for p in family["planes"])
 
 
 def uses_changed(recipe, standards):
@@ -136,6 +145,8 @@ def needs(family):
 def not_built_yet(family):
     """parts of the format that the engine can't build. Named before anything is made."""
     out = []
+    if family.get("fixed") or numbers_in([family.get(k) for k in ("solids", "fills", "lines")]):
+        out.append(u"a family drawn with numbers in place of planes")
     if family.get("fills") and family["kind"] == "3d":
         out.append(u"fills in a 3D family")
     if [f for f in family.get("fills", []) for loop in [f["outline"]] + (f.get("holes") or []) if isinstance(loop, dict)]:
@@ -164,6 +175,15 @@ def not_built_yet(family):
     if swaps(family) and given(family):
         out.append(u"a swapped part in a family with a wall opening")
     return out
+
+
+def numbers_in(v, spot=False):
+    """every number that stands where the name of a plane or of a size belongs. A person can't edit a part drawn that way."""
+    if isinstance(v, dict):
+        return [n for k, w in v.items() for n in numbers_in(w, k in ("x", "y", "z", "between", "radius"))]
+    if isinstance(v, (list, tuple)):
+        return [n for w in v for n in numbers_in(w, spot)]
+    return [v] if spot and isinstance(v, (int, float)) else []
 
 
 def axes(family):

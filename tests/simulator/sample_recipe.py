@@ -321,6 +321,31 @@ def round_tube():
     return r
 
 
+def boards():
+    """a 2D board with its thickness and its length, placed twice in a detail. Each has a length of its own: one is typed, and
+    the other is worked out."""
+    r = outlined_drawing()
+    zero, face = "Center (Left/Right)", "Center (Front/Back)"
+    flat = dict((k, r["families"][0][k]) for k in ("kind", "category", "template", "types"))
+    at = lambda name, axis, start, by: {"name": name, "axis": axis, "from": start, "direction": 1, "distance": by}
+    corner = lambda x, y: {"x": x, "y": y}
+    board = dict(flat, name="DET_Sample Board", parameters=[param("Board Thickness"), param("Board Length", instance=True, from_host=True)],
+                 planes=[at("Board_Back", "X", zero, "Board Thickness"), at("Board_Top", "Y", face, "Board Length")], fills=[
+        {"name": "Board", "fill_type": "Sample Tone", "subcategory": "Sample Cut",
+         "outline": [corner(zero, face), corner("Board_Back", face), corner("Board_Back", "Board_Top"), corner(zero, "Board_Top")]}])
+    place = lambda name, x, y, length: {"name": name, "family": board["name"], "type": "Standard", "holds": [
+        {"axis": "X", "how": "lock", "ref": "centre_lr", "plane": x}, {"axis": "Y", "how": "lock", "ref": "centre_fb", "plane": y}],
+        "links": [{"host": length, "nested": "Board Length"}]}
+    detail = dict(flat, name="DET_Sample Boards", parameters=[
+        param("Front Length"), param("Gap"), param("Cavity"), param("Back Length Formula", group="Other", formula="Front Length - 2 * Gap")],
+        planes=[at("Back_Face", "X", zero, "Cavity"), at("Back_Bottom", "Y", face, "Gap")],
+        nested=[place("Front Board", zero, face, "Front Length"), place("Back Board", "Back_Face", "Back_Bottom", "Back Length Formula")])
+    r.update(families=[board, detail], main=detail["name"], sizes={
+        "Board Thickness": size(19, 12, 25), "Board Length": size(200, 100, 400), "Front Length": size(300, 250, 400), "Gap": size(60, 40, 80),
+        "Cavity": size(90, 60, 120)})
+    return r
+
+
 def door():
     """a leaf in a wall. The template brings the wall, its opening and the planes at the opening's sides."""
     leaf = {"name": "DOR_Sample Leaf", "kind": "3d", "category": "Doors", "template": "Metric Generic Model.rft",

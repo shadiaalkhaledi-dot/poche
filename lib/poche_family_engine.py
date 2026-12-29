@@ -210,6 +210,7 @@ class Build(object):
         self.untied_lines = []                       # lines whose Visible setting a person still has to tie
         self.asked_way = set()                       # 2D families whose placement type is written down already
         self.to_place = []                           # 2D parts that no script can place: a person does it, see by_a_person
+        self.to_link = []                            # links that Revit refused a script: a person makes them, {"part", "nested", "host"}
         self.by_person = []                          # names of those that a person has placed since
         self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
         self.late = []                               # sizes that came right only when Revit was asked twice, see came_late()
@@ -1706,10 +1707,8 @@ class Build(object):
             if n.get("on"):
                 held[self.at[n["on"]][0]] = self.at[n["on"]][1]
             goal = [held.get(a, 0.0) for a in R.AXES]                  # a part in a 2D family has no height
-            if n.get("on") or self.family["kind"] == "2d" and not (n.get("links") or n.get("swap")):
-                part = self.attempt(n["name"], lambda: self.place_in_view(n, goal))
-                if part is not None:
-                    self.nested[n["name"]] = (n, part)
+            if n.get("on") or self.family["kind"] == "2d":
+                self.attempt(n["name"], lambda: self.place_in_view(n, goal))
                 continue
             part = self.attempt(n["name"], lambda: self.place(n, goal))
             if part is None:
@@ -1722,8 +1721,8 @@ class Build(object):
                 self.try_choices(n, part)
                 self.item = n["name"]
             for l in n.get("links", []):
-                self.attempt(u"%s, %s" % (n["name"], l["nested"]), lambda: self.link(
-                    part.LookupParameter(l["nested"]), l["host"], u"'%s' inside it" % l["nested"]))
+                self.attempt(u"%s, %s" % (n["name"], l["nested"]), lambda: self.link_part(n, part, l))
+            self.follow_links()
             self.doc.Regenerate()
             self.attempt(u"%s, moved to its planes" % n["name"], lambda: self.move_to(n, part, goal))
             for h in n["holds"]:
@@ -1736,8 +1735,6 @@ class Build(object):
 
     def place(self, n, goal):
         """the nested part, placed by its point. Revit may ask for the level too."""
-        if self.family["kind"] == "2d":
-            return self.place_in_view(n, goal, False)
         symbol, flat_type = self.ready(n), DB.Structure.StructuralType.NonStructural
         try:
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
@@ -1756,10 +1753,10 @@ class Build(object):
             self.doc.Regenerate()
         return symbol
 
-    def place_in_view(self, n, goal, whole=True):
-        """a 2D part in a view of a 3D family or in a 2D family, held to its planes. A way counts only when the part lies in the
-        view and takes its locks, so each is tried whole and undone when it doesn't. None when Revit takes no way: then a person
-        places it. whole=False: only placed, because its links go in before its locks."""
+    def place_in_view(self, n, goal):
+        """a 2D part in a view of a 3D family or in a 2D family, linked and held to its planes. A way counts only when the part lies
+        in the view and takes its locks, so each is tried whole and undone when it doesn't. When Revit takes no way, a person
+        places it. In a 2D family it may not lie mirrored: most parts there have a left and a right, and the tests can't see it."""
         symbol, on, tried = self.ready(n), self.plane.get(n.get("on")), []
         view = self.facing_view(n["on"]) if on else self.plan
         middle = not [h for h in n["holds"] if h["ref"] not in MIDDLE]
@@ -1771,7 +1768,7 @@ class Build(object):
                 if own_mistake(ex):
                     raise
         for how, put in ways_in(self.doc, symbol, self.xyz(goal), view, on, self.plane.get(R.origin_planes(self.family, self.standards).get(u"Z"))):
-            kept, logged, old = len(self.kept), len(self.log), None
+            before, old = [(l, len(l)) for l in (self.kept, self.log, self.to_link, self.learned)], None
             trial = DB.SubTransaction(self.doc)
             trial.Start()
             try:
@@ -1784,40 +1781,48 @@ class Build(object):
                             if h["ref"] not in MIDDLE:
                                 raise
                             self.note(first_line(ex), n["name"])
+                    if not on and turned(part):
+                        raise BuildError(u"It is turned or mirrored there, so its own left is on the wrong side.")
                 else:
                     upright(self.doc, part, view)
                     if mirrored(part, view):
-                        if not middle:
+                        if not (on and middle):
                             raise BuildError(u"It is mirrored there, so its own left is on the wrong side.")
                         self.note(u"It lies mirrored in the view '%s'" % name_of(view), n["name"])
+                self.nested[n["name"]] = (n, part)
                 try:
                     self.check_loaded(n, part)
-                except BuildError as ex:             # an older family is no reason to try another way
+                    for l in n.get("links", []):
+                        self.link_part(n, part, l)
+                except Exception as ex:              # an older family, or a size it doesn't have, is no reason to try another way
                     old = ex
                     raise
-                if whole:
-                    self.move_to(n, part, goal)
-                    self.depth_of(n, part, goal)
-                    for h in n["holds"]:
-                        self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
+                if n.get("links"):
+                    self.follow_links()
+                    self.doc.Regenerate()
+                self.move_to(n, part, goal)
+                self.depth_of(n, part, goal)
+                for h in n["holds"]:
+                    self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
                 trial.Commit()
             except Exception as ex:
                 trial.RollBack()                     # before anything else: the whole build can't be undone while this is open
                 if own_mistake(ex):
                     raise
-                del self.kept[kept:], self.log[logged:]
+                for l, had in before:
+                    del l[had:]
+                self.nested.pop(n["name"], None)
                 self.adrift.discard(n["name"])
                 if old:
                     raise old
                 tried.append([how, first_line(ex)])
                 continue
             self.note(u"2D part, placed " + how + u"".join(u". Refused %s: %s" % (h, words) for h, words in tried), n["name"])
-            return part
+            return
         self.learned += [{"settles": u"whether a script can place a 2D part in a view of a 3D family" if on else u"how a script can place a 2D part in a 2D family",
                           "expected": u"placed", "asked": u"%s, placed %s" % (n["name"], how), "answer": words} for how, words in tried]
-        if not whole:
-            raise BuildError(u"Revit takes no way to place '%s'. The first answer: %s" % (n["name"], tried[0][1]))
         self.to_place.append(self.by_a_person(n, view))
+        self.to_link += [{"part": n["name"], "nested": l["nested"], "host": l["host"]} for l in n.get("links", [])]
         self.item = n["name"]
 
     def by_a_person(self, n, view):
@@ -1899,6 +1904,58 @@ class Build(object):
         if n.get("on"):                              # it shows in no other view
             return self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key, self.facing_view(n["on"]))
         self.lock_ways(h["axis"], h["plane"], self.part_reference(n, part, h), key)
+
+    def link_part(self, n, part, l):
+        """tie a size inside a placed part to a size of this family. A person can do that too, so where Revit refuses a script it
+        becomes a step by hand. Until then the tests type the size into the part themselves, see follow_links."""
+        setting = part.LookupParameter(l["nested"])
+        try:
+            self.link(setting, l["host"], u"'%s' inside it" % l["nested"])
+        except Exception as ex:
+            if own_mistake(ex) or setting is None or setting.IsReadOnly:       # not there, or worked out by a formula: no person can link that
+                raise
+            self.to_link.append({"part": n["name"], "nested": l["nested"], "host": l["host"]})
+            self.learned.append({"settles": u"whether a script can link a size inside a placed part", "expected": u"linked",
+                                 "asked": u"%s inside %s, to %s" % (l["nested"], n["name"], l["host"]), "answer": first_line(ex)})
+
+    def follow_links(self):
+        """type into the parts what their links would give them, as long as a person still has to make those."""
+        for l in [l for l in self.to_link if l["part"] in self.nested]:
+            kind, now, host = self.kinds[l["host"]], self.fm.CurrentType, self.params[l["host"]]
+            value = (now.AsElementId(host) if kind == u"material" else now.AsString(host) or u"" if kind == u"text" else
+                     now.AsDouble(host) if kind in (u"length", u"angle", u"number") else now.AsInteger(host))
+            self.nested[l["part"]][1].LookupParameter(l["nested"]).Set(value)
+
+    def not_linked(self):
+        """the links that a person still has to make: a size of this family changes, and the part doesn't follow. A link whose
+        size never changes in the tests can't be told apart, and counts as made."""
+        self.doc.Regenerate()
+        left = []
+        for l in self.to_link:
+            kind = self.kinds[l["host"]]
+            if kind in NO_NUMBER:
+                continue
+            inner = self.nested[l["part"]][1].LookupParameter(l["nested"])
+            usual, follows = self.read(l["host"]), lambda: abs(self.read(l["host"]) - value_of(inner, kind)) <= NEAR
+            if not follows():
+                left.append(l)
+                continue
+            for case in [c for c in R.cases(self.recipe, self.family) if not c["skipped"]]:
+                trial = DB.SubTransaction(self.doc)
+                trial.Start()
+                try:
+                    self.fm.CurrentType = [t for t in self.fm.Types if name_of(t) == case["type"]][0]
+                    for name in self.set_first([(p["name"], case["set"][p["name"]]) for p in self.family["parameters"]
+                                                if p["name"] in case["set"] and not p.get("locked")]):
+                        self.set(name, case["set"][name])
+                    self.doc.Regenerate()
+                    moved, same = abs(self.read(l["host"]) - usual) > NEAR, follows()
+                finally:
+                    trial.RollBack()
+                if moved:                            # one size that changes it is enough to know
+                    left += [] if same else [l]
+                    break
+        return left
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -2238,6 +2295,9 @@ class Build(object):
                     self.set(name, case["set"][name])
                 if not self.by_hand:
                     self.swap_parts()
+                    if self.to_link:                 # the formulas first: a link may start at one
+                        self.doc.Regenerate()
+                        self.follow_links()
                 self.doc.Regenerate()
                 before = copy.deepcopy(self.held)
                 self.measure(case, row, table)
@@ -2581,7 +2641,7 @@ class Build(object):
         ids, gone = lambda made: dict((n, e.UniqueId) for n, e in made), self.dropped["locks"] if self.dropped else []
         return {"planes": ids(self.plane.items()), "solids": ids((n, x[2]) for n, x in self.solids.items()),
                 "nested": ids((n, x[1]) for n, x in self.nested.items()), "lines": ids((n, x[1]) for n, x in self.lines.items()),
-                "to_place": self.to_place, "untied_lines": self.untied_lines, "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
+                "to_place": self.to_place, "to_link": self.to_link, "untied_lines": self.untied_lines, "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
                 "facts": self.facts(), "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
 
     def facts(self):
@@ -2652,6 +2712,7 @@ class Build(object):
         for s in self.family.get("solids", []):
             self.solids[s["name"]] = (s, R.outline(s, self.recipe["sizes"]), self.doc.GetElement(made["solids"][s["name"]]))
         self.to_place, self.untied_lines = list(made.get("to_place") or []), list(made.get("untied_lines") or [])
+        self.to_link = list(made.get("to_link") or [])
         for n in self.family.get("nested", []):
             if n["name"] in made["nested"]:
                 self.nested[n["name"]] = (n, self.doc.GetElement(made["nested"][n["name"]]))
@@ -2705,6 +2766,8 @@ class Build(object):
             n, part = self.nested[name]
             if name_of(part.Symbol) != n["type"]:
                 out.append(u"%s has the type %s. Pick %s in the Type Selector." % (name, name_of(part.Symbol), n["type"]))
+            if not n.get("on") and turned(part):
+                out.append(u"%s is turned or mirrored. Delete it and place it again as it comes, without turning it." % name)
             front = part.LookupParameter(FRONT)
             if n.get("on") and front is not None and front.AsInteger() != 1:
                 out.append(u"%s isn't drawn in front. Select it and tick %s in its Properties." % (name, FRONT))
@@ -2924,6 +2987,12 @@ def mirrored(part, view):
     return part.GetTransform().BasisX.DotProduct(view.RightDirection) < 0
 
 
+def turned(part):
+    """does a part in a 2D family lie with its own left or bottom on the wrong side?"""
+    ways = part.GetTransform()
+    return ways.BasisX.X < -1e-6 or ways.BasisY.Y < -1e-6
+
+
 def switch_levels(doc, p, want):
     """tick only the wanted detail levels in the number behind Visibility Settings: [(number set, number read)]. Revit answered -1
     with one level taken off by ticking all three (2026-12-26), so a negative number is never set. A second try starts from
@@ -2992,7 +3061,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
             off = b.test_again(gone)
             after["faults"] = after["faults"] + off if off else rest     # locks that went and are not missed are no fault
             b.cases = before + [after] if after["faults"] else before
-            if not failed(b) and (R.swaps(b.family) or b.to_place):
+            if not failed(b) and (R.swaps(b.family) or b.to_place or b.to_link):
                 b.start(13, u"writing down what was made, for the check")
                 by_hand, made = b.to_tie(), b.made()
     except Exception as ex:
@@ -3016,7 +3085,9 @@ def check(doc, recipe, standards, name, made, where=u"revit", when=u"", versions
             listen(change, b.said, b.names)
         gone, rest = b.take_over(made)
         loose = b.untied()
-        if not loose and not b.to_place:
+        if not b.to_place:
+            b.to_link = b.not_linked()
+        if not loose and not b.to_place and (b.wrong_settings() or not b.to_link):       # a part that lies wrong comes before its links
             b.check_open(gone, rest)
         if b.stopped:
             raise Refusals(u"%d things were refused. The first: %s" % (len(b.stopped), b.stopped[0]["error"]))
@@ -3058,7 +3129,8 @@ def report_on(b, broke, where, name, when, versions, about, by_hand):
     r = report.make_report(where, name, when, versions, broke, b.refused + b.stopped if b else [], b.log if b else [],
                            b.cases if b else [], recipe=about, locks=[b.held[l["id"]] for l in b.lock_table()]
                            if b and b.held else [], by_hand=by_hand, late=b.late if b else [],
-                           to_place=b.to_place if b and not broke and not failed(b) else [])
+                           to_place=b.to_place if b and not broke and not failed(b) else [],
+                           to_link=b.to_link if b and not broke and not failed(b) else [])
     r["placed"] = b.by_person if b else []
     r["revit_said"] = b.said if b else []
     r["dropped"] = b.dropped if b else None

@@ -29,7 +29,7 @@ def hand_step(r, selected):
         if selected:
             lines = [lines[0] + u" Poch\u00e9 did that for you. If nothing is blue, do it yourself."] + lines[1:]
         out += numbered(title, lines)
-    first = u"".join(numbered(title, lines) for title, lines in report.place_step(r))
+    first = u"".join(numbered(title, lines) for title, lines in report.place_step(r) + report.link_step(r))
     return first + out + u"".join(numbered(title, lines) for title, lines in report.look_step(r))
 
 
@@ -92,11 +92,26 @@ def wrong(r):
     return out
 
 
+def set_page(out, recipe, headline, steps):
+    """the page after a click that built all the small parts: what to do now, then a closed line for each part."""
+    rows = out["rows"]
+    faults = [u"%s: %s" % (r["family"], r["why"]) for r in rows if r["why"]] + list(out["problems"])
+    parts = [ui.header(u"Families", u"%s, the parts" % (recipe.get("detail") or recipe["id"]), headline),
+             ui.stats([(u"%d of %d" % (len([r for r in rows if r["saved"]]), len(rows)), u"Parts saved", None)]),
+             card(u"What went wrong", u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u"",
+             card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps)))]
+    lines = [(u"%s: %s" % (r["family"], u"saved" if r["saved"] else u"not saved"),
+              report.as_text(r["done"]["report"]).split(u"\n") if r["done"] else [r["why"]]) for r in rows]
+    parts.append(u'<div class="dt-label">Each part &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (
+        u"".join(fold(i, t, text) for i, (t, text) in enumerate(lines))))
+    return u'<div class="dt-page">%s</div>' % u"".join(parts)
+
+
 def page(r, name, headline, steps, problems=(), selected=False):
     """the html of the whole page. steps and headline come from poche_family_run.summary."""
     tested = [c for c in r["cases"] if not c.get("skipped")]
     out = [ui.header(u"Families", name, headline),
-           ui.stats([(u"1 step left" if r.get("by_hand") or r.get("to_place") or r.get("look") else r["result"], u"Result", None),
+           ui.stats([(u"1 step left" if r.get("by_hand") or r.get("to_place") or r.get("to_link") or r.get("look") else r["result"], u"Result", None),
                      (u"%d of %d" % (len([c for c in tested if not c.get("faults")]), len(tested)) if tested else u"None yet", u"Test sizes passed", None)]), hand_step(r, selected)]
     faults = wrong(r) + list(problems)
     broke = r["break"] or [c for c in r["cases"] if c.get("faults")]

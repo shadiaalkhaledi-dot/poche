@@ -6,29 +6,36 @@ every test size and saves a report. The work is in lib/poche_family_engine.py; i
 calls it makes and where they were checked. This file only asks, starts it and shows what happened.
 
 It builds only what was approved: the yes to the tables and the page's check stamp must both be for exactly
-this recipe. It never loads or saves a family: nested families are loaded, and the result is saved, by hand.
+this recipe. It never loads a family. Nested families are loaded, and a family that is built in the open file is saved, by hand.
 
 A family with a part that swaps takes two clicks. After the first one a person ties the parts to their parameter, which no
 script can do. The second one finds the same family open and offers to check it, without building anything. So does a family with
 a 2D part that Revit lets no script place.
+
+A recipe of several small parts offers to build them all in one go. Each gets a new file of its own, and what passed is saved in
+one folder. A person loads them from there: see lib/poche_family_set.py.
 """
 __title__ = "Build\nFamily"
 __doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save.")
 
+import io
 import os
 
-from pyrevit import DB, forms, revit, script
+from pyrevit import DB, HOST_APP, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
 import poche_family_listen as listen
 import poche_family_page as page
 import poche_family_recipe as R
+import poche_family_report as report
 import poche_family_run as run
+import poche_family_set as parts
 import poche_ui as ui
 
 SEC = "families"                                     # Verdigris
 TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 TRY_SWAP = True                                      # the trial before a family with parts, when a second one is loaded
+ALL = u"all the small parts"
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -53,10 +60,78 @@ def show(done, recipe, name):
     if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
                                   yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
                                   eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+
+
+def find_templates(names):
+    """{template name: path}. The first time a person picks each one, and that is remembered on this computer."""
+    path, known = os.path.join(home, "templates.json"), {}
+    if os.path.isfile(path):
         try:
-            os.startfile(os.path.dirname(done["file"]))
-        except Exception as ex:
-            stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (os.path.dirname(done["file"]), ex))
+            known = R.load(path)
+        except (IOError, OSError, ValueError):       # damaged: ask again
+            known = {}
+    out = {}
+    for name in names:
+        if not os.path.isfile(known.get(name) or u""):
+            D.notice(u"Pick the template once", u"Pick %s in the next window, the same one you use for File > New > Family. "
+                     u"Poch\u00e9 remembers it." % name, eyebrow=u"Families", section=SEC, ok=u"Pick it")
+            known[name] = forms.pick_file(files_filter=u"Family template (*.rft)|*.rft", init_dir=HOST_APP.app.FamilyTemplatePath)
+            if not known[name]:
+                script.exit()
+        out[name] = known[name]
+    try:
+        if not os.path.isdir(home):
+            os.makedirs(home)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(report.as_json(known))
+    except (IOError, OSError):                       # only a memory: next time it asks again
+        pass
+    return out
+
+
+def build_parts(recipe, standards, small):
+    """every small part in one go, each in a new file. Parts built before can be left out."""
+    before, left = parts.built_before(os.path.join(home, "reports"), recipe), {}
+    if before and D.confirm(u"Leave out what you have built already?", u"%d of these parts passed before, at the same test sizes. Leave them out if you saved them." % len(before),
+                            yes=u"Leave them out", no=u"Build all", detail=u"\n".join(u"%s, built %s" % (n, before[n]["when"]) for n in sorted(before)),
+                            eyebrow=u"Families", section=SEC):
+        small = [f for f in small if f["name"] not in before]
+        for n in before:
+            place = os.path.join(home, "built", before[n]["folder"]) if before[n]["folder"] else None
+            left[n] = place if place and os.path.isdir(place) else None
+        if not small:
+            stop(u"Nothing left to build", u"All the small parts are built already. Load them in a new family, then pick the family that holds them.",
+                 u"\n".join(parts.load_too(left)))
+    try:
+        sizes = sum(len(R.cases(recipe, R.family_of(recipe, f["name"]))) for f in small)
+    except (KeyError, R.RecipeError) as ex:
+        stop(u"This file can't be built", u"Something in the recipe doesn't add up. Tell the family page.", u"%s" % ex)
+    folder = parts.new_folder(os.path.join(home, "built"), u"%s v%s" % (recipe["id"], recipe["version"]))
+    if not D.confirm(u"Build %d parts?" % len(small), u"Poch\u00e9 builds each part in a new file of its own, tries its test sizes, and saves "
+                     u"the ones that pass in one folder. What you have open is not touched. Revit is busy until it is done.", yes=u"Build them",
+                     detail=u"\n".join([f["name"] for f in small] + [u"", u"Test sizes %d" % sizes, u"Folder     %s" % folder]),
+                     eyebrow=u"Families", section=SEC):
+        script.exit()
+    templates = find_templates(sorted(set(f["template"] for f in small)))
+    done = parts.build(HOST_APP.app, recipe, standards, templates, folder, os.path.join(home, "reports"), u"Poche button", listen=listen.listen,
+                       leave_out=list(left))
+    headline, steps = parts.summary(done, recipe, left)
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(page.set_page(done, recipe, headline, steps))
+    if done["file"] and D.confirm(u"The report is saved", headline + u"\n\nThe page behind this window says what to do now.",
+                                  yes=u"Open its folder", no=u"Close", detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])),
+                                  eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+    script.exit()
+
+
+def open_folder(path):
+    try:
+        os.startfile(path)
+    except Exception as ex:
+        stop(u"The folder didn't open", u"Open it by hand. The report is there.", u"%s\n%s" % (path, ex))
 
 
 def select(ids):
@@ -75,12 +150,13 @@ note = run.built_here(doc, notes) if open_family else None
 if note:
     swap = u" and ".join(p["name"] for p in R.swaps(R.family_of(note["recipe"], note["name"])))
     by_hand = u" and ".join(p["part"] for p in note["made"].get("to_place") or [])
+    linked = u" and ".join(sorted(set(l["part"] for l in note["made"].get("to_link") or [])))
     choice = D.choose(u"Check %s?" % note["name"], [
         (u"check", u"Check this family", u"Tries every test size%s. Nothing is changed" % (
             u", with %s doing the swapping" % swap if swap else u"")),
         (u"build", u"Build another family", u"Open a new, empty family for it first")],
         eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once %s." % (
-            note["when"], u" and ".join(([u"you have placed " + by_hand] if by_hand else []) + ([u"its parts are tied to " + swap] if swap else []))))
+            note["when"], u" and ".join(([u"you have placed " + by_hand] if by_hand else []) + ([u"you have linked " + linked] if linked else []) + ([u"its parts are tied to " + swap] if swap else []))))
     if choice is None:
         script.exit()
     if choice == u"check":
@@ -118,7 +194,9 @@ if reasons:
 # ---- 2. which family, and is the right template open ------------------------------
 families = recipe["families"]
 loaded = [name_of(f) for f in DB.FilteredElementCollector(doc).OfClass(DB.Family)] if open_family else []
-rows = []
+rows, small = [], parts.small_parts(recipe)
+if len(small) > 1:
+    rows.append((ALL, u"All %d small parts in one go" % len(small), u"Each in a new file of its own, saved in one folder"))
 for i, f in enumerate(families):
     missing = [n for n in run.needs(f) if n not in loaded]
     rows.append((f["name"], u"%d. %s" % (i + 1, f["name"]),
@@ -128,6 +206,8 @@ name = rows[0][0] if len(rows) == 1 else D.choose(
     u"Which family?", rows, eyebrow=u"Families", section=SEC, message=u"Build them in this order. Each one goes inside the next.")
 if name is None:
     script.exit()
+if name == ALL:
+    build_parts(recipe, standards, small)
 family = R.family_of(recipe, name)
 if not open_family:
     stop(u"Open a new family first", u"Use File > New > Family and pick the template below. Then click Build Family again.",

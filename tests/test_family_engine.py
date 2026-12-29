@@ -40,6 +40,9 @@ assert len(R.why_not(dict(ready, example=True), standards)) == 1
 assert len(R.why_not(ready, dict(standards, version=2))) == 1
 assert len(R.why_not({"format": "something else"}, standards)) == 1
 
+bare = copy.deepcopy(bracket)
+bare["solids"][0]["x"] = [0, 12.5]
+assert ["numbers in place of planes" in str(R.not_built_yet(f)) for f in (bracket, panel, bare, dict(bracket, fixed=True))] == [False, False, True, True]
 assert R.reads("if(Fin Width Fits, Fin Width, 2 * Width)", ["Width", "Fin Width", "Fin Width Fits"]) == [
     "Fin Width", "Fin Width Fits", "Width"]
 assert [p["name"] for p in R.formulas(bracket)] == ["Centre Formula", "Arm Height Formula"]
@@ -131,8 +134,8 @@ MISTAKES = [
      "Plane Bracket 2_Centre is at"),
     ("a nested part without its height lock", 'for h in n["holds"]:\n                key', 'for h in n["holds"][:2]:\n                key',
      "FAIL", "Bracket 2/Z NOT HELD to its plane"),
-    ("a nested size not linked", 'lambda: self.link(\n                    part.LookupParameter(l["nested"])',
-     'lambda: l["nested"] == "Plate Height" or self.link(\n                    part.LookupParameter(l["nested"])', "FAIL", "Plate Height inside Bracket 1 is"),
+    ("a nested size not linked", 'lambda: self.link_part(n, part, l)',
+     'lambda: l["nested"] == "Plate Height" or self.link_part(n, part, l)', "FAIL", "Plate Height inside Bracket 1 is"),
     ("a nested part locked before it is moved", "DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))", "pass",
      "BROKE", "not lined up"),
     ("visibility not linked", "self.link_visible(solid, s)", "pass", "FAIL", "Arm is shown. It should be hidden."),
@@ -635,8 +638,10 @@ plain = json.loads(json.dumps(drawing))
 del plain["families"][1]["nested"][0]["links"]
 
 
-def draw_part(recipe, ways=None):
+def draw_part(recipe, ways=None, more=None):
     def prepare(sim):
+        if more:
+            more(sim)
         if ways is not None:
             sim.flat_in_flat, sim.flat_ways = True, ways
     return build_family.build(recipe, standards, drawing["main"], (("DET_Sample Square", square),), prepare=prepare)[0]
@@ -645,12 +650,27 @@ for one in (plain, drawing):                         # without links and with th
         r = draw_part(one, ways)
         assert fine(r) and not r["refused"] and not r["to_place"] and [m for m in r["log"] if how in m["what"]], report.as_text(r)
         assert [q["answer"] for q in r["learned"] if q["asked"] == "the placement type of DET_Sample Square"] == ["ViewBased"], r["learned"]
+# a way that lays it mirrored is no way: the tests see only where its middle is
+for one in (plain, drawing):
+    turn = lambda *ways: lambda sim: setattr(sim, "mirrored_ways", ways)
+    r = draw_part(one, ("sketch", "point"), turn("sketch"))
+    assert fine(r) and not r["to_place"] and [m for m in r["log"] if "placed at a point. Refused" in m["what"] and "It is mirrored there" in m["what"]], report.as_text(r)
+    r = draw_part(one, ("view",), turn("view"))
+    assert fine(r) and [p["part"] for p in r["to_place"]] == ["Tube"] and "It is turned or mirrored there" in report.as_text(r), report.as_text(r)
+    assert len(r["to_link"]) == len(one["families"][1]["nested"][0].get("links", [])), r["to_link"]
+# a lock that Revit refuses is a reason to try the next way too, also when the part is linked
+only = []
+r = draw_part(drawing, ("sketch", "point"), lambda sim: setattr(sim, "deny", lambda m, a: "No." if m.endswith("NewAlignment") and "inst" in (
+    a[1]._ref[0], a[2]._ref[0]) and (only.append(1) or len(only) < 3) else None))
+assert fine(r) and not r["to_place"] and not r["to_link"] and "No." in str([m["what"] for m in r["log"]]) and len(r["locks"]) == 15, report.as_text(r)
 r = draw_part(plain, ())                             # no way at all: the rest is built, and a person places it
 steps = str(report.place_step(r))
 assert r["result"] == "INCOMPLETE" and [p["part"] for p in r["to_place"]] == ["Tube"] and "takes no way" not in report.as_text(r), report.as_text(r)
 assert "Click Create > Detail Component and pick DET_Sample Square, type Standard" in steps and "Work Plane" not in steps and "Foreground" not in steps, steps
-r = draw_part(drawing, ())                           # with links it can't be left to a person yet
-assert r["result"] == "BROKE" and "Revit takes no way to place 'Tube'. The first answer: Family cannot be placed" in report.as_text(r), report.as_text(r)
+r = draw_part(drawing, ())                           # with links a person makes those too
+steps = str(report.place_step(r) + report.link_step(r))
+assert fine(r) and r["result"] == "INCOMPLETE" and r["to_link"] == [{"part": "Tube", "nested": "Square Size", "host": "Tube Size"}], report.as_text(r)
+assert "at the right end of the row Square Size, pick Tube Size and click OK" in steps and "Link one size by hand" in steps, steps
 print("2D PART IN A 2D FAMILY PASSED")
 
 
@@ -1213,13 +1233,13 @@ second["families"][0]["parameters"].insert(0, sample_recipe.param("Plate Extra",
 second = build_family.build(second, standards, "GEN_Second Bracket")[1]
 
 
-def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None, spoil=u""):
+def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None, spoil=u"", category="Generic Models"):
     """(everything poche_family_run gives, the simulated Revit). With a sim from before it is the second click: check().
     spoil = lines that run first, to break something in the engine."""
     calls, templates = simulate.data()
     first = sim is None
     if first:
-        sim = hosts.new_sim(calls, templates["Generic Models"], "pyrevit", loaded)
+        sim = hosts.new_sim(calls, templates[category], "pyrevit", loaded)
         if prepare:
             prepare(sim)
     work = folder or tempfile.mkdtemp()
@@ -1236,6 +1256,61 @@ def button_run(recipe, name, loaded, prepare=None, folder=None, sim=None, spoil=
     finally:
         if not folder:
             shutil.rmtree(work)
+
+
+# ---- 6b2. one part placed twice, each with its own length, in a 2D family. Revit takes the links, or a person makes them
+def parts_twice():
+    zero, face = "Center (Left/Right)", "Center (Front/Back)"
+    boards = sample_recipe.boards()
+    board = build_family.build(boards, standards, "DET_Sample Board")[1]
+    r = build_family.build(boards, standards, boards["main"], (("DET_Sample Board", board),))[0]
+    assert fine(r) and not r["refused"] and not r["to_link"] and len(r["locks"]) == 4 and all(l["held"] == len(r["cases"]) for l in r["locks"]), report.as_text(r)
+    lengths = set((c["numbers"]["link:Front Board:Board Length"], c["numbers"]["link:Back Board:Board Length"]) for c in r["cases"])
+    assert (300, 180) in lengths and len(set(a for a, _ in lengths)) == 3 and len(set(b for _, b in lengths)) > 3, lengths
+    refuse = lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith("AssociateElementParameterToFamilyParameter") and args[0]._key[0] == "nested" else None)
+    folder = tempfile.mkdtemp()
+    try:
+        done, sim = button_run(boards, boards["main"], (("DET_Sample Board", board),), refuse, folder, category="Detail Items")
+        first, said = done["report"], poche_family_run.summary(done, boards, boards["main"])
+        assert fine(first) and first["result"] == "INCOMPLETE" and [l["part"] for l in first["to_link"]] == ["Front Board", "Back Board"], report.as_text(first)
+        assert "One step is left" in said[0] and "Link 2 sizes by hand" in poche_family_page.page(first, "DET", *said), said
+        assert [c["numbers"] for c in first["cases"]] == [c["numbers"] for c in r["cases"]], "the tests typed the same lengths"
+        again = lambda: button_run(boards, boards["main"], (), None, folder, sim)[0]["report"]
+        left = again()
+        assert [l["part"] for l in left["to_link"]] == ["Front Board", "Back Board"] and not left["cases"] and not left["break"], report.as_text(left)
+        behaviours.link_by_hand(sim.state, [(0, "Board Length", "Front Length")])
+        left = again()
+        assert [l["part"] for l in left["to_link"]] == ["Back Board"], report.as_text(left)
+        behaviours.link_by_hand(sim.state, [(1, "Board Length", "Back Length Formula")])
+        left = again()
+        assert fine(left) and not left["to_link"] and [c["numbers"] for c in left["cases"]] == [c["numbers"] for c in r["cases"]], report.as_text(left)
+    finally:
+        shutil.rmtree(folder)
+    # and no way to place it at all: a person places both, links them, and the second click finds them
+    def nothing(sim):
+        sim.flat_in_flat, sim.flat_ways = True, ()
+    folder = tempfile.mkdtemp()
+    try:
+        done, sim = button_run(boards, boards["main"], (("DET_Sample Board", board),), nothing, folder, category="Detail Items")
+        first = done["report"]
+        assert fine(first) and len(first["to_place"]) == len(first["to_link"]) == 2, report.as_text(first)
+        places = [((0, 0, 0), (zero, face)), ((90, 60, 0), ("Back_Face", "Back_Bottom"))]
+        behaviours.place_by_hand(sim.state, "DET_Sample Board", places, mirrored=True)
+        left = again()
+        assert "Front Board is turned or mirrored. Delete it and place it again" in report.as_text(left), report.as_text(left)
+        for e in sim.state.all("FamilyInstance"):        # placed again, the right way round
+            del e.frame
+        left = again()
+        assert not left["to_place"] and len(left["to_link"]) == 2 and not left["cases"], report.as_text(left)
+        behaviours.link_by_hand(sim.state, [(0, "Board Length", "Front Length"), (1, "Board Length", "Back Length Formula")])
+        left = again()
+        assert fine(left) and left["cases"] and left["placed"] == ["Front Board", "Back Board"], report.as_text(left)
+    finally:
+        shutil.rmtree(folder)
+    print("ONE PART TWICE PASSED")
+
+
+parts_twice()
 
 
 def swap_run(loaded, prepare=None):
@@ -1505,6 +1580,9 @@ if in_ironpython.console():
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
         assert not theirs["said"][0] and all(q["answer"] == q["expected"] for q in theirs["learned"]), theirs["learned"]
         assert len([q for q in theirs["learned"] if "be swapped" in q["settles"]]) == (18 if name == panel["name"] else 0), name
+    twice = sample_recipe.boards()
+    for (which, mine), theirs in zip(build_family.build_all(twice, standards), in_ironpython.reports(twice, standards, in_one_go=True)):
+        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and fine(theirs), which
     one, two = in_ironpython.reports(swapping, standards)[2], None
     two = one["second"]
     for r in (one, two):
@@ -1567,6 +1645,9 @@ def in_revit(recipe, name):
 rules = R.load(build_family.STANDARDS)
 for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
     path, work = os.path.join(folder, f), tempfile.mkdtemp()
+    if [x for x in R.load(path)["families"] if R.own_planes(x) > 20]:
+        print("PROJECT RECIPE CLOSED, TOO MANY PLANES: " + f)
+        continue
     try:
         out = os.path.join(work, "cases.json")
         subprocess.run(["node", checker, path, "--cases", out], stdout=subprocess.PIPE, check=True)
