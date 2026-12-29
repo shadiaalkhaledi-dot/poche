@@ -26,6 +26,7 @@ import poche_family_recipe as R
 import poche_family_report as report
 import poche_family_run as run
 import standin
+import walls
 
 clr.AddReference("ipy")
 from Autodesk.Revit import Exceptions
@@ -49,6 +50,9 @@ with open(job["button"], "rb") as f:
 reports, finished, notes = [], [], job["folder"] + "/check"
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(job["templates"][family["name"]])
+    entry = job["standards"]["templates"][family["template"]]
+    if walls.is_based(entry):
+        walls.put_wall(state, entry=entry)
     inside = [x for x in finished if x[0] in R.needs(family)]
     for name, nested in inside:
         behaviours.load_family(state, name, nested)
