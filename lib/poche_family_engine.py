@@ -66,7 +66,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"20"
+VERSION = u"21"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time

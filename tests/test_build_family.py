@@ -137,6 +137,8 @@ try:
         if result.error and not isinstance(result.error, Leave) and not page:      # a page = the button reached its end
             raise result.error
         assert not left, "these answers were never asked for: %s" % left
+        if "shared" in answers:                      # that page has no report
+            return shown, "".join(page), [], sim.state
         saved = os.path.join(home, "exchange", "families", "reports")
         assert opened == [saved][:len(page)] and len(reports) == len(page) and all(saved in r for r in reports), (opened, reports)
         return shown, "".join(page), sorted(os.listdir(saved)) if os.path.isdir(saved) else [], sim.state
@@ -156,7 +158,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 14, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 16 and "It is held by a typed size on a dimension that was locked before it got its label: it is at 50, the size reads 50 (as expected)" in page, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -533,6 +535,49 @@ try:
     assert len(told) == 1 and "picture" not in told[0] and "parts_report" not in told[0]
     shown = press_set([0, boards, True] + picks[:1], {}, prepare=lambda sim: sim.template_files.clear())[0]
     assert shown[-1][0] == "The new family didn't open" and "File > New > Family" in shown[-1][1], shown
+    # the saved 2D parts made shared. One that Revit won't save is named, and stays as it was
+    stay = {}
+    press_set([0, all_of_them, True] + picks, stay)
+    built = os.path.join(stay["home"], "exchange", "families", "built", label)
+    flat = [f["name"] for f in many["families"][:3] if f["kind"] == "2d"]
+    is_shared = lambda: [n for n in names[:3] if next(f for f in stay["sim"].saved[os.path.join(built, n + ".rfa")].all("Family") if f.owner).settings.get("FAMILY_SHARED") == 1]
+    assert is_shared() == [] and len(flat) == 2
+    shown, page, _, _, _ = press_set(["pick", os.path.join(stay["home"], "Downloads", "m.json"), "shared", True], stay)
+    assert shown[-1][0] == "Make 2 saved parts shared?" and "2 of 2 parts are shared." in page and is_shared() == sorted(flat, key=names.index), (page, is_shared())
+    assert "Open %s, the one you saved." % boards in page and sorted(os.listdir(built)) == sorted(n + ".rfa" for n in names[:3]), page
+    assert sorted(os.listdir(os.path.join(stay["home"], "exchange", "families", "backups", label))) == sorted(n + ".0001.rfa" for n in flat)
+    page = press_set([0, "shared", True], stay)[1]
+    assert page.count("was shared already") == 2 and not stay["sim"].behind, page
+    stay["sim"].saved.pop(os.path.join(built, flat[0] + ".rfa"))
+    page = press_set([0, "shared", True], stay)[1]
+    assert "1 of 2 parts are shared." in page and flat[0] + ".rfa was left as it is: The file could not be found." in page, page
+    # a part that a person has open is left alone: by its file however that is spelled, by its name, or because Revit hands it back
+    part = os.path.join(built, flat[1] + ".rfa")
+    for f in stay["sim"].saved[part].all("Family"):
+        f.settings.pop("FAMILY_SHARED", None)
+    elsewhere = os.path.join(stay["home"], "a way round")
+    os.symlink(built, elsewhere)
+    for title, at in ((flat[1] + ".rfa", part), (flat[1], ""), (flat[1].upper() + ".rfa", ""), ("Another title", os.path.join(built, ".", flat[1] + ".rfa")),
+                      ("Another title", os.path.join(built, "..", label, flat[1].upper() + ".RFA")), ("Not told", os.path.join(elsewhere, "..", "a way round", flat[1] + ".rfa"))):
+        page = press_set([0, "shared", True], stay, prepare=lambda sim: sim.also_open.update({title: at}))[1]
+        assert flat[1] + ".rfa is open in Revit. Save and close it" in page and not any(f.settings.get("FAMILY_SHARED") for f in stay["sim"].saved[part].all("Family") if f.owner), (title, at, page)
+    import types
+    sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit")})
+    sys.modules["Autodesk.Revit"].DB = None
+    import poche_family_share as sharing
+    for m in ("Autodesk", "Autodesk.Revit", "poche_family_share"):
+        del sys.modules[m]
+    class Held(object):                              # Revit gives the open one back, and nothing in its name or path said so
+        Title, PathName = "Something else", "Z:\\mapped\\other.rfa"
+        def Equals(self, other):
+            return self is other
+    held = Held()
+    class App(object):
+        Documents = [held]
+        def OpenDocumentFile(self, path):
+            return held
+    assert sharing.share(App(), [part]) == [{"path": part, "said": sharing.OPEN, "ok": False}], "a tick, a save or a close would have raised"
+    print("SHARED PARTS PASSED")
     # Revit refuses that line: it is told, and the family passes all the same
     for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):
         def no_line(sim, way=way):
@@ -698,6 +743,9 @@ try:
     TEMPLATES["no wall"] = plain
     page = press([0, "DOR_Sample Door", True], template="no wall", **given)[1]
     assert "Not built." in page and "'Inside' was not found" in page and "Nothing in the family was changed." in page, page[:2000]
+    # that question goes wrong: it is told, and the family is built all the same
+    page = press([0, panel["name"], True], [(bracket["name"], build_family.build(recipe, standards, bracket["name"])[1])], prepare=lambda sim: setattr(sim, "deny", lambda m, a: "Not that." if m == "ElementTransformUtils.MoveElement" and sim.state.elements[a[1]._id].cls == "ReferencePlane" else None))[1]
+    assert "Revit said: Not that." in page and "test sizes passed" in page, page
     print("BUTTON PASSED")
 
     # ---- 3. the Dynamo graph: the same engine, and the same numbers as the button's

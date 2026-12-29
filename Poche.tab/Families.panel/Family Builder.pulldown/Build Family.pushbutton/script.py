@@ -38,6 +38,7 @@ import poche_family_record as known
 import poche_family_report as report
 import poche_family_run as run
 import poche_family_set as parts
+import poche_family_share as sharing
 import poche_family_start as start
 import poche_family_wall as wall
 import poche_outside as outside
@@ -47,6 +48,7 @@ SEC = "families"                                     # Verdigris
 TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 TRY_SWAP = True                                      # the trial before a family with parts, when a second one is loaded
 ALL = u"all the small parts"
+SHARE = u"shared"                                    # tick Shared in the 2D parts that are saved
 WALL = u"wall"                                       # the trial in an empty wall based family
 SHOWN = 6                                            # how many files the first window lists
 
@@ -195,6 +197,22 @@ def open_new(recipe, family, missing, rows):
          u"It is empty and ready. Click Build Family again to build it.", u"\n".join(lines) or path)
 
 
+def make_shared(recipe, files):
+    """tick Shared in the saved 2D parts, so a project can keynote each one."""
+    if not D.confirm(u"Make %d saved parts shared?" % len(files), u"Then a project can keynote each part by itself. Poch\u00e9 opens each file, ticks Shared and saves it. "
+                     u"You load them into the bigger family by hand. A shared part can't go back to not shared under the same name.",
+                     yes=u"Make them shared", detail=u"\n".join(files), eyebrow=u"Families", section=SEC):
+        script.exit()
+    rows = sharing.share(HOST_APP.app, files)
+    tidy()                                           # saving left a backup of each
+    names = [os.path.splitext(os.path.basename(f))[0] for f in files]
+    holders = [f["name"] for f in recipe["families"] if [n for n in run.needs(f) if n in names]]
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(page.share_page(recipe, rows, sharing.steps(rows, holders)))
+    script.exit()
+
+
 def try_wall():
     """the trial with an opening in the wall of this empty family."""
     if not D.confirm(u"Try an opening in this wall?", u"Poch\u00e9 cuts an opening, moves it and makes the wall thicker, then undoes all of it. "
@@ -295,10 +313,16 @@ for i, f in enumerate(families):
                  so_far.get(f["name"], u"") + (
                      u"Load %s into this family first" % u" and ".join(missing) if missing and open_family else
                      u"Ready to build" if open_family else u"Poch\u00e9 opens a new family for it")))
+flat = [f["name"] for f in small if f["kind"] == "2d"]
+to_share = [r["file"] for r in stand if r["family"] in flat and r.get("saved")] if len(small) > 1 else []
+if to_share:
+    rows.append((SHARE, u"Make the saved 2D parts shared", u"So a project can keynote each part. %d are saved" % len(to_share)))
 name = rows[0][0] if len(rows) == 1 else D.choose(
     u"Which family?", rows, eyebrow=u"Families", section=SEC, message=u"Build them in this order. Each one goes inside the next.")
 if name is None:
     script.exit()
+if name == SHARE:
+    make_shared(recipe, to_share)
 if name == ALL:
     build_parts(recipe, standards, small)
 family = R.family_of(recipe, name)

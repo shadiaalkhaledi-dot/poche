@@ -32,8 +32,12 @@ QUESTIONS = (                                        # (what it settles, first s
 )
 
 
-def ask(doc, say):
-    """([{"settles", "asked", "expected", "answer"}], undone). The answer is a number, or Revit's own words."""
+TICK = u"whether a size can be kept from dragging without ticking Lock by hand"
+KEPT = ((u"a typed size", False, 10), (u"a typed size on a dimension that was locked before it got its label", True, 0))
+
+
+def ask(doc, say, dragging=False):
+    """([{"settles", "asked", "expected", "answer"}], undone). The answer is a number, or Revit's own words. dragging = ask about KEPT too."""
     out, undone = [], True
     whole = DB.Transaction(doc, "Poche: test questions")
     try:
@@ -42,6 +46,10 @@ def ask(doc, say):
             asked = u"%s with A = %g mm, B = %g mm" % (formula.replace(u"Poche Test ", u""), a, b)
             say(u"question: " + asked)
             out.append({"settles": settles, "asked": asked, "expected": expected, "answer": one(doc, a, b, formula)})
+        for asked, locked, goes in KEPT if dragging else ():
+            say(u"question: dragging a plane held by " + asked)
+            out.append({"settles": TICK, "asked": u"a plane at 50 mm is moved 10 mm. It is held by " + asked,
+                        "expected": u"it is at %d, the size reads %d" % (50 + goes, 50 + goes), "answer": dragged(doc, locked)})
     except Exception as ex:
         out.append({"settles": u"the test questions", "asked": u"all of them", "expected": None, "answer": first_line(ex)})
     finally:
@@ -63,6 +71,39 @@ def one(doc, a, b, formula):
         answer = fm.AddParameter("Poche Test Answer", DB.GroupTypeId.Geometry, DB.SpecTypeId.Int.Integer, False)
         fm.SetFormula(answer, formula)
         return fm.CurrentType.AsInteger(answer)
+    except Exception as ex:
+        return first_line(ex)
+    finally:
+        trial.RollBack()
+
+
+def dragged(doc, locked):
+    """a plane with a dimension to another one, moved by a script as a hand would drag it."""
+    fm, make, trial = doc.FamilyManager, doc.FamilyCreate, DB.SubTransaction(doc)
+    trial.Start()
+    try:
+        if fm.CurrentType is None:
+            fm.NewType("Poche Test")
+        view = [v for v in DB.FilteredElementCollector(doc).OfClass(DB.View) if v.ViewType == DB.ViewType.FloorPlan and not v.IsTemplate][0]
+        a, b = [make.NewReferencePlane(DB.XYZ(x / MM, -100 / MM, 0), DB.XYZ(x / MM, 100 / MM, 0), DB.XYZ.BasisZ, view) for x in (1000.0, 1050.0)]
+        refs = DB.ReferenceArray()
+        refs.Append(a.GetReference())
+        refs.Append(b.GetReference())
+        a.Pinned = True
+        line = make.NewDimension(view, DB.Line.CreateBound(DB.XYZ(1000 / MM, 50 / MM, 0), DB.XYZ(1050 / MM, 50 / MM, 0)), refs)
+        size = fm.AddParameter("Poche Test Size", DB.GroupTypeId.Geometry, DB.SpecTypeId.Length, False)
+        fm.Set(size, 50 / MM)
+        if locked:
+            line.IsLocked = True
+        line.FamilyLabel = size
+        doc.Regenerate()
+        said = u""
+        try:
+            DB.ElementTransformUtils.MoveElement(doc, b.Id, DB.XYZ(10 / MM, 0, 0))
+            doc.Regenerate()
+        except Exception as ex:                      # refused is as good as staying where it is
+            said = u" Revit said: " + first_line(ex)
+        return u"it is at %g, the size reads %g" % (round(b.BubbleEnd.X * MM - 1000, 2), round(fm.CurrentType.AsDouble(size) * MM, 2)) + said
     except Exception as ex:
         return first_line(ex)
     finally:
