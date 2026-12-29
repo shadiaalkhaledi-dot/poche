@@ -129,14 +129,14 @@ def said(recipe, version, result=u"PASS", when="2026-12-26 23:44", whole=None, s
 RECORD = {u"GEN_Fin": said(u"glass-fin", 11, whole=u"sha256:" + A * 8, sizes=(112, 112)), u"GEN_Clamp": said(u"glass-fin-clamps", 4),
           u"DET_Base": said(u"timber-door-base", 8, when="2026-12-28 23:15"), u"DET_Leaf": said(u"timber-door-base", 8, when="2026-12-28 23:09", whole=A),
           u"DET_Bolt": said(u"bolt-button-head", 1, u"INCOMPLETE", left=False), u"DET_Tie": said(u"glass-fin", 11, u"INCOMPLETE", left=True),
-          u"DET_Jamb": said(u"timber-door-jamb", 3, u"FAIL", sizes=(3, 9))}
+          u"Opening trial": said(u"trial", 1, u"INCOMPLETE"), u"DET_Jamb": said(u"timber-door-jamb", 3, u"FAIL", sizes=(3, 9))}
 PROJECT = {u"GEN_Fin": {"line": u"glass-fin v10 " + B, "placed": 24}, u"GEN_Clamp": {"line": None, "placed": 1}, u"GEN_Old": {"line": None, "placed": 2},
            u"DET_Leaf": {"line": u"timber-door-header v7 " + A, "placed": 3}}
 rows = L.rows(RECORD, files, PROJECT, [BUILT])
 by = dict((r.name, r) for r in rows)
 assert dict((n, r.state) for n, r in by.items()) == {
     u"GEN_Fin": u"Older in this %s", u"GEN_Clamp": u"Passed and saved", u"DET_Base": u"Passed, older file saved", u"DET_Leaf": u"Passed and saved",
-    u"DET_Bolt": u"Passed, not saved yet", u"DET_Tie": u"One step left", u"DET_Jamb": u"Didn't pass", u"GEN_Old": u"Not made with Poch\u00e9",
+    u"DET_Bolt": u"Passed, file not found", u"DET_Tie": u"One step left", u"DET_Jamb": u"Didn't pass", u"GEN_Old": u"Not made with Poch\u00e9",
     u"GEN_Kept": u"No test report here"}
 assert dict((n, r.here) for n, r in by.items() if r.here) == {u"GEN_Fin": u"older", u"GEN_Clamp": u"unknown", u"GEN_Old": u"unknown", u"DET_Leaf": u"same"}
 assert by[u"GEN_Fin"].file["path"].endswith(os.path.join(u"mine", u"GEN_Fin.rfa")) and by[u"GEN_Fin"].version == 11 and by[u"GEN_Kept"].version == 2
@@ -254,7 +254,7 @@ def model(family=False):
     return S(IsFamilyDocument=family, GetElement=lambda i: i, families=[Family(u"GEN_Fin", u"glass-fin v10 " + B, 5), Family(u"Desk", None, 900)])
 
 
-started, picked, asked = [], [os.path.join(work, u"more")], []
+started, picked = [], [os.path.join(work, u"more")]
 sys.modules["pyrevit"].DB = S(FilteredElementCollector=filtered, FamilyInstanceFilter=lambda doc, i: i, Family=Family, StorageType=S(String="String"))
 sys.modules["pyrevit"].script = S(exit=lambda: 1 / 0)
 sys.modules["pyrevit"].forms.pick_folder = lambda title=None: picked.pop(0)
@@ -263,10 +263,25 @@ system.Environment = S(GetFolderPath=lambda x: os.path.join(work, u"docs"), Spec
 sys.modules["System.IO"] = S(File=S(GetAttributes=lambda p: 0x20))
 sys.modules["clr"] = S(AddReference=lambda name: None)
 sys.modules["System.Diagnostics"] = S(Process=S(Start=lambda *a: started.append(a)))
-fake = types.ModuleType("poche_family_record")
-fake.record = lambda reports, places: asked.append((reports, places)) or {
-    u"GEN_Fin": said(u"glass-fin", 11, whole=A), u"DET_Sim": said(u"glass-fin", 11, where=u"simulator")}
-sys.modules["poche_family_record"] = fake
+import json                           # noqa: E402
+import poche_family_record as record  # noqa: E402
+
+
+def report(name, recipe, version, line, where=u"revit", result=u"PASS"):
+    r = {"format": u"dlg-report/1", "job": name, "where": where, "result": result, "when": u"2026-12-26 23:44", "versions": {"engine": u"20"}, "refused": [],
+         "cases": [{"name": u"A", "faults": []}, {"name": u"B", "faults": [], "skipped": u"why"}],
+         "recipe": {"id": recipe, "version": version, "family": name, "part": u"sha256:p", "whole": u"sha256:" + line * 8}}
+    path = os.path.join(home, "families", "reports", u"%s v%d %s.json" % (name, version, where))
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(u"" + json.dumps(r))
+
+
+report(u"GEN_Fin", u"glass-fin", 11, A)
+report(u"GEN_Fin", u"glass-fin", 12, B, u"simulator")       # only Revit counts
+looked, real = [], record.files_in
+record.files_in = lambda places: looked.append(places) or real(places)
 
 
 def run(doc):
@@ -277,6 +292,7 @@ def run(doc):
 
 def first(w):
     assert [r.name for r in w.rows] == [u"GEN_Fin", u"DET_Leaf"], [r.name for r in w.rows]
+    assert w.rows[0].version == 11 and w.rows[0].state == u"Older in this %s" and w.fact_t_1.Text == u"Passed, 1 size, 26 Dec 2026"
     assert w.rows[0].here == u"older" and w.rows[0].there["placed"] == 5
     T.click(w.folder_b)
 
@@ -289,7 +305,7 @@ def second(w):
 T.SCRIPT += [first, second]
 run(model())
 assert started == [(u"explorer.exe", u'/select,"%s"' % os.path.join(work, u"docs", u"GEN_Fin.rfa"))]
-assert asked[0][0] == os.path.join(home, "families", "reports") and len(asked[0][1]) == 2
+assert looked[0] == [os.path.join(home, "families", n) for n in ("built", "main")]       # never the whole of Documents
 T.SCRIPT.append(lambda w: (None if w.kind == u"family" else 1 / 0, T.click(w.close_b)))
 run(model(True))
 T.SCRIPT.append(lambda w: (None if w.kind is None else 1 / 0, T.click(w.close_b)))

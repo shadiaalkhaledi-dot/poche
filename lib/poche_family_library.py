@@ -24,6 +24,7 @@ BACKUP = re.compile(r"\.\d{4}\.rfa$", re.I)          # Revit's own older copies:
 ALL, HERE, OLDER, UNSAVED = u"all", u"here", u"older", u"unsaved"
 OK, LOOK, STOP, NONE = u"ok", u"check", u"stop", u""  # the dots, as in the Keynotes window
 OTHER = u"Other families"
+TRIAL = u"trial"                                     # the report of a trial in an empty family, which was undone: no family
 DEEP, MOST = 4, 1500                                 # folders inside folders, and files, so a wrong folder can't hang Revit
 
 
@@ -120,6 +121,10 @@ class Row(object):
         for f in self.files:
             if f["line"] and (f["line"][2] == whole if whole else f["line"][:2] == (self.said["recipe"], self.said["version"])):
                 return f, False
+        if self.said.get("saved"):                   # the record is sure: the click saved it, or a person did after the test
+            for f in self.files:
+                if not f["line"] and self.said.get("file") and os.path.normcase(f["path"]) == os.path.normcase(self.said["file"]):
+                    return f, False
         tested = clock(self.said.get("when"))
         for f in self.files:
             if not f["line"] and tested is not None and f["when"] >= tested:
@@ -149,7 +154,7 @@ class Row(object):
         if not self.passed:
             return (LOOK, u"One step left") if self.said["result"] == u"INCOMPLETE" else (STOP, u"Didn't pass")
         if not self.file:
-            return STOP, u"Passed, not saved yet"
+            return STOP, u"Passed, file not found"
         return (LOOK, u"Passed, older file saved") if self.behind else (OK, u"Passed and saved")
 
     def picture(self):
@@ -173,6 +178,7 @@ def of_poche(places):
 
 def rows(record, files, project=None, built=()):
     """[Row], sorted by group and name. built = the folders where Build Family saves small parts by itself."""
+    record = dict((n, r) for n, r in record.items() if r["recipe"] != TRIAL)
     inside, out = of_poche(built), []
     for name in set(record) | set(files):
         own = files.get(name) or []

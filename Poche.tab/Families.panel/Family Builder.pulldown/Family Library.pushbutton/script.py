@@ -30,7 +30,7 @@ SEC = "families"
 CLOUD = 0x1000 | 0x400000                            # a file that is only in OneDrive: offline, or fetched when it is read
 doc = revit.doc
 home = os.path.join(ui.exchange_dir(__file__), "families")
-built, reports, kept = os.path.join(home, "built"), os.path.join(home, "reports"), os.path.join(home, "library folders.txt")
+built, begun, reports, kept = [os.path.join(home, n) for n in ("built", "main", "reports", "library folders.txt")]
 
 
 def documents():
@@ -66,10 +66,9 @@ def in_model(names):
 
 
 def read():
-    places = [(built, True), (documents(), False)] + [(f, True) for f in L.folders(kept)]
+    places = [(built, True), (begun, True), (documents(), False)] + [(f, True) for f in L.folders(kept)]
     paths = L.find(places)
-    said = record.record(reports, sorted(set(os.path.dirname(p) for p in paths)))
-    said = dict((n, r) for n, r in said.items() if r.get("where", u"revit") == u"revit")
+    said = record.record(reports, [built, begun])    # only Poché's own two: it looks in every folder inside, and Documents can be huge
     files = L.look(paths, local)
     return L.rows(said, files, in_model(set(said) | set(files)), [built])
 

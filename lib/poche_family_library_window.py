@@ -165,7 +165,7 @@ class _Library(D.PocheWindow):
         text = self.search_tb.Text or u""
         _see(self.hint_tb, not text)
         kept = L.shown(self.rows, self.what, text)
-        names = {L.ALL: u"All", L.HERE: u"In this %s" % self.kind, L.OLDER: u"Older here", L.UNSAVED: u"Not saved"}
+        names = {L.ALL: u"All", L.HERE: u"In this %s" % self.kind, L.OLDER: u"Older here", L.UNSAVED: u"File missing"}
         for button, what in self._chips():
             button.Content = u"%s %d" % (names[what], len(L.shown(self.rows, what)))
             button.Tag = u"on" if what == self.what else u""
