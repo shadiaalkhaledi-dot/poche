@@ -126,6 +126,13 @@ STYLES = u"""
       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/></Trigger>
     </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
+<Style x:Key="Clear" TargetType="ScrollBar">
+  <Setter Property="Width" Value="12"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Border Background="#EAE5DC" CornerRadius="6"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template>
+      <ControlTemplate TargetType="Thumb"><Border Background="#8A8E95" CornerRadius="4" Margin="2"/></ControlTemplate>
+    </Thumb.Template></Thumb></Track.Thumb></Track></Border></ControlTemplate></Setter.Value></Setter>
+</Style>
 <Style x:Key="Thin" TargetType="ScrollBar">
   <Setter Property="Width" Value="10"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
@@ -148,7 +155,7 @@ CHROME = u"""<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/present
   <Border Margin="22" Background="#F7F6F3" CornerRadius="14" BorderBrush="#E2DCD2" BorderThickness="1">
     <Border.Effect><DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.20" Color="#1B2430"/></Border.Effect>
     <Grid>
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="@BODYROW@"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Grid x:Name="drag_area" Background="Transparent" Margin="28,22,16,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <StackPanel>
@@ -168,7 +175,7 @@ CHROME = u"""<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/present
         </StackPanel>
         <Button x:Name="close_b" Grid.Column="1" Style="{StaticResource Close}" VerticalAlignment="Top" Margin="8,-4,0,0"/>
       </Grid>
-      <Border Grid.Row="1" Padding="28,18,28,22">@BODY@</Border>
+      <Border Grid.Row="1" Padding="@BODYPAD@">@BODY@</Border>
       <Border Grid.Row="2" Background="#F0EDE7" CornerRadius="0,0,14,14" BorderBrush="#E6E0D7" BorderThickness="0,1,0,0"
               Padding="28,14,22,14" Visibility="@FOOTVIS@">
         <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -182,19 +189,26 @@ CHROME = u"""<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/present
 </Window>"""
 
 
+# A long body scrolls between the header and the buttons, which stay in sight. The bar has the room beside the content.
+SCROLL = (u'<ScrollViewer x:Name="scroll_sv" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" '
+          u'Padding="0,0,16,0"><ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource Clear}"/></ScrollViewer.Resources>'
+          u'%s</ScrollViewer>')
+
+
 def _accent(section):
     return ui.MATERIALS.get(section, section if (section or u"").startswith(u"#") else ui.MATERIALS["sheets"])
 
 
 def build_xaml(title, body, buttons=(), message=None, eyebrow=u"Print Sets", section="sheets",
-               width=560, links=u"", foot=u""):
-    """buttons: [(name, label, kind)]  kind: primary | secondary | danger"""
+               width=560, links=u"", foot=u"", scroll=False):
+    """buttons: [(name, label, kind)]  kind: primary | secondary | danger. scroll = the body may be longer than the screen."""
     styles = {u"primary": u"Primary", u"secondary": u"Secondary", u"danger": u"Danger"}
     btn = u"".join(u'<Button x:Name="%s" Content="%s" Style="{StaticResource %s}"/>'
                    % (n, esc(l), styles.get(k, u"Secondary")) for n, l, k in buttons)
     acc = _accent(section)
     x = CHROME
-    for k, v in ((u"@STYLES@", STYLES), (u"@BODY@", body), (u"@BUTTONS@", btn), (u"@LINKS@", links),
+    for k, v in ((u"@STYLES@", STYLES), (u"@BODYROW@", u"*" if scroll else u"Auto"),
+                 (u"@BODYPAD@", u"28,18,12,22" if scroll else u"28,18,28,22"), (u"@BODY@", SCROLL.replace(u"%s", body) if scroll else body), (u"@BUTTONS@", btn), (u"@LINKS@", links),
                  (u"@WTITLE@", esc(u"Poché · " + title)), (u"@WIDTH@", u"%d" % (width + 44)),
                  (u"@EYEBROW@", esc(spaced(u"Poché  ·  " + eyebrow))), (u"@TITLE@", esc(title)),
                  (u"@MESSAGE@", esc(message or u"")), (u"@MSGVIS@", u"Visible" if message else u"Collapsed"),
@@ -209,10 +223,20 @@ class PocheWindow(forms.WPFWindow):
 
     def __init__(self, title, body, buttons=(), **kw):
         forms.WPFWindow.__init__(self, build_xaml(title, body, buttons, **kw), literal_string=True)
+        if kw.get("scroll"):
+            self._fit_screen()
         self.result = None
         self.close_b.Click += self._cancel
         self.drag_area.MouseLeftButtonDown += self._drag
         self.KeyDown += self._key
+
+    def _fit_screen(self):
+        """never higher than the screen, less the taskbar. In the same units as the window, so a scaled screen counts too."""
+        try:
+            from System.Windows import SystemParameters
+            self.MaxHeight = min(900, max(320, SystemParameters.WorkArea.Height))
+        except Exception:
+            self.MaxHeight = 640
 
     def _drag(self, sender, args):
         try:
@@ -244,7 +268,7 @@ class PocheWindow(forms.WPFWindow):
 
 # ---- choose: option cards -----------------------------------------------------------
 class _Choose(PocheWindow):
-    def __init__(self, title, options, **kw):
+    def __init__(self, title, options, start=None, **kw):
         cards = []
         self.keys = []
         for i, o in enumerate(options):
@@ -260,20 +284,25 @@ class _Choose(PocheWindow):
               u'Margin="0,0,0,14"><TextBlock Text="%s" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" '
               u'Foreground="#5D6168" TextWrapping="Wrap"/></Border>' % esc(detail)) if detail else u""
         body = u'<StackPanel>%s%s</StackPanel>' % (dx, u"".join(cards))
-        PocheWindow.__init__(self, title, body, **kw)
+        PocheWindow.__init__(self, title, body, scroll=True, **kw)
         for i in range(len(options)):
             getattr(self, "opt_%d" % i).Click += self._pick
         if options:
-            self.opt_0.Focus()
+            self.first = getattr(self, "opt_%d" % (self.keys.index(start) if start in self.keys else 0))
+            self.first.Focus()
+            self.Loaded += self._show_first
+
+    def _show_first(self, sender, args):
+        self.first.BringIntoView()
 
     def _pick(self, sender, args):
         self.done(self.keys[int(sender.Tag)])
 
 
-def choose(title, options, message=None, detail=None, eyebrow=u"Print Sets", section="sheets", width=560, foot=u""):
-    """options: ["text", ...] or [(key, title, subtitle), ...]. Returns key, or None if closed."""
+def choose(title, options, message=None, detail=None, eyebrow=u"Print Sets", section="sheets", width=560, foot=u"", start=None):
+    """options: ["text", ...] or [(key, title, subtitle), ...]. Returns key, or None if closed. start = the key to begin at."""
     w = _Choose(title, options, message=message, detail=detail, eyebrow=eyebrow, section=section, width=width,
-                foot=foot)
+                foot=foot, start=start)
     w.ShowDialog()
     return w.result
 
@@ -284,7 +313,7 @@ class _Message(PocheWindow):
         body = (u'<Border Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" CornerRadius="8" Padding="12,9">'
                 u'<TextBlock Text="%s" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="#5D6168" '
                 u'TextWrapping="Wrap"/></Border>' % esc(detail)) if detail else u'<Border Height="0"/>'
-        PocheWindow.__init__(self, title, body, buttons, **kw)
+        PocheWindow.__init__(self, title, body, buttons, scroll=True, **kw)
         self.ok_b.Click += lambda s, a: self.done(True)
         no = self.FindName("no_b")
         if no is not None:

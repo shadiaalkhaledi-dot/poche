@@ -50,6 +50,9 @@ class Count(list):
         return len(self)
 
 
+FOCUS, VIEW = [], []
+
+
 class El(object):
     def __init__(self, node):
         self.node = node
@@ -78,7 +81,10 @@ class El(object):
         self.TextChanged.fire(self, None)
 
     def Focus(self):
-        pass
+        FOCUS[:] = [self]
+
+    def BringIntoView(self):
+        VIEW[:] = [self]
 
     def SelectAll(self):
         self.SelectionStart, self.SelectionLength = 0, len(self._text)
@@ -160,7 +166,7 @@ class WPFWindow(object):
                     el.Items = [El(i) for i in n if i.tag.endswith("ListBoxItem")]
                 self._named[name] = el
                 setattr(self, name, el)
-        self.KeyDown = Event()
+        self.KeyDown, self.Loaded = Event(), Event()
         self.closed = False
 
     def FindName(self, n):
@@ -174,6 +180,7 @@ class WPFWindow(object):
 
     def ShowDialog(self):
         SHOWN.append(self)
+        self.Loaded.fire(self, None)
         SCRIPT.pop(0)(self)
         return True
 
@@ -187,6 +194,7 @@ sys.modules["pyrevit"], sys.modules["pyrevit.forms"] = pyrevit, forms
 system = types.ModuleType("System")
 sw = types.ModuleType("System.Windows")
 sw.Visibility = Vis
+sw.SystemParameters = types.SimpleNamespace(WorkArea=types.SimpleNamespace(Width=1280, Height=680))
 swi = types.ModuleType("System.Windows.Input")
 swi.Key = Key
 swt = types.ModuleType("System.Windows.Threading")
@@ -227,6 +235,33 @@ SCRIPT.append(lambda w: press(w, Key.Escape))
 assert D.choose(u"T", [u"a", u"b"]) is None
 SCRIPT.append(lambda w: click(w.close_b))
 assert D.choose(u"T & <x>", [u"a"], detail=u"C:\\path\\file.xlsx") is None
+
+
+def scrolls(w, inside, outside):
+    """the long part is in the scroll, the header and the buttons are not, and the window is no higher than the screen."""
+    root = ET.fromstring(w.xaml.encode("utf-8"))
+    box = [n for n in root.iter() if n.get(X + "Name") == "scroll_sv"][0]
+    there = set(n.get(X + "Name") for n in box.iter())
+    assert set(inside) <= there and not set(outside) & there and box.get("VerticalScrollBarVisibility") == "Auto", there
+    rows = [n for n in root.iter() if n.tag.endswith("Grid.RowDefinitions")][0]
+    return [r.get("Height") for r in rows] == ["Auto", "*", "Auto"] and w.MaxHeight
+
+
+many = [(u"f%d" % i, u"%d. A family" % i, u"Ready to build") for i in range(22)]
+SCRIPT.append(lambda w: click(w.opt_21))
+assert D.choose(u"Which family?", many) == u"f21" and VIEW == [SHOWN[-1].opt_0] == FOCUS
+assert scrolls(SHOWN[-1], ["opt_0", "opt_21"], ["title_tb", "close_b"]) == 680
+SCRIPT.append(lambda w: click(w.close_b))
+assert D.choose(u"Which family?", many, start=u"f17") is None and VIEW == [SHOWN[-1].opt_17] == FOCUS
+SCRIPT.append(lambda w: click(w.close_b))
+assert D.choose(u"Which family?", many, start=u"not there") is None and VIEW == [SHOWN[-1].opt_0]
+area = sw.SystemParameters.WorkArea
+for high, limit in ((1400, 900), (100, 320)):
+    area.Height = high
+    SCRIPT.append(lambda w: click(w.close_b))
+    D.choose(u"T", many)
+    assert SHOWN[-1].MaxHeight == limit
+area.Height = 680
 print("CHOOSE PASSED")
 
 # ---- notice / confirm ---------------------------------------------------------------
@@ -236,6 +271,12 @@ SCRIPT.append(lambda w: click(w.no_b))
 assert D.confirm(u"Remove?", u"m", danger=True) is False
 SCRIPT.append(lambda w: press(w, Key.Enter))
 assert D.confirm(u"Remove?", u"m") is True
+long = u"\n".join(u"Part %d %s & more" % (i, u"100%s") for i in range(60))
+SCRIPT.append(lambda w: click(w.ok_b))
+assert D.confirm(u"Load these", u"m", detail=long) is True and scrolls(SHOWN[-1], [], ["title_tb", "close_b", "ok_b", "no_b"]) == 680
+SCRIPT.append(lambda w: click(w.ok_b))
+D.notice(u"It is open", u"m", detail=long)
+assert scrolls(SHOWN[-1], [], ["title_tb", "message_tb", "close_b", "ok_b"]) == 680 and u"Part 59 100%s &amp; more" in SHOWN[-1].xaml
 print("NOTICE/CONFIRM PASSED")
 
 # ---- wait: ends by itself, by the limit, by hand, by an error. The timer is off after each ----

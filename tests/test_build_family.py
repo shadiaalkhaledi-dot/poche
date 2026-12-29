@@ -95,6 +95,7 @@ try:
         def choose(title, options, **k):
             window(title, **k)
             shown[-1] += (options,)
+            stay["start"] = k.get("start")           # the card it begins at
             return left.pop(0)
 
         def confirm(title, message, **k):
@@ -330,6 +331,7 @@ try:
     picks = [os.path.join(work, "templates", t) for t in sorted(set(f["template"] for f in many["families"]))]
     stay = {}
     shown, page, made, sets, sim = press_set([0, all_of_them, True] + picks, stay)
+    assert stay["start"] == shown[1][3][0][0], "nothing is built yet: it begins at the small parts"
     assert shown[1][3][0][1] == "All 3 small parts in one go" and [s[0] for s in shown[2:]] == ["Build 3 parts?"] + ["Pick the template once"] * len(picks), shown
     label = "%s v%s" % (many["id"], many["version"])
     assert made == {label: [n + ".rfa" for n in sorted(names[:3])]}, made
@@ -427,6 +429,7 @@ try:
         put(os.path.join(home, "built", label), n, "a backup")
     stay["newer"] = False
     shown = press_set([0, boards, True], stay)[0]
+    assert stay["start"] == boards, "the parts are saved: it begins at the family that holds them"
     assert "newer" not in shown[0][1] and shown[1][3][1][2].startswith("Passed and saved, 2") and shown[1][3][4][2].startswith("Load "), shown[1][3]
     assert shown[-1][0] == boards + " is open" and names[0] in shown[-1][2] and os.path.join(home, "built", label) in shown[-1][2], shown[-1]
     assert sorted(os.listdir(os.path.join(home, "built", label))) == sorted([n + ".rfa" for n in names[:3]] + ["Not one of ours.0001.rfa"])
@@ -439,6 +442,7 @@ try:
         behaviours.load_family(sim.state, n, sim.saved[os.path.join(home, "built", label, n + ".rfa")])
     shown, page, _, _, _ = press_set([0, boards, True], stay)
     assert "Click Save. It has its name already, in " + os.path.dirname(main) in page or "click Save. It has its name already, in " + os.path.dirname(main) in page, page
+    assert stay["start"] == boards, "it begins at the family that is open"
     assert "In it too: a picture of the open view and the report of the small parts." in page and "Where this recipe stands: 4 of 4 built" in page, page
     assert "Check that you saved " + boards in page, page
     path = [os.path.join(home, "reports", n) for n in os.listdir(os.path.join(home, "reports")) if n.startswith(boards) and n.endswith(".json")][0]
