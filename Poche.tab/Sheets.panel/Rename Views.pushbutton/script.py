@@ -248,7 +248,7 @@ except Exception as e:
 # remember this model's prefixes for next time
 memory[model_key] = dict((c, p) for c, p in prefixes.items() if p)
 try:
-    cfg.set_option("rename_views_prefixes", json.dumps(memory))
+    cfg.set_option("rename_views_prefixes", VN.as_json(memory))
     script.save_config()
 except Exception:
     pass

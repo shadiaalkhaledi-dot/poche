@@ -43,6 +43,16 @@ def model_path(doc):
     return doc.PathName or doc.Title
 
 
+def host_name(doc, path=None):
+    """The open model's name, never the local copy's, which ends in the person's user name."""
+    path = path or model_path(doc)
+    if not path.startswith(u"cloud:"):
+        return os.path.splitext(os.path.basename(path))[0] or doc.Title
+    user = os.environ.get("USERNAME") or u""
+    title = doc.Title
+    return title[:-len(user) - 1] if user and title.lower().endswith(u"_" + user.lower()) else title
+
+
 def model_key(path):
     return (path or u"").replace(u"\\", u"/").lower()
 
@@ -128,9 +138,7 @@ def read_run(doc, label=u"", revit_version=u""):
            u"label": label or u"", u"revit": revit_version, u"models": [], u"sheets": []}
     started = time.time()
     hp = model_path(doc)
-    # the central model's file name, not the local copy's title (which ends in the user's name)
-    hname = doc.Title if hp.startswith(u"cloud:") else (os.path.splitext(os.path.basename(hp))[0] or doc.Title)
-    host = {u"key": model_key(hp), u"name": hname, u"path": hp, u"is_host": True, u"loaded": True,
+    host = {u"key": model_key(hp), u"name": host_name(doc, hp), u"path": hp, u"is_host": True, u"loaded": True,
             u"link_type": u"", u"modified": _modified(doc.PathName)}
     run[u"models"].append(host)
     run[u"sheets"].extend(read_doc(doc, host))
@@ -159,7 +167,7 @@ def read_run(doc, label=u"", revit_version=u""):
         if key in seen:                # the same file loaded twice: one model
             continue
         seen.add(key)
-        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path))[0]) or name_of(lt)
+        name = (ldoc.Title if ldoc is not None else os.path.splitext(os.path.basename(path or name_of(lt)))[0]) or name_of(lt)
         m = {u"key": key, u"name": name, u"path": path, u"is_host": False, u"loaded": ldoc is not None,
              u"link_type": name_of(lt), u"nested": bool(nested), u"modified": _modified(path)}
         run[u"models"].append(m)

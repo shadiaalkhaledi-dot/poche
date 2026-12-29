@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Keynotes and the open model: the file it is linked to, where every keynote is tagged, and the reload.
+"""Keynotes and the open model: the file it is linked to, where every keynote is used, and the reload.
 
 API (Revit API 25.5):
   KeynoteTable.GetKeynoteTable, KeyBasedTreeEntryTable.Reload / LoadFrom (both need a transaction),
@@ -8,13 +8,16 @@ API (Revit API 25.5):
   ExternalFileReference.GetAbsolutePath, ExternalResourceReference.InSessionPath / CreateLocalResource,
   ExternalResourceTypes.BuiltInExternalResourceTypes.KeynoteTable, ExternalResourceLoadStatus ... db-e.md
   ModelPathUtils.ConvertModelPathToUserVisiblePath / ConvertUserVisiblePathToModelPath ............ db-m.md
-  BuiltInParameter.KEY_VALUE, BuiltInCategory.OST_KeynoteTags ..................................... db-b-c.md
+  BuiltInParameter.KEY_VALUE / KEYNOTE_PARAM, BuiltInCategory.OST_KeynoteTags ..................... db-b-c.md
+  UIDocument.ActiveView, Selection.SetElementIds, UIDocument.ShowElements .......................... ui.md
   IndependentTag.TagText .......................................................................... db-g-i.md
   Viewport.SheetId / ViewId, View.ViewType / GetPrimaryViewId, ViewSheet.SheetNumber .............. db-u-v.md
 """
 import os
 
 from pyrevit import DB
+
+import poche_keynotes as K
 
 KINDS = {"FloorPlan": u"Plan", "EngineeringPlan": u"Plan", "AreaPlan": u"Plan", "CeilingPlan": u"Ceiling plan",
          "Elevation": u"Elevation", "Section": u"Section", "Detail": u"Detail", "DraftingView": u"Detail",
@@ -44,9 +47,20 @@ def linked_file(doc):
     return None
 
 
-def tags(doc, codes):
-    """{code: [tag]} for every keynote tag in the model. A tag is [(kind of view, sheet number or empty)]."""
-    sheets, known = {}, {}
+class Found(object):
+    """where this model uses the keynotes. Reading it changes nothing."""
+    def __init__(self):
+        self.uses = {}              # {code: [tag]}, a tag is [(kind of view, sheet number or empty)]. u"": tags without a code
+        self.ids = {}               # {code: [the tags' ids]}
+        self.types = {}             # {code: how many types and materials hold it}
+        self.unread = 0             # tags whose code could not be read
+
+
+def used(doc, notes):
+    """Found for every keynote tag, type and material in the model. notes: {code: note} of the project's list."""
+    out, sheets, known, by_text = Found(), {}, {}, {}
+    for code in notes:
+        by_text.setdefault(K.plain(notes[code]), []).append(code)
     for port in DB.FilteredElementCollector(doc).OfClass(DB.Viewport):
         sheet, view = doc.GetElement(port.SheetId), doc.GetElement(port.ViewId)
         if sheet is None or view is None:
@@ -55,11 +69,11 @@ def tags(doc, codes):
         first = view.GetPrimaryViewId()                              # a dependent view shows its first view's tags
         if first is not None and first != DB.ElementId.InvalidElementId:
             sheets.setdefault(first.ToString(), set()).add(sheet.SheetNumber)
-    out = {}
     for tag in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_KeynoteTags) \
             .WhereElementIsNotElementType():
-        code = _code(tag, codes)
-        if not code:
+        code = _code(tag, notes, by_text)
+        if code is None:
+            out.unread += 1
             continue
         key = tag.OwnerViewId.ToString()
         if key not in known:
@@ -67,20 +81,49 @@ def tags(doc, codes):
             kind = KINDS.get(view.ViewType.ToString(), u"Other view") if view is not None else u"Other view"
             on = set([view.SheetNumber]) if isinstance(view, DB.ViewSheet) else sheets.get(key, set())
             known[key] = [(kind, s) for s in sorted(on)] or [(kind, u"")]
-        out.setdefault(code, []).append(known[key])
+        out.uses.setdefault(code, []).append(known[key])
+        out.ids.setdefault(code, []).append(tag.Id)
+    for holders in (DB.FilteredElementCollector(doc).WhereElementIsElementType(),
+                    DB.FilteredElementCollector(doc).OfClass(DB.Material)):
+        for one in holders:
+            p = one.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM)
+            code = (p.AsString() or u"").strip() if p is not None else u""
+            if code:
+                out.types[code] = out.types.get(code, 0) + 1
     return out
 
 
-def _code(tag, codes):
+def _code(tag, notes, by_text):
+    """the code of a tag, empty when it has none, None when this can't be told."""
     p = tag.get_Parameter(DB.BuiltInParameter.KEY_VALUE)
     value = (p.AsString() or u"").strip() if p is not None else u""
-    if value:
-        return value
     try:
-        text = (tag.TagText or u"").strip()                          # a tag that shows its number
+        text = (tag.TagText or u"").strip()                          # its number, or its note
     except Exception:
-        return u""
-    return text if text in codes else u""
+        text = None
+    said = value or text                                             # what it shows may be older than its code
+    if said and said in notes:
+        return said
+    alike = by_text.get(K.plain(said), ()) if said else ()
+    if len(alike) == 1:
+        return alike[0]
+    if value:
+        return value                                                 # a code the list doesn't have
+    return u"" if p is not None and text is not None and text in (u"", u"?") else None
+
+
+def select(uidoc, ids):
+    """selects these tags, and opens the view the first one is in. Changes nothing in the model."""
+    from System.Collections.Generic import List
+    view = uidoc.Document.GetElement(uidoc.Document.GetElement(ids[0]).OwnerViewId)
+    if view is not None:
+        uidoc.ActiveView = view
+    some, first = List[DB.ElementId](), List[DB.ElementId]()
+    for i in ids:
+        some.Add(i)
+    first.Add(ids[0])
+    uidoc.ShowElements(first)
+    uidoc.Selection.SetElementIds(some)
 
 
 def reload_keynotes(doc, path, linked):

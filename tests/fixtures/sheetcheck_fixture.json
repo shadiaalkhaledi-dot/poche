@@ -1,0 +1,762 @@
+{
+ "about": "Made-up runs for Sheet Clash. Nothing here comes from a project.",
+ "settings": {
+  "roster": [
+   {
+    "match": "*proj_me_a*",
+    "discipline": "Mechanical",
+    "owner": "MA",
+    "blocks": [],
+    "expected": true,
+    "confirmed": true
+   },
+   {
+    "match": "*proj_me_b*",
+    "discipline": "Mechanical",
+    "owner": "MB",
+    "blocks": [],
+    "expected": true,
+    "confirmed": true
+   },
+   {
+    "match": "*proj_el*",
+    "discipline": "Electrical",
+    "owner": "EL",
+    "blocks": [],
+    "expected": true,
+    "confirmed": true
+   },
+   {
+    "match": "*proj_ar*",
+    "discipline": "Architectural",
+    "owner": "AR",
+    "blocks": [],
+    "expected": true,
+    "confirmed": true
+   }
+  ],
+  "pattern": "^[A-Z]+\\d+\\.\\d{1,2}\\.\\d{1,2}$",
+  "issue_labels": [
+   "Bid",
+   "Add 1"
+  ]
+ },
+ "runs": [
+  {
+   "run_id": "2026-03-02T1500Z",
+   "utc": "2026-03-02T15:00:00Z",
+   "local": "2026-03-02T09:00:00-06:00",
+   "label": "Bid",
+   "revit": "2025",
+   "models": [
+    {
+     "key": "mech-a",
+     "name": "PROJ_ME_A",
+     "path": "M:/models/PROJ_ME_A.rvt",
+     "is_host": true,
+     "loaded": true,
+     "link_type": "",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    },
+    {
+     "key": "mech-b",
+     "name": "PROJ_ME_B",
+     "path": "M:/models/PROJ_ME_B.rvt",
+     "is_host": false,
+     "loaded": true,
+     "link_type": "PROJ_ME_B.rvt",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    },
+    {
+     "key": "elec",
+     "name": "PROJ_EL",
+     "path": "M:/models/PROJ_EL.rvt",
+     "is_host": false,
+     "loaded": true,
+     "link_type": "PROJ_EL.rvt",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    }
+   ],
+   "seconds": 1.0,
+   "sheets": [
+    {
+     "model": "mech-a",
+     "uid": "a-zone",
+     "eid": "2455",
+     "number": "M42.7.60",
+     "name": "Zoning plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-501",
+     "eid": "6283",
+     "number": "M42.5.01",
+     "name": "Air details",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-dw",
+     "eid": "1273",
+     "number": "M42.7.11",
+     "name": "Ductwork plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-x",
+     "eid": "4384",
+     "number": "M42.7.12",
+     "name": "Old plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-reuse-old",
+     "eid": "9294",
+     "number": "M42.7.20",
+     "name": "Boiler plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-vent",
+     "eid": "5582",
+     "number": "M42.9.01",
+     "name": "Penthouse 1, 2, & 3 - Plans",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-ahu",
+     "eid": "6400",
+     "number": "M42.8.02",
+     "name": "Air handling",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-cool",
+     "eid": "1732",
+     "number": "M42.8.10",
+     "name": "Cooling schematic",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-san",
+     "eid": "2218",
+     "number": "M42.8.11",
+     "name": "Sanitary riser",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "elec",
+     "uid": "e-501",
+     "eid": "2218",
+     "number": "E42.5.01",
+     "name": "Lighting plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "elec",
+     "uid": "e-502",
+     "eid": "5894",
+     "number": "E42.5.02",
+     "name": "Power plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    }
+   ]
+  },
+  {
+   "run_id": "2026-03-16T1500Z",
+   "utc": "2026-03-16T15:00:00Z",
+   "local": "2026-03-16T09:00:00-06:00",
+   "label": "",
+   "revit": "2025",
+   "models": [
+    {
+     "key": "mech-a",
+     "name": "PROJ_ME_A",
+     "path": "M:/models/PROJ_ME_A.rvt",
+     "is_host": true,
+     "loaded": true,
+     "link_type": "",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    },
+    {
+     "key": "mech-b",
+     "name": "PROJ_ME_B",
+     "path": "M:/models/PROJ_ME_B.rvt",
+     "is_host": false,
+     "loaded": true,
+     "link_type": "PROJ_ME_B.rvt",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    },
+    {
+     "key": "elec",
+     "name": "PROJ_EL",
+     "path": "M:/models/PROJ_EL.rvt",
+     "is_host": false,
+     "loaded": false,
+     "link_type": "PROJ_EL.rvt",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    },
+    {
+     "key": "x",
+     "name": "CONSULTANT_UPLOAD",
+     "path": "M:/models/CONSULTANT_UPLOAD.rvt",
+     "is_host": false,
+     "loaded": true,
+     "link_type": "CONSULTANT_UPLOAD.rvt",
+     "has_collections": false,
+     "collections": [],
+     "print_sets": {},
+     "modified": ""
+    }
+   ],
+   "seconds": 1.0,
+   "sheets": [
+    {
+     "model": "mech-a",
+     "uid": "a-zone",
+     "eid": "2455",
+     "number": "M42.07.60",
+     "name": "Zoning plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-501",
+     "eid": "6283",
+     "number": "M42.5.01",
+     "name": "Air details",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-dw",
+     "eid": "1273",
+     "number": "M42.7.11",
+     "name": "Ductwork plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-a",
+     "uid": "a-reuse-new",
+     "eid": "2873",
+     "number": "M42.7.20",
+     "name": "Chiller plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-vent",
+     "eid": "5582",
+     "number": "M42.9.01",
+     "name": "Typical Penthouse (1,2,3) - Plans",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-ahu",
+     "eid": "6400",
+     "number": "M42.5.01",
+     "name": "Air handling",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-cool",
+     "eid": "1732",
+     "number": "M42.10.52",
+     "name": "Cooling schematic",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid",
+      "Add 1"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-san",
+     "eid": "2218",
+     "number": "M42.8.12",
+     "name": "Sanitary riser",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "mech-b",
+     "uid": "b-late",
+     "eid": "3807",
+     "number": "M42.8.30",
+     "name": "Late sheet",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [
+      "Bid"
+     ],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 1,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "x",
+     "uid": "x-1",
+     "eid": "4195",
+     "number": "M42.9.1",
+     "name": "Consultant plan",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 2,
+     "views": 1,
+     "schedules": 0
+    },
+    {
+     "model": "x",
+     "uid": "x-2",
+     "eid": "6280",
+     "number": "M42.9.2",
+     "name": "Consultant riser",
+     "placeholder": false,
+     "in_list": true,
+     "collection": null,
+     "revisions": [],
+     "revision_list": [],
+     "current": {},
+     "titleblocks": 0,
+     "views": 0,
+     "schedules": 0
+    }
+   ]
+  }
+ ],
+ "case2": {
+  "run_id": "2026-03-20T1500Z",
+  "utc": "2026-03-20T15:00:00Z",
+  "local": "2026-03-20T09:00:00-06:00",
+  "label": "",
+  "revit": "2025",
+  "models": [
+   {
+    "key": "mech-a",
+    "name": "PROJ_ME_A",
+    "path": "M:/models/PROJ_ME_A.rvt",
+    "is_host": true,
+    "loaded": true,
+    "link_type": "",
+    "has_collections": false,
+    "collections": [],
+    "print_sets": {},
+    "modified": ""
+   },
+   {
+    "key": "mech-b",
+    "name": "PROJ_ME_B",
+    "path": "M:/models/PROJ_ME_B.rvt",
+    "is_host": false,
+    "loaded": true,
+    "link_type": "PROJ_ME_B.rvt",
+    "has_collections": false,
+    "collections": [],
+    "print_sets": {},
+    "modified": ""
+   },
+   {
+    "key": "elec",
+    "name": "PROJ_EL",
+    "path": "M:/models/PROJ_EL.rvt",
+    "is_host": false,
+    "loaded": true,
+    "link_type": "PROJ_EL.rvt",
+    "has_collections": false,
+    "collections": [],
+    "print_sets": {},
+    "modified": ""
+   }
+  ],
+  "seconds": 1.0,
+  "sheets": [
+   {
+    "model": "mech-a",
+    "uid": "a-501",
+    "eid": "6283",
+    "number": "M42.5.01",
+    "name": "Air details",
+    "placeholder": false,
+    "in_list": true,
+    "collection": null,
+    "revisions": [
+     "Bid"
+    ],
+    "revision_list": [],
+    "current": {},
+    "titleblocks": 1,
+    "views": 1,
+    "schedules": 0
+   },
+   {
+    "model": "mech-b",
+    "uid": "b-ahu",
+    "eid": "6400",
+    "number": "M42.5.01",
+    "name": "Air handling",
+    "placeholder": false,
+    "in_list": true,
+    "collection": null,
+    "revisions": [
+     "Bid"
+    ],
+    "revision_list": [],
+    "current": {},
+    "titleblocks": 1,
+    "views": 1,
+    "schedules": 0
+   },
+   {
+    "model": "elec",
+    "uid": "e-501",
+    "eid": "2218",
+    "number": "M42.5.01",
+    "name": "Lighting plan",
+    "placeholder": false,
+    "in_list": true,
+    "collection": null,
+    "revisions": [
+     "Bid"
+    ],
+    "revision_list": [],
+    "current": {},
+    "titleblocks": 1,
+    "views": 1,
+    "schedules": 0
+   }
+  ]
+ },
+ "expect": {
+  "run2": [
+   [
+    "NUM-DUP-DISC",
+    "a-501"
+   ],
+   [
+    "NUM-DUP-DISC",
+    "b-ahu"
+   ],
+   [
+    "NUM-DUP-DISC",
+    "x-1"
+   ],
+   [
+    "NUM-DUP-DISC",
+    "b-vent"
+   ],
+   [
+    "NUM-FMT",
+    "a-zone"
+   ],
+   [
+    "MODEL-UNASSIGNED",
+    null
+   ],
+   [
+    "MODEL-MISSING",
+    null
+   ],
+   [
+    "TB-NONE",
+    "x-2"
+   ],
+   [
+    "TB-MULTI",
+    "x-1"
+   ],
+   [
+    "SHEET-EMPTY",
+    "x-2"
+   ],
+   [
+    "REV-ORPHAN-ISSUE",
+    "b-late"
+   ]
+  ],
+  "case2": [
+   [
+    "NUM-DUP-DISC",
+    "a-501"
+   ],
+   [
+    "NUM-DUP-X",
+    "e-501"
+   ],
+   [
+    "DISC-PREFIX",
+    "e-501"
+   ]
+  ],
+  "na_without_collections": [
+   "COL-EMPTY",
+   "COL-NONE",
+   "LIST-HIDDEN",
+   "PLACEHOLDER-IN-SET"
+  ],
+  "history": [
+   [
+    "SAME-SHEET",
+    "mech-a",
+    "a-zone"
+   ],
+   [
+    "HIST-REUSE",
+    "mech-a",
+    "a-reuse-new"
+   ],
+   [
+    "HIST-RENUM",
+    "mech-b",
+    "b-cool"
+   ],
+   [
+    "HIST-RENUM",
+    "mech-b",
+    "b-san"
+   ],
+   [
+    "HIST-RENUM-NOREV",
+    "mech-b",
+    "b-san"
+   ],
+   [
+    "HIST-RENAME",
+    "mech-b",
+    "b-vent"
+   ],
+   [
+    "HIST-DELETED",
+    "mech-a",
+    "a-x"
+   ],
+   [
+    "HIST-NEW",
+    "mech-b",
+    "b-late"
+   ],
+   [
+    "HIST-LINK-MISSING",
+    "elec",
+    null
+   ]
+  ]
+ }
+}

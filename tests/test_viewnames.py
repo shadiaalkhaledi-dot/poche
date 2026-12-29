@@ -67,4 +67,20 @@ assert got[u"PK3 - CD_PH1_DEMO_ELEVATION_NORTH_20"] == u"CD_PK3_DEMO_ELEVATION_N
 assert got[u"LEVEL 1 PLAN"] == u"CD_PK3_LEVEL 1 PLAN"
 assert got[u"PK5.3 - SECTION"] is None and got[u"LEVEL 2 PLAN"] == u"PK5.3 - LEVEL 2 PLAN"   # 4.2 keeps its own form
 assert VN.tally(P2, u"PK3", styles[u"P2"]) == (3, 3)
+# what is remembered: accents in a prefix or a collection, kept in plain letters and read back the same
+import json  # noqa: E402
+kept = {u"model": {u"\u00c9TAGE 2 \u2013 \u201cA\u201d": u"\u00c9T\u00c92", u"plain \\u00e9": u"a\"b"}}
+text = VN.as_json(kept)
+assert json.loads(text) == kept and max(text) < u"\x7f" and u"\\u00c9T\\u00c92".lower() in text.lower(), text
 print("VIEWNAMES PASSED")
+if sys.platform != "cli":                                    # the same in real IronPython, when .NET is there
+    import subprocess
+    sys.path.insert(0, os.path.join(HERE, "simulator"))
+    import in_ironpython
+    if in_ironpython.console() is None:
+        print("IronPython skipped: no .NET here")
+    else:
+        done = subprocess.run(["dotnet", in_ironpython.console(), os.path.abspath(__file__)], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True)
+        print("IronPython: " + done.stdout.strip())
+        assert done.returncode == 0

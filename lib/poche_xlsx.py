@@ -56,7 +56,7 @@ def _sheet_xml(headers, rows, widths=None, dropdowns=None, locked_cols=None):
 
     def cell(r, c, v, style):
         ref = u"%s%d" % (col_letter(c), r)
-        v = _u(v)
+        v = re.sub(u"[\x00-\x08\x0b\x0c\x0e-\x1f]", u" ", _u(v))      # Excel refuses a file with these in it
         return (u'<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
                 % (ref, style, escape(v)))
 
