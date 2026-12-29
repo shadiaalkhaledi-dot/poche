@@ -14,6 +14,9 @@ a 2D part that Revit lets no script place.
 
 A recipe of several small parts offers to build them all in one go. Each gets a new file of its own, and what passed is saved in
 one folder. A person loads them from there: see lib/poche_family_set.py.
+
+In an empty family from the wall based generic template it also offers a trial: can a script cut an opening in the wall that follows
+its planes? The trial is undone, and only its report stays: see lib/poche_family_wall.py.
 """
 __title__ = "Build\nFamily"
 __doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template.\nChanges in the model: fills the open, empty family. One undo step, and everything is undone if it stops halfway. It doesn't save.")
@@ -30,12 +33,14 @@ import poche_family_recipe as R
 import poche_family_report as report
 import poche_family_run as run
 import poche_family_set as parts
+import poche_family_wall as wall
 import poche_ui as ui
 
 SEC = "families"                                     # Verdigris
 TRY_HOLLOW, TRY_ROUND = False, False                 # two small trials before the first family. False skips one
 TRY_SWAP = True                                      # the trial before a family with parts, when a second one is loaded
 ALL = u"all the small parts"
+WALL = u"wall"                                       # the trial in an empty wall based family
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -127,6 +132,21 @@ def build_parts(recipe, standards, small):
     script.exit()
 
 
+def try_wall():
+    """the trial with an opening in the wall of this empty family."""
+    if not D.confirm(u"Try an opening in this wall?", u"Poch\u00e9 cuts an opening, moves it and makes the wall thicker, then undoes all of it. "
+                     u"What Revit answers goes in a report.", yes=u"Try it", eyebrow=u"Families", section=SEC):
+        script.exit()
+    done = wall.ask_revit(doc, os.path.join(home, "reports"), u"Poche button")
+    out = script.get_output()
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(wall.page(done))
+    if done["file"] and D.confirm(u"The report is saved", u"Send it to Claude, then close this family without saving.", yes=u"Open its folder", no=u"Close",
+                                  detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+    script.exit()
+
+
 def open_folder(path):
     try:
         os.startfile(path)
@@ -170,11 +190,15 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
+if open_family and wall.is_wall_based(doc):
+    options.insert(0, (WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
 choice = D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                   message=u"Pick the file from the family page. These are the newest in your Downloads folder.")
 if choice is None:
     script.exit()
+if choice == WALL:
+    try_wall()
 if choice == u"pick":
     path = forms.pick_file(files_filter=u"Family build file (*.json)|*.json", init_dir=downloads)
     if not path:

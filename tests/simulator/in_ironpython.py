@@ -51,7 +51,7 @@ def reports(recipe, standards, in_one_go=False, **revit):
     job, out = os.path.join(work, "job.json"), os.path.join(work, "out.json")
     try:
         with io.open(job, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"set": in_one_go, "revit": revit, "recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
+            f.write(json.dumps({"set": in_one_go, "wall": in_one_go and templates["Generic Models"], "revit": revit, "recipe": recipe, "standards": standards, "folder": work, "button": BUTTON,
                                 "calls": os.path.join(folder, "revit-2025-calls.json"),
                                 "templates": dict((f["name"], build_family.template_of(templates, standards, f))
                                                   for f in recipe["families"])}))

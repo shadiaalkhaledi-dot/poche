@@ -294,6 +294,9 @@ class Sim(object):
         self.category_switches = ("OST_Doors", "OST_GenericModel")    # what Revit lets a family in this template become
         self.category_stays = False         # Revit takes the new category without an error, and keeps the old one
         self.loose_links = ()               # family parameters that Revit says it linked, and didn't
+        self.opening_at = None              # 0 = an opening is only cut when it is drawn in the middle of the wall, 0.5 = only on its exterior face
+        self.no_sketch_lines = False        # True = the lines of an opening's sketch give nothing to lock
+        self.no_reveals = False             # True = a wall doesn't show the faces an opening leaves in it
         self.no_save = None                 # what Revit says when it refuses to save
         self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
         self.stuck = False                  # True = the opening in a template's wall stays where it is
