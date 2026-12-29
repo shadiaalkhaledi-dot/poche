@@ -140,6 +140,7 @@ def tag_type(doc):
 def _ready(symbol):
     if not symbol.IsActive:
         symbol.Activate()
+        symbol.Document.Regenerate()                                 # its geometry is empty until then
     return symbol
 
 
@@ -260,6 +261,7 @@ def _back(t):
 def try_notes(doc, plan, kind):
     """finds out what each keynote can sit on: plan.ways, and plan.why for the ones left out. Nothing stays in the model."""
     ways, why = {}, []
+    plan.ways, plan.why = None, why                                  # what was said so far, also when Revit stops it half way
     t = DB.Transaction(doc, u"Poch\u00e9: try the keynotes")
     t.Start()
     try:
@@ -282,7 +284,7 @@ def try_notes(doc, plan, kind):
                     why.append((v[u"title"], plan.matches[note[u"note"]].text, said))
     finally:
         _back(t)
-    plan.ways, plan.why = ways, why
+    plan.ways = ways
 
 
 def _keynote_list(doc):

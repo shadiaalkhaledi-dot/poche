@@ -81,6 +81,25 @@ def notes(state, memory, model):
             return True
 
 
+def report(plan, kind, stopped=None):
+    """every reason, in a file: the preview shows only a few. Its path, or None when it can't be written."""
+    path = os.path.join(HOME, u"report", u"last run.txt")
+    lines = [u"Detail Starter, %s" % plan.set[u"name"],
+             u"Keynote tag: %s" % (u"%s, %s" % (R.name_of(kind.Family), R.name_of(kind)) if kind is not None else u"none"),
+             u"Details: %s" % u", ".join(v[u"title"] for v in plan.views)]
+    if stopped:
+        lines += [u"Revit stopped it: %s" % stopped]
+    ways = plan.ways or {}
+    lines += [u"Keynotes on a part: %d, on a keynote point: %d, left out: %d" % (
+        sum(1 for w in ways.values() if w == R.PART), sum(1 for w in ways.values() if w == R.POINT), len(plan.why))]
+    lines += [u"%s, %s: %s" % (title, text, u" ".join(said)) for title, text, said in plan.why]
+    try:
+        P.write_text(path, u"\n".join(lines))
+        return path
+    except (IOError, OSError):
+        return None
+
+
 def go(state):
     """the preview, then the making. True when it is made."""
     sheet, kind = R.sheet_by(doc, state.sheet), R.tag_type(doc)
@@ -92,14 +111,17 @@ def go(state):
         try:
             R.try_notes(doc, plan, kind)
         except Exception as ex:
-            say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s" % ex)
+            path = report(plan, kind, ex)
+            say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s\n%s" % (ex, path or u""))
             return False
-    if not W.preview(plan, sheet.SheetNumber):
+    path = report(plan, kind)
+    if not W.preview(plan, sheet.SheetNumber, path):
         return False
     try:
         made = R.make(doc, plan, paper, kind)
     except Exception as ex:
-        say(u"Nothing was changed", u"Revit didn't accept it.", u"%s" % ex)
+        path = report(plan, kind, ex)
+        say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, path or u""))
         return False
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
     lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", %d of them on a keynote point" % points if points else u"")]

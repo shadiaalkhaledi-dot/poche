@@ -47,6 +47,11 @@ for bad, say in ((changed(scale=2.5), u"whole numbers"), (changed(box=[0, 0, 1, 
                  (changed(notes=[{u"note": u"hss", u"at": [-150, 100], u"side": u"R"}, {u"note": u"clip", u"at": [-60, 20], u"side": u"TR"}]), u"cross"),
                  (changed(notes=[{u"note": k, u"at": [-9, y], u"side": u"R", u"part": [u"F", u"T"]} for k, y in ((u"hss", 0), (u"clip", 50))]), u"two notes")):
     assert any(say in f for f in P.faults(bad)), (say, P.faults(bad))
+for bad in (changed(scale=float("inf")), changed(scale=u"5"), changed(title=5), changed(box=[0, u"9", 0, 9]), changed(sketch=[{u"w": 1}]),
+            changed(sketch=5), changed(notes=5), changed(family=[]), dict(SET, version=u"2"), dict(SET, views=None), dict(SET, name=None),
+            dict(SET, notes=[]), changed(notes=[{u"note": u"hss", u"at": [u"1", 0], u"side": u"L"}]),
+            changed(notes=[{u"note": u"hss", u"at": [-9, 0], u"side": u"L", u"part": [1, 2]}])):
+    assert P.faults(bad), bad
 home = tempfile.mkdtemp()
 older, newer = dict(SET, name=u"Old"), dict(SET, version=2)
 for name, s in ((u"Poche details a.json", newer), (u"Poche details b.json", older), (u"Poche details c.json", {}), (u"other.json", older)):
@@ -175,6 +180,7 @@ class FamilySymbol(Element):
         Element.__init__(self, name, quiet)
         self.Family, self.category, self.IsActive = family, category, False
         self.params["KEYNOTE_PARAM"] = Param()
+    Document = property(lambda self: Doc())
     def Activate(self): assert TX["open"]; self.IsActive = True
     def Duplicate(self, name): return FamilySymbol(self.Family, name, self.category, False)
 
@@ -460,6 +466,11 @@ try:
     model()
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
     assert u"%s isn't a shared family yet" % own[0][u"part"][0] in D_plain(shown[-1].xaml) and u"left out" in shown[2].xaml
+    assert u"family yet. %s isn't loaded" % R.POINT_FAMILY in D_plain(shown[-1].xaml)                # both reasons
+    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+        told = f.read()
+    assert u"last run.txt" in shown[2].xaml and u"Keynote tag: Keynote Tag, Number" in told and u"left out: %d" % len(want) in told
+    assert len(told.splitlines()) == 4 + len(want)
     assert not made(Tag) and not made(ViewSchedule) and len(made(Viewport)) == n
     model(point=True)
     press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
@@ -497,6 +508,8 @@ try:
     Viewport.Create = staticmethod(refuse)
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"), esc, esc)
     Viewport.Create = staticmethod(keep)
+    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+        assert u"sheet is borrowed" in f.read()
     assert u"Nothing was changed" in shown[3].xaml and u"sheet is borrowed" in shown[3].xaml and len(ALL) == size and TX["done"] == 0
     print("ALL OR NOTHING PASSED")
 

@@ -34,6 +34,15 @@ PART, POINT = u"part", u"point"                 # what a keynote is on: the part
 
 
 # ---- the file ------------------------------------------------------------------------------
+def _number(*values):
+    """plain finite numbers? Python 2 compares anything with anything, so a word would pass a < b."""
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) < 1e7 for x in values)
+
+
+def _text(*values):
+    return all(isinstance(x, type(u"")) and x.strip() for x in values)
+
+
 def faults(s):
     """what is wrong with a set, in words. Empty when it can be used."""
     if not isinstance(s, dict) or s.get(u"format") != FORMAT:
@@ -41,31 +50,39 @@ def faults(s):
     out = []
     try:
         titles = [v[u"title"] for v in s[u"views"]]
-        if not s[u"id"] or not s[u"name"] or not titles:
-            out.append(u"It has no name or no details.")
+        if not titles or not _text(s[u"id"], s[u"name"], *titles):
+            return [u"It has no name or no details, or a detail has no title."]
         if len(set(titles)) != len(titles):
             out.append(u"Two details have the same title.")
         if any(bad_chars(x) for x in [s[u"name"]] + titles):
             out.append(u"Its name or a title has a character that Revit doesn't take in a view's name.")
-        s[u"version"] + 0
+        if not _number(s[u"version"]):
+            out.append(u"Its version isn't a number.")
         about = {}
         for v in s[u"views"]:
-            if v[u"scale"] != int(v[u"scale"]) or not 1 <= v[u"scale"] <= 24000:
+            if not _number(v[u"scale"]) or v[u"scale"] != int(v[u"scale"]) or not 1 <= v[u"scale"] <= 24000:
                 out.append(u"%s: Revit takes only whole numbers for a scale, not 1 : %s." % (v[u"title"], v[u"scale"]))
                 continue
             x0, x1, y0, y1 = v[u"box"]
-            if not (x0 < x1 and y0 < y1 and v[u"family"] and v[u"type"]):
+            if not (_number(x0, x1, y0, y1) and x0 < x1 and y0 < y1 and _text(v[u"family"], v[u"type"])):
                 out.append(u"%s: its size, family or type is missing." % v[u"title"])
+                continue
+            if not all(_text(p[u"d"], p.get(u"fill") or u"none") and _number(p.get(u"w") or 0) for p in v.get(u"sketch") or []):
+                out.append(u"%s: its small picture can't be drawn." % v[u"title"])
             for n in v[u"notes"]:
                 x, y = n[u"at"]
-                if n[u"side"] not in SIDES or not s[u"notes"][n[u"note"]][u"text"] or not (x0 <= x <= x1 and y0 <= y <= y1):
+                if n[u"side"] not in SIDES or not _text(s[u"notes"][n[u"note"]][u"text"]) or not _number(x, y) or not (x0 <= x <= x1 and y0 <= y <= y1):
                     out.append(u"%s: the note %s has no words or points outside the detail." % (v[u"title"], n[u"note"]))
                 if n.get(u"part"):
                     family, kind = n[u"part"]
+                    if not _text(family, kind):
+                        out.append(u"%s: the part of the note %s has no name." % (v[u"title"], n[u"note"]))
+                        continue
                     if about.setdefault((family, kind), n[u"note"]) != n[u"note"]:
                         out.append(u"%s, %s has two notes: %s and %s." % (family, kind, about[(family, kind)], n[u"note"]))
-            out += [u"%s: %s" % (v[u"title"], x) for x in clashes(v)]
-    except (KeyError, TypeError, ValueError, IndexError) as ex:
+            if not out:
+                out += [u"%s: %s" % (v[u"title"], x) for x in clashes(v)]
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError) as ex:
         out.append(u"Something is missing in it: %s." % ex)
     return out
 
@@ -244,10 +261,13 @@ class Memory(object):
 
 
 def write_json(path, data):
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True))
+
+
+def write_text(path, text):
     folder = os.path.dirname(path)
     if not os.path.isdir(folder):
         os.makedirs(folder)
-    text = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True)
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(u"" + text)
 

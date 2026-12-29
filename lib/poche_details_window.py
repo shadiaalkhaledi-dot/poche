@@ -158,7 +158,7 @@ class _Pick(D.PocheWindow):
         D.PocheWindow.__init__(self, u"Which details do you need?", body,
                                [(u"again_b", u"Look again", u"secondary"), (u"go_b", u"Check the notes", u"primary")],
                                message=u"Poch\u00e9 makes the views, places the details and keynotes, and puts them on your sheet.",
-                               eyebrow=EYE, width=1020, foot=u"Nothing changes in the model until you press Make them.")
+                               eyebrow=EYE, width=1020, foot=u"Adding notes updates the keynote file. The rest waits until you press Make them.")
         for i, item in enumerate(self.views_lb.Items):
             title = s[u"views"][i][u"title"]
             item.IsEnabled = title not in state.stops
@@ -302,14 +302,14 @@ def left_out(plan, most=None):
     """["note: why"] for the keynotes that can't be placed."""
     out = []
     for _, text, said in plan.why:
-        line = u"%s: %s" % (text, said[-1] if u"no part" in said[0] else said[0])
+        line = u"%s: %s" % (text, u" ".join(x for x in said if u"no part" not in x))
         if line not in out:
             out.append(line)
     return out if most is None or len(out) <= most else out[:most] + [u"and %d more" % (len(out) - most)]
 
 
 class _Preview(D.PocheWindow):
-    def __init__(self, plan, sheet):
+    def __init__(self, plan, sheet, report):
         tags = plan.tag_count()
         lines = [(len(plan.views), u"drafting view, set to Fine", u"drafting views, set to Fine"),
                  (len(plan.views), u"detail placed", u"details placed, one in each view"),
@@ -321,7 +321,8 @@ class _Preview(D.PocheWindow):
                         for n, one, many in lines if n)
         left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), []
         if plan.why:
-            warn.append(_count(len(plan.why), u"%d keynote is left out.\n", u"%d keynotes are left out.\n") + u"\n".join(left_out(plan, 4)))
+            warn.append(_count(len(plan.why), u"%d keynote is left out.\n", u"%d keynotes are left out.\n") + u"\n".join(left_out(plan, 4)) +
+                        (u"\nAll of it is in %s" % report if report else u""))
         if left:
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
                                u"%d notes aren't in the keynote file, so they are left out."))
@@ -344,7 +345,8 @@ class _Preview(D.PocheWindow):
         self.done(True)
 
 
-def preview(plan, sheet):
-    w = _Preview(plan, sheet)
+def preview(plan, sheet, report=None):
+    """report: the file that holds every reason."""
+    w = _Preview(plan, sheet, report)
     w.ShowDialog()
     return w.result is True
