@@ -29,7 +29,7 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
           "GroupTypeId.Materials": "Materials and Finishes"}
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
-SKETCHED = ("ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
+SKETCHED = ("ModelLine", "ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "DetailArc": {"ARC_CENTER_MARK": "Integer"},
@@ -1052,15 +1052,14 @@ def _(sim, e):
         rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
         for k, loop in enumerate(rec.loops):
             for i in [0, 0] if loop.get("circle") else range(len(loop["mid"])):       # Revit listed two arcs for one circle, 2026-12-25
-                if loop["mid"][i] is not None:
-                    arc = sim.state.add(Rec("ModelArc", owner=rec.id, loop=k, side=i, settings={}))
-                    sim.state.elements[rec.sketch].arcs.append(arc.id)
+                line = sim.state.add(Rec("ModelLine" if loop["mid"][i] is None else "ModelArc", owner=rec.id, loop=k, side=i, settings={}))
+                sim.state.elements[rec.sketch].arcs.append(line.id)
     return sim.proxy(sim.state.elements[rec.sketch])
 
 
 @rule("call", "Sketch.GetAllElements", label="reference")
 def _(sim, s):
-    sim.note("which lines a sketch lists from a script", "Only its arcs are listed here")
+    sim.note("which lines a sketch lists from a script", "One arc of a hole was seen on 2026-12-25. The straight ones are our guess")
     return [sim.eid(i) for i in sim.rec(s).arcs]
 
 
@@ -1359,7 +1358,8 @@ rule("get", "Edge.Reference", label="assumed")(lambda sim, e: e._ref and sim.mak
 @rule("call", "Edge.GetEndPointReference", label="assumed")
 def _(sim, e, i):
     if e._ref is None or e._ref[0] != "fill":
-        raise NotKnown("the end of a solid's edge")
+        sim.note("whether the end of a solid's edge can be locked", "It is only tried where Revit refuses the end of the sketch line")
+        return None
     sim.note("whether the end of a fill's edge can be locked", "The first fill with an arc or a slanted side shows it")
     _, owner, k, side = e._ref
     return sim.make("Reference", _ref=("end", fill_lines(sim, owner, k, side)[0].id, i))
@@ -1974,7 +1974,7 @@ rule("call", "Family.GetFamilySymbolIds", label="reference")(
 
 @rule("call", "ItemFactoryBase.NewFamilyInstance", label="revit", edits=True)
 def _(sim, o, point, symbol, where, *more):
-    if not sim.state.flat and sim.rec(symbol if point._sim_type == "XYZ" else more[0]).cls == "FamilySymbol" and sim.state.elements[
+    if (sim.flat_in_flat or not sim.state.flat) and sim.rec(symbol if point._sim_type == "XYZ" else more[0]).cls == "FamilySymbol" and sim.state.elements[
             sim.rec(symbol if point._sim_type == "XYZ" else more[0]).family].nested.flat:
         return flat_in_3d(sim, point, symbol, where, *more)
     if len(more) == 1 and where._sim_type == "Level":        # the same, with the level named
@@ -2080,7 +2080,8 @@ def place_by_hand(state, family, points, lock=True, type_name=None, levels=None)
         rec = Rec("FamilyInstance", name=s.name, point=[v / 304.8 for v in point], type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
         if levels is not None:
             rec.settings["GEOM_VISIBILITY_PARAM"] = levels
-        rec.frame = ((1, -1), (2, 1), (0, -1))
+        if not state.flat:
+            rec.frame = ((1, -1), (2, 1), (0, -1))
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):
             axis = planes[name].axis

@@ -61,7 +61,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"15"
+VERSION = u"16"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -177,6 +177,9 @@ IN_VIEW = u"in the view"
 MIDDLE = (u"centre_lr", u"centre_fb")
 
 
+BY_EDGE, BY_SKETCH = u"the end of an edge", u"the end of a line in the sketch"      # how a corner can be held
+
+
 def own_mistake(ex):
     """a mistake in this file, not something Revit or the recipe did."""
     return origin(ex)[1] in ("exceptions", "builtins")
@@ -204,6 +207,7 @@ class Build(object):
         self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
         self.adrift = set()                          # 2D parts that Revit keeps at another depth in their view
+        self.asked_way = set()                       # 2D families whose placement type is written down already
         self.to_place = []                           # 2D parts that no script can place: a person does it, see by_a_person
         self.by_person = []                          # names of those that a person has placed since
         self.without = []                            # locks that Revit refused and the recipe leaves open: {"id", "why"}
@@ -1118,17 +1122,24 @@ class Build(object):
             faults.append(u"%s has %d sides. It should have %d." % (name, count, goal))
             return {}
         out = self.pair_corners(name, shape, [points], want, numbers, faults)
-        for loop in shape["loops"] if out else []:
-            corners = R.corner_points(loop, want)
-            for i, c in enumerate(loop["corners"]):
-                if c["arc"]:                         # as far off as its ends, or as the middle of the curve
-                    m, a, b = R.side_middle(loop, i, shape["flat"], want), corners[i], corners[(i + 1) % len(corners)]
-                    off, key = lambda p: max(abs(p[0] - m[0]), abs(p[1] - m[1])), loop["sides"][i]["id"]
-                    now = min(bends or [[(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]], key=off)
-                    out[key] = max(off(now), out[key])
-                    if R.about(c["arc"]) and bends:
-                        out.update((u"%s centre %s" % (key, axis), v) for axis, v in zip(shape["flat"], now[2:4]))
-                        numbers[u"circle:%s:%s%s:radius" % (name, u"hole %d:" % loop["hole"] if loop["hole"] else u"", u"side %d" % (i + 1))] = rounded(now[4])
+        arcs = [(loop, i, R.side_middle(loop, i, shape["flat"], want)) for loop in shape["loops"] if out
+                for i, c in enumerate(loop["corners"]) if c["arc"]]
+        off, used, done = lambda p, m: max(abs(p[0] - m[0]), abs(p[1] - m[1])), set(), set()
+        for miss, n, j in sorted((off(p, m), n, j) for n, (_, _, m) in enumerate(arcs) for j, p in enumerate(bends)):
+            if n in done or j in used:               # each arc has its own measured one, the nearest that is left
+                continue
+            done.add(n)
+            used.add(j)
+            (loop, i, _), now = arcs[n], bends[j]
+            key = loop["sides"][i]["id"]
+            out[key] = max(miss, out[key])           # as far off as its ends, or as the middle of the curve
+            if R.about(loop["corners"][i]["arc"]):
+                out.update((u"%s centre %s" % (key, axis), v) for axis, v in zip(shape["flat"], now[2:4]))
+                numbers[u"circle:%s:%s%s:radius" % (name, u"hole %d:" % loop["hole"] if loop["hole"] else u"", u"side %d" % (i + 1))] = rounded(now[4])
+        for n, (loop, i, m) in enumerate(arcs):
+            if n not in done:                        # Revit drew something straight there
+                a, b = [R.corner_points(loop, want)[k % len(loop["corners"])] for k in (i, i + 1)]
+                out[loop["sides"][i]["id"]] = max(off([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], m), out[loop["sides"][i]["id"]])
         return out
 
     def make_lines(self):
@@ -1399,6 +1410,7 @@ class Build(object):
                 spots = self.allow(loop["sides"][0]["id"], loop["sides"][0]["id"], lambda: self.centres_of(loop, shape, solid))
                 for side in loop["sides"] if spots else []:
                     self.allow(side["id"], u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spots))
+            self.hold_slants(s, shape, solid)
         for f, shape, region in self.in_layer(self.fills, "fills"):
             self.start(8, f["name"])
             self.doc.Regenerate()
@@ -1460,12 +1472,18 @@ class Build(object):
         o = DB.Options()
         o.ComputeReferences = True
         o.View = self.plan
+        return self.edges_in(region, o)              # nobody has seen what a fill with an invisible border gives
+
+    def edges_in(self, element, options, flat=(0, 1)):
         out = []
-        for g in region.get_Geometry(o) or []:       # nobody has seen what a fill with an invisible border gives
+        for g in element.get_Geometry(options) or []:
             for e in g.Edges if isinstance(g, DB.Solid) else []:
                 c = e.AsCurve()
-                out.append([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))] + [e.Reference, e])
+                out.append(self.ends_flat(c, flat) + [e.Reference, e])
         return out
+
+    def ends_flat(self, c, flat=(0, 1)):
+        return [tuple([p.X * MM, p.Y * MM, p.Z * MM][i] for i in flat) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
 
     def lock_edge(self, edges, ends, side):
         hit = [e for e in edges if same_ends(e, ends)]
@@ -1477,25 +1495,46 @@ class Build(object):
         """the ends of a fill's arcs and slanted sides, held by the end of an edge or of a line in its sketch. Nobody has
         seen Revit take either, so a refusal is only noted: the tests show whether the corner follows without it."""
         for loop, i, k in [(loop, i, k) for loop in shape["loops"] for i, k in R.loose_ends(loop)]:
-            key, want = u"%s, %s" % (R.corner_id(f["name"], loop["hole"], i), u"XY"[k]), R.corner_points(loop, self.at)[i]
-            meets = lambda ends: [n for n in (0, 1) if max(abs(v - w) for v, w in zip(ends[n], want)) <= NEAR]
+            curves = lambda: [e.GeometryCurve for e in self.sketch_lines(f["name"], region)]
+            self.hold_corner(f["name"], shape, loop, i, k, [BY_EDGE, BY_SKETCH], curves, lambda: edges)
 
-            def by_edge():
-                return [e[3].GetEndPointReference(n) for e in edges for n in meets(e)]
+    def hold_slants(self, s, shape, solid):
+        """each end of a slanted side of a solid, on the plane that no straight side holds it to. A circle's centre in a solid's
+        sketch took such a lock in Revit on 2026-12-25. Nobody has seen it take the end of a line there."""
+        flat = [R.AXES.index(a) for a in shape["flat"]]
+        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[shape["along"]]
 
-            def by_sketch():
-                return [c.GetEndPointReference(n) for c in [e.GeometryCurve for e in self.sketch_lines(f["name"], region)]
-                        for n in meets([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))])]
-            for how, find in ((u"the end of an edge", by_edge), (u"the end of a line in the sketch", by_sketch)):
-                try:
-                    spots = [r for r in find() if r is not None]
-                    if not spots:
-                        raise BuildError(u"Revit gives no reference for it.")
-                    self.lock_ways(u"XY"[k], loop["corners"][i]["at"][k], spots[0], key)
-                    self.note(u"Extra hold taken by " + how, key)
-                    break
-                except Exception as ex:
-                    self.not_held(ex, key, how)
+        def curves():
+            return [e.GeometryCurve for e in [self.doc.GetElement(i) for i in solid.Sketch.GetAllElements()] if isinstance(e, DB.CurveElement)]
+
+        def edges():
+            o = DB.Options()
+            o.ComputeReferences = True
+            o.IncludeNonVisibleObjects = True
+            o.DetailLevel = DB.ViewDetailLevel.Fine
+            return self.edges_in(solid, o, flat)
+        for loop, i, k in [(loop, i, k) for loop in shape["loops"] for i, k in R.slant_ends(loop)]:
+            self.item = u"%s, %s" % (R.corner_id(s["name"], loop["hole"], i), shape["flat"][k])
+            self.hold_corner(s["name"], shape, loop, i, k, [BY_SKETCH, BY_EDGE], curves, edges, [facing, None] if facing is not None else [None])
+
+    def hold_corner(self, name, shape, loop, i, k, ways, curves, edges, views=(None,)):
+        """one corner on one plane, by the first way that Revit takes. A refusal is only noted: the tests show if it follows."""
+        axis, flat = shape["flat"][k], [R.AXES.index(a) for a in shape["flat"]]
+        key, want = u"%s, %s" % (R.corner_id(name, loop["hole"], i), axis), R.corner_points(loop, self.at)[i]
+        meets = lambda ends: [n for n in (0, 1) if max(abs(v - w) for v, w in zip(ends[n], want)) <= NEAR]
+        for how, view in [(how, view) for how in ways for view in views]:
+            try:
+                if how == BY_EDGE:
+                    spots = [e[3].GetEndPointReference(n) for e in edges() for n in meets(e) if not same_ends(e, (e[0], e[0]))]
+                else:
+                    spots = [c.GetEndPointReference(n) for c in curves() for n in meets(self.ends_flat(c, flat))]
+                spots = [r for r in spots if r is not None]
+                if not spots:
+                    raise BuildError(u"Revit gives no reference for it.")
+                self.lock_ways(axis, loop["corners"][i]["at"][k], spots[0], key, view)
+                return self.note(u"Extra hold taken by " + how, key)
+            except Exception as ex:
+                self.not_held(ex, key, how)
 
     def hold_rounds(self, f, shape, region):
         """the centre of an arc that runs round a point, on one of its two planes, as for a drawn arc. With both ends held that
@@ -1659,7 +1698,7 @@ class Build(object):
             if n.get("on"):
                 held[self.at[n["on"]][0]] = self.at[n["on"]][1]
             goal = [held.get(a, 0.0) for a in R.AXES]                  # a part in a 2D family has no height
-            if n.get("on"):
+            if n.get("on") or self.family["kind"] == "2d" and not (n.get("links") or n.get("swap")):
                 part = self.attempt(n["name"], lambda: self.place_in_view(n, goal))
                 if part is not None:
                     self.nested[n["name"]] = (n, part)
@@ -1689,10 +1728,9 @@ class Build(object):
 
     def place(self, n, goal):
         """the nested part, placed by its point. Revit may ask for the level too."""
-        symbol, flat_type = self.ready(n), DB.Structure.StructuralType.NonStructural
         if self.family["kind"] == "2d":
-            self.note(u"Nested part, placed in the view", n["name"])
-            return self.make.NewFamilyInstance(self.xyz(goal), symbol, self.plan)
+            return self.place_in_view(n, goal, False)
+        symbol, flat_type = self.ready(n), DB.Structure.StructuralType.NonStructural
         try:
             part, how = self.make.NewFamilyInstance(self.xyz(goal), symbol, flat_type), u"without a level"
         except Exception as ex:
@@ -1710,12 +1748,21 @@ class Build(object):
             self.doc.Regenerate()
         return symbol
 
-    def place_in_view(self, n, goal):
-        """a 2D part in a view of a 3D family, held to its planes. A way counts only when the part lies in the view and takes
-        its locks, so each is tried whole and undone when it doesn't. None when Revit takes no way: then a person places it."""
-        symbol, view, on, tried = self.ready(n), self.facing_view(n["on"]), self.plane[n["on"]], []
+    def place_in_view(self, n, goal, whole=True):
+        """a 2D part in a view of a 3D family or in a 2D family, held to its planes. A way counts only when the part lies in the
+        view and takes its locks, so each is tried whole and undone when it doesn't. None when Revit takes no way: then a person
+        places it. whole=False: only placed, because its links go in before its locks."""
+        symbol, on, tried = self.ready(n), self.plane.get(n.get("on")), []
+        view = self.facing_view(n["on"]) if on else self.plan
         middle = not [h for h in n["holds"] if h["ref"] not in MIDDLE]
-        for how, put in ways_in(self.doc, symbol, self.xyz(goal), view, on, self.plane[R.origin_planes(self.family, self.standards)[u"Z"]]):
+        if not on and n["family"] not in self.asked_way:
+            self.asked_way.add(n["family"])
+            try:
+                self.learn(u"how a script can place a 2D part in a 2D family", u"the placement type of " + n["family"], u"%s" % symbol.Family.FamilyPlacementType)
+            except Exception as ex:                  # only to learn from
+                if own_mistake(ex):
+                    raise
+        for how, put in ways_in(self.doc, symbol, self.xyz(goal), view, on, self.plane.get(R.origin_planes(self.family, self.standards).get(u"Z"))):
             kept, logged, old = len(self.kept), len(self.log), None
             trial = DB.SubTransaction(self.doc)
             trial.Start()
@@ -1740,10 +1787,11 @@ class Build(object):
                 except BuildError as ex:             # an older family is no reason to try another way
                     old = ex
                     raise
-                self.move_to(n, part, goal)
-                self.depth_of(n, part, goal)
-                for h in n["holds"]:
-                    self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
+                if whole:
+                    self.move_to(n, part, goal)
+                    self.depth_of(n, part, goal)
+                    for h in n["holds"]:
+                        self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
                 trial.Commit()
             except Exception as ex:
                 trial.RollBack()                     # before anything else: the whole build can't be undone while this is open
@@ -1757,8 +1805,10 @@ class Build(object):
                 continue
             self.note(u"2D part, placed " + how + u"".join(u". Refused %s: %s" % (h, words) for h, words in tried), n["name"])
             return part
-        self.learned += [{"settles": u"whether a script can place a 2D part in a view of a 3D family", "expected": u"placed",
-                          "asked": u"%s, placed %s" % (n["name"], how), "answer": words} for how, words in tried]
+        self.learned += [{"settles": u"whether a script can place a 2D part in a view of a 3D family" if on else u"how a script can place a 2D part in a 2D family",
+                          "expected": u"placed", "asked": u"%s, placed %s" % (n["name"], how), "answer": words} for how, words in tried]
+        if not whole:
+            raise BuildError(u"Revit takes no way to place '%s'. The first answer: %s" % (n["name"], tried[0][1]))
         self.to_place.append(self.by_a_person(n, view))
         self.item = n["name"]
 
@@ -1766,13 +1816,15 @@ class Build(object):
         """what a person needs to place it: also what the page and the report say."""
         words = {u"centre_lr": u"upright centre line", u"centre_fb": u"level centre line"}
         return {"part": n["name"], "family": n["family"], "type": n["type"], "view": name_of(view),
-                "on": u"%s : %s" % (u"Level" if isinstance(self.plane[n["on"]], DB.Level) else u"Reference Plane", n["on"]),
+                "on": n.get("on") and u"%s : %s" % (u"Level" if isinstance(self.plane[n["on"]], DB.Level) else u"Reference Plane", n["on"]),
                 "holds": [{"plane": h["plane"], "by": words.get(h["ref"], h["ref"] + u" side")} for h in n["holds"]],
                 "detail": list(n["detail"]) if len(n.get("detail") or LEVELS) < len(LEVELS) else None, "visible": n.get("visible")}
 
     def depth_of(self, n, part, goal):
         """how far along its view a 2D part lies. Where Revit gives it another place there than the recipe, it is written down and
         not judged: in the only view that shows the part, it makes no difference."""
+        if not n.get("on"):                          # a 2D family has no depth
+            return
         k = R.AXES.index(self.at[n["on"]][0])
         now = self.nested_at(n, part)[k]
         if abs(now - goal[k]) > NEAR:
@@ -1801,6 +1853,8 @@ class Build(object):
         move = [goal[i] - now[i] for i in (0, 1, 2)]
         if n.get("on"):                              # it was asked for the right depth, and may not leave its view
             move[R.AXES.index(self.at[n["on"]][0])] = 0.0
+        elif self.family["kind"] == "2d":
+            move[2] = 0.0
         if max(abs(m) for m in move) > 1e-6:
             DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
             self.doc.Regenerate()
@@ -2627,7 +2681,7 @@ class Build(object):
                 used.append(i)
                 self.nested[n["name"]] = (n, found[i])
                 self.by_person.append(n["name"])
-                self.depth_of(n, found[i], [self.at[n["on"]][1]] * 3)
+                self.depth_of(n, found[i], [self.at[n["on"]][1] if n.get("on") else 0.0] * 3)
         self.to_place = [p for p in self.to_place if p["part"] not in self.by_person]
 
     def wrong_settings(self):
@@ -2638,7 +2692,7 @@ class Build(object):
             if name_of(part.Symbol) != n["type"]:
                 out.append(u"%s has the type %s. Pick %s in the Type Selector." % (name, name_of(part.Symbol), n["type"]))
             front = part.LookupParameter(FRONT)
-            if front is not None and front.AsInteger() != 1:
+            if n.get("on") and front is not None and front.AsInteger() != 1:
                 out.append(u"%s isn't drawn in front. Select it and tick %s in its Properties." % (name, FRONT))
             want, levels = n.get("detail") or list(LEVELS), part.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
             now = [l for l in (u"coarse", u"medium", u"fine") if levels.AsInteger() & LEVELS[l]] if levels is not None else want
@@ -2812,19 +2866,20 @@ def ways_in(doc, symbol, spot, view, on, level):
     """[(words, call)]: every way a script has to put a loaded 2D family in a view of a 3D family. Revit refused the first on
     2026-12-26 ("its FamilyPlacementType is not ViewBased"): there a detail item is WorkPlaneBased. It took the second, and the fourth. The
     third and sixth came out mirrored, the last two lay on the floor. Its own words about each way are kept. on = the plane or level that
-    the view looks at."""
+    the view looks at. A 2D family has none, and no level."""
     make, right, plain = doc.FamilyCreate, view.RightDirection, DB.Structure.StructuralType.NonStructural
     facing = lambda: DB.SketchPlane.Create(doc, DB.Plane.CreateByOriginAndBasis(spot, right, view.UpDirection))
     named = lambda: DB.SketchPlane.Create(doc, on.Id)
     whole = lambda: on.GetPlaneReference() if isinstance(on, DB.Level) else on.GetReference()
-    return [(IN_VIEW, lambda: make.NewFamilyInstance(spot, symbol, view)),
+    ways = [(IN_VIEW, lambda: make.NewFamilyInstance(spot, symbol, view)),
             (u"on a work plane that faces the view", lambda: make.NewFamilyInstance(spot, symbol, facing(), plain)),
-            (u"on the plane as its work plane", lambda: make.NewFamilyInstance(spot, symbol, named(), plain)),
+            on and (u"on the plane as its work plane", lambda: make.NewFamilyInstance(spot, symbol, named(), plain)),
             (u"on a work plane, with a direction", lambda: make.NewFamilyInstance(spot, symbol, right, facing(), plain)),
             (u"on that work plane as on a face", lambda: make.NewFamilyInstance(facing().GetPlaneReference(), spot, right, symbol)),
-            (u"on the plane as on a face", lambda: make.NewFamilyInstance(whole(), spot, right, symbol)),
+            on and (u"on the plane as on a face", lambda: make.NewFamilyInstance(whole(), spot, right, symbol)),
             (u"at a point", lambda: make.NewFamilyInstance(spot, symbol, plain)),
-            (u"on the level", lambda: make.NewFamilyInstance(spot, symbol, level, plain))]
+            level and (u"on the level", lambda: make.NewFamilyInstance(spot, symbol, level, plain))]
+    return [w for w in ways if w]
 
 
 def put_down(doc, put):

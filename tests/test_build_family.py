@@ -303,6 +303,23 @@ try:
     square = [("DET_Sample Square", square)]
     shown, page, files, state = press([0, "DET_Sample Section", True], square, template="Detail Items", **flat)
     assert "test sizes passed" in page and len(state.all("DetailLine") or state.all("DetailCurve")) == 4, (page[:2000], shown)
+    # Revit takes no script's way to place the inner one: a person places it, and the second click checks
+    plain = copy.deepcopy(drawing)
+    hold = plain["families"][1]["nested"][0]
+    del hold["links"]
+    for key in ("tables_approved", "check_stamp"):
+        plain["approval"][key] = {"fingerprint": R.fingerprint(plain)}
+
+    def none(sim):
+        sim.flat_in_flat, sim.flat_ways = True, ()
+    for lock, words in ((True, "test sizes passed"), (False, "Tube didn't follow at")):
+        stay = {}
+        page = press([0, "DET_Sample Section", True], square, template="Detail Items", stay=stay, prepare=none,
+                     files=[("downloads", "p.json", dict(build_file, recipe=plain))])[1]
+        assert "No script can place Tube, so you do that by hand." in page.replace("&#39;", "'") and "Place Tube by hand" in page, page[:3000]
+        behaviours.place_by_hand(stay["sim"].state, "DET_Sample Square", [((45, 45, 0), [h["plane"] for h in hold["holds"]])], lock=lock, levels=32768)
+        page = press(["check"], stay=stay, files=())[1].replace("&#39;", "'")
+        assert words in page, page[:3000]
     page = press([0, "DET_Sample Square", True], **flat)[1]              # the wrong template is open
     assert "This recipe needs 'Detail Items'" in page and "Nothing in the family was changed." in page, page[:2000]
 

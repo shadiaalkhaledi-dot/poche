@@ -201,9 +201,20 @@ assert not sim.state.param_named("Panel Height") and not sim.open, "the build wa
 print("WRONG STARTS PASSED")
 
 # ---- 5. a slanted side has no known lock, so it must never look held
-r = build_family.build_all(sample_recipe.slanted(), standards)[0][1]
+def no_sketch_ends(sim):
+    sim.deny = lambda member, args: "No." if member == "Line.GetEndPointReference" else None
+slant = sample_recipe.slanted()
+r = build_family.build(slant, standards, slant["families"][0]["name"], prepare=no_sketch_ends)[0]
 assert r["result"] == "FAIL" and "Arm/side 5" in [l["id"] for l in r["locks"] if l["held"] < l["tests"]], report.as_text(r)
-print("SLANTED SIDE PASSED (reported as not held)")
+assert [m for m in r["log"] if m["what"].startswith("Extra hold refused, by the end of an edge")], report.as_text(r)
+# held at both its ends, it follows
+r = build_family.build(slant, standards, slant["families"][0]["name"])[0]
+taken = [m["name"] for m in r["log"] if m["what"] == "Extra hold taken by the end of a line in the sketch"]
+assert not r["break"] and not [c for c in r["cases"] if c.get("faults")] and all(l["held"] == l["tests"] for l in r["locks"]), report.as_text(r)
+assert taken == ["Arm/corner 1, Y", "Arm/corner 5, Z"], taken
+# an arc between held corners and a corner that is left loose stay as they built in Revit
+assert not [e for s in tube["families"][0]["solids"] for l in R.outline(s, tube["sizes"])["loops"] for e in R.slant_ends(l)]
+print("SLANTED SIDE PASSED (held by its ends, and reported as not held without them)")
 
 # ---- 5a. what Revit might do that nobody has seen yet
 def with_revit(prepare, name=bracket["name"], loaded=()):
@@ -596,6 +607,30 @@ assert len(flat[1][1]["locks"]) == 15 and not [m for m in flat[1][1]["log"] if "
 
 def draw(prepare=None, folder=build_family.LIB):
     return build_family.build(drawing, standards, drawing["main"], (("DET_Sample Square", square),), engine_folder=folder, prepare=prepare)[0]
+
+
+# a 2D part in a 2D family: nobody has seen how Revit takes it. In a 3D family it refused the first way on 2026-12-26
+plain = json.loads(json.dumps(drawing))
+del plain["families"][1]["nested"][0]["links"]
+
+
+def draw_part(recipe, ways=None):
+    def prepare(sim):
+        if ways is not None:
+            sim.flat_in_flat, sim.flat_ways = True, ways
+    return build_family.build(recipe, standards, drawing["main"], (("DET_Sample Square", square),), prepare=prepare)[0]
+for one in (plain, drawing):                         # without links and with them
+    for ways, how in ((None, "placed in the view"), (("sketch", "point"), "placed on a work plane that faces the view. Refused in the view: Family cannot be placed")):
+        r = draw_part(one, ways)
+        assert fine(r) and not r["refused"] and not r["to_place"] and [m for m in r["log"] if how in m["what"]], report.as_text(r)
+        assert [q["answer"] for q in r["learned"] if q["asked"] == "the placement type of DET_Sample Square"] == ["ViewBased"], r["learned"]
+r = draw_part(plain, ())                             # no way at all: the rest is built, and a person places it
+steps = str(report.place_step(r))
+assert r["result"] == "INCOMPLETE" and [p["part"] for p in r["to_place"]] == ["Tube"] and "takes no way" not in report.as_text(r), report.as_text(r)
+assert "Click Create > Detail Component and pick DET_Sample Square, type Standard" in steps and "Work Plane" not in steps and "Foreground" not in steps, steps
+r = draw_part(drawing, ())                           # with links it can't be left to a person yet
+assert r["result"] == "BROKE" and "Revit takes no way to place 'Tube'. The first answer: Family cannot be placed" in report.as_text(r), report.as_text(r)
+print("2D PART IN A 2D FAMILY PASSED")
 
 
 def levels(sim_seen):
