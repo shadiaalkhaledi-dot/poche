@@ -385,6 +385,12 @@ def regenerate(sim):
 def _(sim, d, what):
     ids = [what] if hasattr(what, "_id") else list(what)
     for i in ids:
+        if sim.state.categories.get(i._id) is not None and sim.state.categories[i._id].parent is not None:
+            del sim.state.categories[i._id]          # a subcategory a person or a script made. The planes on it go back to none
+            for e in sim.state.elements.values():
+                if getattr(e, "settings", None):
+                    e.settings = dict((k, v) for k, v in e.settings.items() if k != "CLINE_SUBCATEGORY" or getattr(v, "_id", v) != i._id)
+            continue
         if i._id not in sim.state.elements:
             sim.fail("ArgumentException", "The id %s can't be deleted: no such element." % i._id)
         if getattr(sim.state.elements[i._id], "template", False) and not sim.may_delete:
@@ -1482,7 +1488,8 @@ def _(sim, f, c):
         add_category(sim.state, "Hidden Lines", c._id)
 
 
-rule("get", "Settings.Categories", label="reference")(lambda sim, s: sim.make("Categories", _text="Categories"))
+rule("get", "Settings.Categories", label="reference")(lambda sim, s: sim.make(
+    "Categories", _text="Categories", _items=[category(sim, k) for k, r in sorted(sim.state.categories.items()) if r.parent is None]))
 rule("get", "Category.Id", label="reference")(lambda sim, c: sim.eid(c._id))
 rule("get", "Category.Name", label="revit")(lambda sim, c: cat_rec(sim, c).name)
 rule("get", "Category.Parent", label="reference")(lambda sim, c: category(sim, cat_rec(sim, c).parent) if cat_rec(sim, c).parent else None)
@@ -1896,7 +1903,7 @@ rule("get", "FamilyParameter.Definition", label="revit")(
 rule("get", "FamilyParameter.Id", label="reference")(lambda sim, p: sim.eid(p._id))
 rule("get", "FamilyParameter.IsInstance", label="reference")(lambda sim, p: family_param(sim, p).instance)
 rule("get", "FamilyParameter.Formula", label="reference")(
-    lambda sim, p: family_param(sim, p).formula or getattr(family_param(sim, p), "claims", None))
+    lambda sim, p: family_param(sim, p).formula or getattr(family_param(sim, p), "claims", None) or sim.no_formula)
 
 
 @rule("get", "FamilyParameter.IsDeterminedByFormula", label="revit")

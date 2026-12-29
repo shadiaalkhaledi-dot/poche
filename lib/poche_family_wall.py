@@ -19,7 +19,7 @@ from pyrevit import DB
 
 import poche_family_report as report
 import poche_family_run as run
-from poche_family_engine import MM, first_line, undo
+from poche_family_engine import MM, first_line, thicken, undo
 from poche_names import name_of
 
 NAME = u"Wall opening trial"
@@ -339,7 +339,7 @@ def hold(doc, ask, wall, opening, front, goals, planes, how, find, sides):
 
 def in_a_thicker_wall(doc, ask, wall, by):
     """make it thicker, then say where its faces went and whether the planes on them went too."""
-    thicker(doc, wall)
+    thicken(doc, wall, THICK)
     ask.told(FACE, u"the wall made %g thick%s. It is" % (THICK, by), u"%g" % round(wall.Width * MM, 2), u"%g" % THICK)
     for word, side in SIDES:
         y = u"at %g" % round(face_at(wall, side) + 0.0, 2)
@@ -423,13 +423,3 @@ def spread(opening):
 
 def words_for(sides):
     return u"from %g to %g and up from %g to %g" % tuple(round(v, 1) + 0.0 for v in sides)
-
-
-def thicker(doc, wall):
-    """the wall gets a copy of its type with one thicker layer, as a wall in a project can be thicker than the template's."""
-    other = wall.WallType.Duplicate("Poche Test")
-    layers = other.GetCompoundStructure()
-    layers.SetLayerWidth(0, (THICK - wall.Width * MM) / MM + layers.GetLayerWidth(0))
-    other.SetCompoundStructure(layers)
-    wall.WallType = other
-    doc.Regenerate()

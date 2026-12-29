@@ -244,11 +244,11 @@ try:
         return shown, page, files
     shown, page, files = in_a_wall()
     assert shown[0][3][0][1] == "Trial: an opening in the wall" and [f[:26] for f in files] == ["Wall opening trial revit 2"] * 2, (shown, files)
-    assert "hoped for" not in page and "('29 of 29', 'Answers as we hoped')" in page and "Close this family without saving." in page, page
+    assert page.count("hoped for") == 2 and "('27 of 29', 'Answers as we hoped')" in page and "Close this family without saving." in page, page
     for words in ("the wall's exterior face: at (0, 75, 0), faces (0, 1, 0)", "what it can be placed on: OneLevelBasedHosted, host Wall", "openings that are there already: 0",
                   "the text Placement Side: at (0, -914.4, 0), nearest to the wall's interior face", "as a door, does it have Width: yes, type", "as a door, does it have Sill Height: no",
                   "Height set to 0, reads: 0", "drawn in the middle of the wall. It runs: from -500 to 500 and up from 0 to 2000",
-                  "held by the lines of its sketch. The opening runs: from -530 to 550 and up from 0 to 2080", "held by the faces it leaves in the wall. The opening runs: from -530 to 550",
+                  "held by the lines of its sketch. The opening runs: from -530 to 550 and up from 0 to 2080", "held by the faces it leaves in the wall. The opening runs: from -500 to 500 and up from 0 to 2000 (hoped for: from -530 to 550",
                   "the plane held to its interior face, held by the lines of its sketch: at -150", "the plane held to its exterior face, before anything is cut: at 150",
                   "locks still there, held by the lines of its sketch: 4", "locks still there, held by the faces it leaves in the wall: 3"):
         assert words in page, (words, page)
@@ -259,8 +259,8 @@ try:
             (dict(opening_at=9), "the plane held to its interior face, before anything is cut: at -150", None),
             (dict(off_the_floor=True), "lifted off the floor. It runs: from -500 to 500 and up from 500 to 2000", "bottom side"),
             (dict(off_the_floor=True), "held by the lines of its sketch. The opening runs: from -530 to 550 and up from 500 to 2080", None),
-            (dict(wall_box=(-600, 600, 0, 2100)), "It runs: from -360 to 360 and up from 0 to 1470", "hoped for"),
-            (dict(wall_box=(0, 3000, 0, 2400)), "The opening runs: from 970 to 2050 and up from 0 to 1760", "hoped for"),
+            (dict(wall_box=(-600, 600, 0, 2100)), "It runs: from -360 to 360 and up from 0 to 1470", None),
+            (dict(wall_box=(0, 3000, 0, 2400)), "The opening runs: from 970 to 2050 and up from 0 to 1760", None),
             (dict(unread="Width"), "as a door, does it have Width: yes, not read", "does it have Height: no"),
             (dict(no_sketch_lines=True), "left side, held by the lines of its sketch: nothing there to lock (hoped for: locked)", "4, held by the lines"),
             (dict(no_reveals=True), "top side, held by the faces it leaves in the wall: nothing there to lock (hoped for: locked)", None),
@@ -270,7 +270,7 @@ try:
         assert there in page and (gone is None or gone not in page) and "drawn in" in page, (there, page)
     page = in_a_wall(opening=(-400, 450, 0, 1900))[1]
     assert "an opening that is there already: from -400 to 450 and up from 0 to 1900" in page and "so that one is tried" in page and "The opening runs: from -430 to 500 and up from 0 to 1980" in page, page
-    assert "hoped for" not in page, page
+    assert page.count("hoped for") == 2, page
     # it isn't offered in a family without a wall, nor in one that isn't empty
     assert "wall" not in [o[0] for o in press([None])[0][0][3]]
     print("WALL TRIAL PASSED")
@@ -326,7 +326,7 @@ try:
     assert shown[1][3][0][1] == "All 3 small parts in one go" and [s[0] for s in shown[2:]] == ["Build 3 parts?"] + ["Pick the template once"] * len(picks), shown
     label = "%s v%s" % (many["id"], many["version"])
     assert made == {label: [n + ".rfa" for n in sorted(names[:3])]}, made
-    assert "All 3 parts are built, tested and saved." in page and "select every family in it" in page and "pick DET_Sample Boards" in page, page
+    assert "All 3 parts are built, tested and saved." in page and "select every family in it" in page and "Leave out any with a number at the end" in page and "pick DET_Sample Boards" in page, page
     assert not sim.behind and not sim.state.all("Extrusion") and len(sim.saved) == 3 and [len(s.all("FilledRegion")) for s in sim.saved.values()] == [1, 1, 0]
     assert len(sets) == 1 and sets[0]["format"] == "dlg-report-set/1" and [p["family"] for p in sets[0]["parts"]] == names[:3] and sets[0]["folder"] == label, sets
     assert [r["recipe"]["family"] for r in sets[0]["reports"]] == names[:3] and all(p["saved"] for p in sets[0]["parts"]) and work not in json.dumps(sets[0]["parts"])
