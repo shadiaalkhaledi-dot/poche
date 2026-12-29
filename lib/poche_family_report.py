@@ -15,6 +15,7 @@ STEPS = [u"template and category", u"family type", u"parameters", u"reference pl
 TEMPLATE = u"Template has "                          # log lines that say what was there, not what was made
 KINDS = [u"script fault", u"wrong call", u"Revit refused it", u"a size that breaks", u"a formula"]
 
+THICKER = u"whether a family in a wall follows a thicker wall"
 BROKE, FAILED, INCOMPLETE, CLEAN, PASSED = (u"BROKE", u"FAIL", u"INCOMPLETE", u"NO DIFFERENCE EXPECTED", u"PASS")
 
 

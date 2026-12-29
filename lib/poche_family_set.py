@@ -11,19 +11,17 @@ Calls checked against Poche's Revit 2025 reference: Application.NewFamilyDocumen
 seen them run in Revit yet, so the first set shows whether a family builds in a file that isn't on screen.
 """
 import io
-import json
 import os
 import shutil
 import time
 
 import poche_family_recipe as R
+import poche_family_record as known
 import poche_family_report as report
 import poche_family_run as run
 
-FORMAT = u"dlg-report-set/1"
+FORMAT = known.SET
 CATEGORY = u"Revit didn't let Poch\u00e9 change it"   # in the engine's words when a part has to become a door and can't
-DRAWN_SINCE = 18                                     # the first engine that draws every part as this one does. Raise it with any
-                                                     # change to how a part is drawn, or an older one is taken for the same
 
 
 def small_parts(recipe):
@@ -37,26 +35,9 @@ def built_before(reports, recipe):
     so a person decides."""
     prints = dict((f["name"], R.part_print(recipe, f)) for f in small_parts(recipe))
     found = {}
-    for x in sorted(os.listdir(reports)) if os.path.isdir(reports) else []:
-        if not x.endswith(u".json"):
-            continue
-        try:
-            with io.open(os.path.join(reports, x), encoding="utf-8") as f:
-                r = json.load(f)
-            if r["where"] != u"revit":
-                continue
-            if r["format"] == FORMAT:
-                kept = [p["family"] for p in r["parts"] if p["saved"]]
-                all_of = [(one, r["folder"]) for one in r["reports"] if one["job"] in kept]
-            else:
-                all_of = [(r, None)]
-            for one, folder in all_of:
-                same = one["result"] == report.PASSED and one["recipe"].get("part") and one["recipe"]["part"] == prints.get(one["job"])
-                same = same and int(one["versions"].get("engine") or 0) >= DRAWN_SINCE
-                if same and one["when"] >= found.get(one["job"], one)["when"]:
-                    found[one["job"]] = {"when": one["when"], "folder": folder}
-        except (EnvironmentError, ValueError, KeyError, TypeError, AttributeError):      # a file that isn't a report says nothing
-            continue
+    for one, folder, kept, _ in reversed(known.reports_in(reports, list(prints))):
+        if one["result"] == report.PASSED and (kept or not folder) and known.same((one,), prints[one["job"]]):
+            found[one["job"]] = {"when": one["when"], "folder": folder}
     return found
 
 
@@ -197,7 +178,7 @@ def summary(out, recipe, left=None):
         return u"All %d parts are saved, but %s finished." % (len(rows), u"1 isn't" if len(open_yet) == 1 else u"%d aren't" % len(open_yet)), steps
     names = [r["family"] for r in rows] + list(left or {})
     for f in [f for f in recipe["families"] if [n for n in R.needs(f) if n in names]][:1]:
-        steps += [u"Use File > New > Family and pick %s." % f["template"],
+        steps += [u"Click Build Family and pick %s. Poch\u00e9 opens a new family for it, at Fine." % f["name"],
                   u"Use Insert > Load Family. Open that folder, select every family in it, and click Open. Leave out any with a number at the end of its name, like .0001: those are Revit's own backups."] + (
                   [u"If Revit opens a Specify Types window, select every row in it and click OK."] if tables else []) + load_too(left or {}) + [
                   u"Click Build Family again and pick %s." % f["name"]]

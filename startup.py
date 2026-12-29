@@ -43,6 +43,16 @@ except Exception:
     pass
 
 
+# ---- is there a newer Poché? ----------------------------------------------------------------------
+# Git asks GitHub by itself in the background, and leaves the answer in a file. Revit never waits for it.
+# A Poché button that is clicked later reads the file and says so.
+try:
+    import poche_outside
+    poche_outside.look_for_newer(os.path.dirname(os.path.abspath(__file__)), poche_outside.answer_file())
+except Exception:
+    pass   # no Git, or not in Revit: nobody is told, and Help > Update still works
+
+
 # ---- panel-name line (the design board's coloured line above each panel name) ----------------
 # pyRevit's bundle.yaml can only FILL the panel-name bar. Revit's ribbon (AdWindows) takes any WPF
 # brush for that bar, so Poché paints a gradient that is the material colour for the top few pixels
