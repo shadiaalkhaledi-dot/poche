@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """What the Keynotes window knows and does, without a window, Revit or Excel.
 
-    Desk(rows, uses, bank, page, speller)    the list, the filters, the note that is open, undo, what will change
+    Desk(rows, uses, bank, page, speller, types, unread)    the list, the filters, the note that is open, undo, what will change
     Memory(path)                       which Excel belongs to which model, on this computer
     beside(text)                       the Excel that most likely writes this text file
-    page_notes(folders), bank_notes(folders)    notes saved from the keynotes page, and the bank
+    page_notes(folders, model), bank_notes(folders)    notes saved from the keynotes page or asked for by another tool, and the bank
+    libraries(folders), keep_library(folder, library)    the finishes of each project, saved from the keynotes page
 
-uses: {code: [tag]}, and a tag is [(kind of view, sheet number or empty)]: a legend can be on many sheets. Runs on IronPython 2.7 and CPython 3.
+uses: {code: [tag]}, and a tag is [(kind of view, sheet number or empty)]: a legend can be on many sheets. The code is
+empty for tags without one. types: {code: how many types and materials hold it}. Runs on IronPython 2.7 and CPython 3.
 """
 import glob
 import io
@@ -17,7 +19,9 @@ import re
 import poche_keynotes as K
 
 ALL, FIX, SPELL, CHANGED, PAGE = u"all", u"fix", u"spell", u"changed", u"page"
-ANY, USED, UNUSED = u"Any", u"Used", u"Not used"
+UNUSED, LOST, FINISH = u"unused", u"lost", u"finish"
+ANY = u"Any"
+STATUS = {u"spec": u"in the spec", u"open": u"being worked out", u"draw": u"colour on drawings", u"off": u"not used"}
 
 
 def natural(text):
@@ -40,14 +44,15 @@ class Line(object):
 
 
 class Desk(object):
-    def __init__(self, rows, uses=None, bank=(), page=(), speller=None):
-        self.speller = speller
+    def __init__(self, rows, uses=None, bank=(), page=(), speller=None, types=None, unread=0):
+        self.speller, self.types, self.unread = speller, types or {}, unread
+        self.library, self.finishes, self.lost = u"", [], None
         if speller:
             speller.learn(r.text for r in rows)
-        have = set(r.text.upper() for r in rows)
+        have = set(K.plain(r.text) for r in rows)
         self.rows, self.uses, self.bank = rows, uses or {}, list(bank)
-        self.page = [n for n in page if n[u"text"].upper() not in have]          # not the ones added before
-        self.group, self.search, self.view, self.sheet, self.used, self.show = u"", u"", ANY, ANY, ANY, ALL
+        self.page = [n for n in page if K.plain(n[u"text"]) not in have]          # not the ones added before
+        self.group, self.search, self.view, self.sheet, self.show = u"", u"", ANY, ANY, ALL
         self.open, self._undo, self._typing = None, [], None
         self.look()
 
@@ -56,6 +61,170 @@ class Desk(object):
         self.faults, found = {}, K.faults(self.rows, speller=self.speller)
         for i in found:
             self.faults[self.rows[i]] = found[i]
+        parents = K.titles(self.rows)
+        for r in self.rows if self.finishes else ():
+            said = self._against(r) if r.text and not r.gone and r.code not in parents else []
+            if said:
+                self.faults[r] = self.faults.get(r, []) + said
+
+    # ---- the project's finishes library ----
+    def use_library(self, name, finishes):
+        """finishes: [{"code", "note", "group", "section", "status", "material"}]. Empty for none."""
+        self.library, self.finishes = name, finishes
+        self.look()
+
+    def finish_of(self, code):
+        return [f for f in self.finishes if f[u"code"].upper() == code.upper()]
+
+    def _against(self, r):
+        """what the library says about a note with a finish code."""
+        same = self.finish_of(r.code)
+        if not same:
+            return []
+        out, notes = [], []
+        for f in same:
+            if K.plain(f[u"note"]) not in [K.plain(n) for n in notes]:
+                notes.append(f[u"note"])
+        if len(notes) > 1:
+            out.append(K.Fault(K.CHECK, u"The finishes library uses this code for %d finishes" % len(notes)))
+        elif K.plain(notes[0]) != K.plain(r.text):
+            out.append(K.Fault(K.CHECK, u"The finishes library says: %s" % notes[0], notes[0]))
+        if not [f for f in same if f[u"status"] != u"off"]:
+            out.append(K.Fault(K.CHECK, u"The finishes library marks this finish as not used"))
+        return out
+
+    def to_add(self):
+        """the finishes of the library that have no note yet. Not the ones that are marked as not used."""
+        have, out = set(c.upper() for c in self._written()), []
+        for f in self.finishes:
+            if f[u"status"] != u"off" and f[u"code"].upper() not in have:
+                have.add(f[u"code"].upper())
+                out.append(f)
+        return out
+
+    def add_finish(self, f):
+        self.pick(None)
+        self._keep()
+        self._add_finish(f)
+        self.look()
+
+    def add_finishes(self):
+        """all of them. One undo takes them back."""
+        some = self.to_add()
+        if some and self.groups():
+            self.pick(None)
+            self._keep()
+            for f in some:
+                self._add_finish(f)
+            self.open = None
+            self.look()
+
+    def _add_finish(self, f):
+        waits = [r for r in self.rows if r.code.upper() == f[u"code"].upper()]
+        code = waits[0].code if waits else f[u"code"]
+        self._bring(code, f[u"group"])
+        self.open.text = f[u"note"]
+
+    # ---- tags with no note, notes nobody uses ----
+    def _written(self):
+        return set(r.code for r in self.rows if r.code and r.text and not r.gone)
+
+    def missing(self):
+        """the codes that tags ask for and the list has no note for. The tags without any code come last."""
+        have = self._written()
+        out = []
+        for code in sorted((c for c in self.uses if c and c not in have), key=natural) + ([u""] if self.uses.get(u"") else []):
+            if self._fits(self.uses[code]):
+                out.append(code)
+        return out
+
+    def why_missing(self, code):
+        """(in a few words, in full)"""
+        n = len(self.uses[code])
+        some = u"%d tag%s in this model" % (n, u"" if n == 1 else u"s")
+        if not code:
+            return u"No code", u"Poch\u00e9 finds no code in %s. Select %s in Revit to choose a note." % (some, u"it" if n == 1 else u"them")
+        here = [r for r in self.rows if r.code == code]
+        asks = u"%s ask%s for %s" % (some, u"s" if n == 1 else u"", code)
+        if [r for r in here if r.gone]:
+            return u"You removed its note", u"%s, and you removed that note." % asks
+        if here:
+            return u"In the list, but it has no text yet", u"%s, and its note has no text yet." % asks
+        return u"Not in the list", u"%s, and the list has no such note." % asks
+
+    def was_removed(self, code):
+        return bool([r for r in self.rows if r.code == code and r.gone])
+
+    def write_missing(self, code):
+        """a note for the tags that ask for this code."""
+        if not self.groups():
+            return
+        self.pick(None)
+        self._keep()
+        self._bring(code)
+        self.look()
+
+    def unused(self, r):
+        """no tag shows it, and no type or material holds it. Never a note that was only just written."""
+        return bool(r.text) and not r.gone and not self.is_new(r) and not self.uses.get(r.code) and not self.types.get(r.code)
+
+    def not_used(self):
+        return len([r for r in self.notes() if self.unused(r)])
+
+    def _fits(self, uses):
+        return (self.view, self.sheet) == (ANY, ANY) or bool([
+            1 for tag in uses for v, s in tag if self.view in (ANY, v) and self.sheet in (ANY, s)])
+
+    def _bring(self, code, words=u""):
+        """opens a note with this code: the row that waits for it, the one that was removed, or a new one."""
+        here = [r for r in self.rows if r.code == code]
+        if here:
+            here[0].gone = False
+            self.open, self._typing = here[0], None
+        else:
+            self._place(self.home_of(code, words), u"", code, False)
+
+    def home_of(self, code, words=u""):
+        """the title a code most likely belongs under."""
+        groups, prefix = self.groups(), K.prefix_of(code).upper()
+        codes = [g.code for g in groups]
+        for g in groups:
+            if prefix and g.code.upper() == prefix:
+                return g.code
+        alike = [r for r in self.rows if r.under in codes and r.code and K.prefix_of(r.code).upper() == prefix]
+        if prefix and alike:
+            return alike[-1].under
+        if not prefix:
+            def near(r):
+                n = 0
+                while n < len(code) and r.code[n] == code[n]:
+                    n += 1
+                return n, -abs(int(r.code) - int(code))
+            alike = [r for r in alike if len(r.code) == len(code)]
+            best = max(alike, key=near) if alike else None
+            if best is not None and near(best)[0] >= (2 if len(code) > 4 else 1):
+                return best.under
+            for g in groups:
+                if len(code) > 4 and code[:2] in re.findall(u"[0-9]+", g.code):
+                    return g.code
+        finishes = [g for s in self.sections() if re.search(u"FINISH|MATERIAL", s.text.upper()) for g in self.groups_in(s)]
+        wanted = [w.rstrip(u"S") for w in re.findall(u"[A-Z]{4,}", words.upper())]
+        scored = [(len([w for w in wanted if w in g.text.upper()]), -i, g.code) for i, g in enumerate(finishes or groups)]
+        if words:
+            return max(scored)[2]
+        return self.group if self.group in codes else codes[0]
+
+    def _free(self, group):
+        """the next free code, never one that tags or the finishes library already ask for."""
+        asked = [c for c in self.missing_codes() if c] + [f[u"code"] for f in self.to_add()]
+        held = [K.Row(c, u"held", u"") for c in asked]
+        for r in held:
+            r.gone = True
+        return K.free_code(self.rows + held, group)
+
+    def missing_codes(self):
+        have = self._written()
+        return [c for c in self.uses if c not in have]
 
     # ---- titles ----
     def titles(self):
@@ -124,10 +293,10 @@ class Desk(object):
 
     def filtered(self):
         return bool(self.group or self.search.strip() or self.show != ALL or
-                    [x for x in (self.view, self.sheet, self.used) if x != ANY])
+                    [x for x in (self.view, self.sheet) if x != ANY])
 
     def clear(self):
-        self.group, self.search, self.view, self.sheet, self.used, self.show = u"", u"", ANY, ANY, ANY, ALL
+        self.group, self.search, self.view, self.sheet, self.show = u"", u"", ANY, ANY, ALL
 
     def shown(self):
         """[(title row, [note rows])], and how many were found only by meaning or a slip in typing."""
@@ -138,12 +307,9 @@ class Desk(object):
             if family is not None and r.under not in family:
                 continue
             if self.show == FIX and r not in self.faults or self.show == CHANGED and not r.change() or (
-                    self.show == SPELL and not self.misspelled(r)):
+                    self.show == SPELL and not self.misspelled(r)) or self.show == UNUSED and not self.unused(r):
                 continue
-            if self.used != ANY and bool(uses) != (self.used == USED):
-                continue
-            if (self.view, self.sheet) != (ANY, ANY) and not [
-                    1 for tag in uses for v, s in tag if self.view in (ANY, v) and self.sheet in (ANY, s)]:
+            if not self._fits(uses):
                 continue
             if self.search.strip():
                 hit = K.finds(self.search, u"%s %s %s" % (r.code, r.text, names.get(r.under, u"")))
@@ -159,6 +325,24 @@ class Desk(object):
         out = []
         if self.show == PAGE:
             return [Line(u"page", u"", n[u"text"], u"add", u"", i) for i, n in enumerate(self.page)]
+        if self.show == LOST:
+            for code in self.missing():
+                n = len(self.uses[code])
+                if self.search.strip() and not K.finds(self.search, u"%s %s" % (code, self.why_missing(code)[0])):
+                    continue
+                out.append(Line(u"lost", code or u"No code", u"%s\n%s" % (self.why_missing(code)[0], self.places(code)),
+                                u"%d tag%s" % (n, u"" if n == 1 else u"s"), u"stop", code))
+            return out
+        if self.show == FINISH:
+            group = None
+            for f in self.to_add():
+                if self.search.strip() and not K.finds(self.search, u"%s %s %s" % (f[u"code"], f[u"note"], f[u"group"])):
+                    continue
+                if f[u"group"] != group:
+                    group = f[u"group"]
+                    out.append(Line(u"head", u"", group or u"Other finishes"))
+                out.append(Line(u"finish", f[u"code"], f[u"note"], STATUS.get(f[u"status"], u""), u"", f))
+            return out
         for title, rows in self.shown()[0]:
             out.append(Line(u"head", u"", u"%s   %s" % (title.code, title.text) if title else u"Under no title"))
             out += [self.line(r) for r in rows]
@@ -175,7 +359,8 @@ class Desk(object):
         elif not r.text:
             state, mark = u"empty", u""
         else:
-            state, mark = u"%d tag%s" % (tags, u"" if tags == 1 else u"s") if tags else u"not used", u"ok" if tags else u""
+            state, mark = u"%d tag%s" % (tags, u"" if tags == 1 else u"s") if tags else (
+                u"in a type" if self.types.get(r.code) else u"not used"), u"ok" if tags else u""
         if faults and not r.gone:
             stop = [f for f in faults if f.level == K.STOP]
             state, mark = (u"must fix", u"stop") if stop else (state if change else u"check", u"check")
@@ -262,8 +447,8 @@ class Desk(object):
         self._place(code, text)
         return self.open
 
-    def _place(self, group, text, code=None):
-        code = code or K.free_code(self.rows, group)
+    def _place(self, group, text, code=None, look=True):
+        code = code or self._free(group)
         free = [r for r in self.rows if r.code == code and not r.text and r.under == group]
         if free:
             row = free[0]
@@ -274,13 +459,15 @@ class Desk(object):
             self.rows = self.rows[:last + 1] + [row] + self.rows[last + 1:]
         row.text, row.under = K.clean(text), group
         self.open, self._typing = row, None
-        self.look()
+        if look:
+            self.look()
 
     def is_new(self, row):
         return row.was is None or not row.was[0]
 
     def move(self, group):
-        """under another title. A new note gets that title's next code, any other keeps its own: tags hold it."""
+        """under another title. A new note gets that title's next code, any other keeps its own: tags hold it. So does a
+        new note whose code tags or the finishes library ask for."""
         r = self.open
         if r is None or r.under == group or not group:
             return
@@ -288,8 +475,9 @@ class Desk(object):
         self._typing = None
         if self.is_new(r):
             text = r.text
+            asked = r.was is None and (r.code in self.uses or self.finish_of(r.code))
             self._lift(r)
-            self._place(group, text)
+            self._place(group, text, r.code if asked else None)
         else:
             r.under = group
             self.look()
@@ -310,6 +498,13 @@ class Desk(object):
             self._keep()
         self._lift(r)
         code, said, offer = K.own_code(self.rows, group, typed)
+        if code and not K.clean(typed):
+            code = self._free(group)
+        elif code and self.uses.get(code):
+            said += u" %d tag%s in this model already ask%s for it." % (
+                (len(self.uses[code]), u"s", u"") if len(self.uses[code]) > 1 else (1, u"", u"s"))
+        if offer and (offer in self.uses or self.finish_of(offer)):
+            offer = None
         self._place(group, text, code or before)
         self._typing = u"code"
         return said if code else u"%s This note still has %s." % (said, before), offer
@@ -367,10 +562,24 @@ class Desk(object):
                 for _, say, row, text in K.closest(r.text, pool)]
 
     def where(self, row, most=6):
-        """where the model shows it, in words."""
-        uses = self.uses.get(row.code, ())
-        if not uses:
-            return u"No tag in this model uses it."
+        """where the model shows it, in words, and what the finishes library knows about it."""
+        more = u""
+        for f in self.finish_of(row.code)[:1]:
+            more = u"\nFinish: %s%s%s." % (STATUS.get(f[u"status"], u"in the library"), u", section " + f[u"section"] if f[u"section"] else u"",
+                                          u", material " + f[u"material"] if f[u"material"] else u"")
+        types = self.types.get(row.code, 0)
+        held = u"%d type%s or material%s hold%s its code." % (
+            (types, u"", u"", u"s") if types == 1 else (types, u"s", u"s", u"")) if types else u""
+        if self.is_new(row) and not self.uses.get(row.code):
+            return more.strip()
+        if not self.uses.get(row.code):
+            return (u"No tag in this model shows it, but %s" % held if types else
+                    u"No tag, type or material in this model uses it. Another model that reads the same file may.") + more
+        return self.places(row.code, most) + more
+
+    def places(self, code, most=6):
+        """the sheets of the tags with this code, in words."""
+        uses = self.uses[code]
         places = sorted(set((s, v) for tag in uses for v, s in tag if s), key=lambda p: natural(p[0]))
         words = u"%d tag%s" % (len(uses), u"" if len(uses) == 1 else u"s")
         if not places:
@@ -466,14 +675,49 @@ def _newest(folders, pattern):
             continue
 
 
-def page_notes(folders):
-    """[{"text", "group", "prefix"}] from the newest file the keynotes page saved."""
+def page_notes(folders, model=None):
+    """[{"text", "group", "prefix"}] from the newest file the keynotes page saved, then the notes another Poch\u00e9 tool
+    found missing in this model."""
+    found, out = [], []
     for data in _newest(folders, u"Poche keynotes*.json"):
         if isinstance(data, dict) and data.get(u"format") == u"poche-keynotes":
-            return [{u"text": K.clean(n.get(u"text")), u"group": u"%s" % (n.get(u"group") or u""),
-                     u"prefix": K.clean(n.get(u"prefix"))}
-                    for n in data.get(u"notes", []) if K.clean(n.get(u"text"))]
-    return []
+            found.append(data)
+            break
+    found += [d for d in _newest(folders, u"Poche wanted notes*.json") if isinstance(d, dict) and
+              d.get(u"format") == u"poche-keynotes" and model and d.get(u"model") == model][:1]
+    for data in found:
+        for n in data.get(u"notes", []):
+            text = K.clean(n.get(u"text"))
+            if text and K.plain(text) not in [K.plain(x[u"text"]) for x in out]:
+                out.append({u"text": text, u"group": u"%s" % (n.get(u"group") or u""), u"prefix": K.clean(n.get(u"prefix"))})
+    return out
+
+
+LIBRARY = u"Poche finishes*.json"
+
+
+def libraries(folders):
+    """{project: its finishes library}, the newest one of each project that the keynotes page saved."""
+    out = {}
+    for data in _newest(folders, LIBRARY):
+        if not isinstance(data, dict) or data.get(u"format") != u"poche-finishes" or not isinstance(data.get(u"finishes"), list):
+            continue
+        name, made = K.clean(data.get(u"project")), u"%s" % (data.get(u"made") or u"")
+        if name and (name not in out or made > out[name][u"made"]):
+            some = [dict((k, K.clean(f.get(k))) for k in (u"code", u"note", u"group", u"section", u"status", u"material"))
+                    for f in data[u"finishes"] if isinstance(f, dict)]
+            out[name] = {u"format": u"poche-finishes", u"version": 1, u"project": name, u"made": made,
+                         u"finishes": [f for f in some if f[u"code"] and f[u"note"]]}
+    return out
+
+
+def keep_library(folder, library):
+    """a copy beside Poch\u00e9's other notes, so the finishes stay when Downloads is emptied."""
+    name = re.sub(u'[\\\\/:*?"<>|]+', u" ", library[u"project"]).strip()
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    with io.open(os.path.join(folder, u"Poche finishes %s.json" % name), "w", encoding="utf-8") as f:
+        f.write(u"" + json.dumps(library, indent=1, sort_keys=True))
 
 
 def bank_notes(folders):

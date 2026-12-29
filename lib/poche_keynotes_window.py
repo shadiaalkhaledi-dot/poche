@@ -5,13 +5,15 @@ It only shows and changes a Desk (lib/poche_keynotes_desk.py). It never writes a
 closes with SAVE, and the button does the rest, so nothing of Revit's can hide behind it. The same Desk can be opened
 again with every change still in it.
 
-    show(desk, about, target, ...) -> (SAVE | FILES | None, also write and reload the text file)
+    show(desk, about, target, ...) -> (SAVE | FILES | SELECT | None, also write and reload the text file)
+
+With SELECT, desk.lost is the code whose tags the person wants to see in Revit.
 """
 import poche_dialogs as D
 import poche_keynotes as K
 import poche_keynotes_desk as N
 
-SAVE, FILES = u"save", u"files"
+SAVE, FILES, SELECT = u"save", u"files", u"select"
 CLOSE, FAULTS, SECTIONS = 5, 4, 8                       # how many close notes, faults and sections have a place
 
 CODE = u"The next free code. You can type your own, such as GL or AHU."
@@ -126,12 +128,13 @@ def _label(text, extra=u""):
 
 def _filter(name, text, column):
     return u'<StackPanel Grid.Column="%d" Margin="0,0,%d,0">%s<ComboBox x:Name="%s"/></StackPanel>' % (
-        column, 0 if column == 2 else 8, _label(text), name)
+        column, 0 if column == 1 else 8, _label(text), name)
 
 
 def body(height):
     chips = u"".join(u'<Button x:Name="%s_b" Content="%s" Style="{StaticResource Chip}"/>' % x for x in (
-        (u"all", u"All"), (u"fix", u"To fix"), (u"spell", u"Spelling"), (u"chg", u"Changed"), (u"page", u"From your page")))
+        (u"all", u"All"), (u"fix", u"To fix"), (u"spell", u"Spelling"), (u"unused", u"Not used"),
+        (u"lost", u"Tags with no note"), (u"finish", u"Finishes to add"), (u"chg", u"Changed"), (u"page", u"From your page")))
     sections = u"".join(u'<Button x:Name="section_%d" Style="{StaticResource Chip}"/>' % i for i in range(SECTIONS))
     faults = u"".join(
         u'<Grid x:Name="fault_%d" Margin="0,0,0,5"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>'
@@ -158,14 +161,20 @@ def body(height):
         u'Margin="13,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>'
         u'<Button x:Name="new_b" Grid.Column="1" Content="Write a note" Style="{StaticResource Secondary}"/></Grid>'
         u'<Grid Grid.Row="1" Margin="0,10,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>'
-        u'<ColumnDefinition Width="*"/></Grid.ColumnDefinitions>%s%s%s</Grid>'
+        u'</Grid.ColumnDefinitions>%s%s</Grid>'
         u'<WrapPanel Grid.Row="2">%s</WrapPanel>'
         u'<StackPanel Grid.Row="3" Orientation="Horizontal" Margin="2,0,0,6"><TextBlock x:Name="sum_tb" Style="{StaticResource Small}" Margin="0,0,12,0"/>'
+        u'<Button x:Name="every_b" Style="{StaticResource Quiet}" Margin="0,0,12,0"/>'
         u'<Button x:Name="clear_b" Content="Clear filters" Style="{StaticResource Quiet}"/></StackPanel>'
         u'<Border Grid.Row="4" Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" CornerRadius="10" Padding="5">%s</Border></Grid>'
         # the note
         u'<ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto"><Grid Margin="0,0,8,0">'
         u'<TextBlock x:Name="none_tb" Text="Choose a note to change it, or write a new one." Style="{StaticResource Small}" Margin="2,8,0,0"/>'
+        u'<StackPanel x:Name="lost_p"><TextBlock x:Name="lost_t" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" Margin="2,0,0,10"/>'
+        u'<TextBlock x:Name="lost_s" TextWrapping="Wrap" Margin="2,0,0,8"/><TextBlock x:Name="lost_w" Style="{StaticResource Small}" Margin="2,0,0,14"/>'
+        u'<Button x:Name="fill_b" Content="Write this note" Style="{StaticResource Primary}" Margin="0,0,0,8"/>'
+        u'<Button x:Name="tags_b" Style="{StaticResource Secondary}" Margin="0,0,0,10"/>'
+        u'<TextBlock x:Name="lost_n" Style="{StaticResource Small}" Margin="2,0,0,0"/></StackPanel>'
         u'<StackPanel x:Name="edit_p"><TextBlock x:Name="what_tb" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" Margin="2,0,0,10"/>'
         u'<StackPanel x:Name="section_p">%s<WrapPanel Margin="0,0,0,4">%s</WrapPanel></StackPanel>'
         u'%s<ComboBox x:Name="group_cb" Margin="0,0,0,10"/>'
@@ -185,7 +194,7 @@ def body(height):
         u'<StackPanel Grid.Row="2" Margin="0,12,0,0"><CheckBox x:Name="text_ck" Foreground="#1B2430"/>'
         u'<TextBlock x:Name="stop_tb" Style="{StaticResource Small}" Margin="0,6,0,0"/></StackPanel></Grid></Grid>'
         % (height, LOOK, _list(u"side_lb", SIDE, 5),
-           _filter(u"view_cb", u"Drawing type", 0), _filter(u"sheet_cb", u"Sheet", 1), _filter(u"used_cb", u"In this model", 2),
+           _filter(u"view_cb", u"Drawing type", 0), _filter(u"sheet_cb", u"Sheet", 1),
            chips, _list(u"list_lb", NOTE, 7), _label(u"Section"), sections, _label(u"Title"), _label(u"Code"), _label(u"Note"), faults, near,
            _list(u"diff_lb", DIFF, 0)))
 
@@ -206,12 +215,14 @@ def _see(control, yes):
 
 
 class _Keynotes(D.PocheWindow):
-    def __init__(self, desk, about, target, habits, extra, review):
+    def __init__(self, desk, about, target, habits, extra, review, library):
+        self.library = library
         self.desk, self.target, self.habits, self.extra = desk, target, habits, extra
         self.reviewing, self._busy, self._recoded, self.behind = False, True, False, len(extra(desk))
         width, height = _room()
         links = (u'<Button x:Name="undo_b" Content="Undo" Style="{StaticResource Link}"/>'
-                 u'<Button x:Name="how_b" Content="How this project writes its notes" Style="{StaticResource Link}"/>'
+                 u'<Button x:Name="how_b" Content="How notes are written here" Style="{StaticResource Link}"/>'
+                 u'<Button x:Name="lib_b" Content="Finishes library" Style="{StaticResource Link}"/>'
                  u'<Button x:Name="file_b" Content="Use another file" Style="{StaticResource Link}"/>')
         D.PocheWindow.__init__(self, u"Project keynotes", body(height),
                                [(u"back_b", u"Close", u"secondary"), (u"save_b", u"Review and save", u"primary")],
@@ -222,7 +233,6 @@ class _Keynotes(D.PocheWindow):
         self.timer.Interval = TimeSpan.FromSeconds(0.35)
         self.timer.Tick += self._typed
         self.view_cb.ItemsSource, self.sheet_cb.ItemsSource = desk.views(), desk.sheets()
-        self.used_cb.ItemsSource = [N.ANY, N.USED, N.UNUSED]
         self.text_ck.IsChecked = True
         self._wire()
         self._fill_filters()
@@ -237,7 +247,7 @@ class _Keynotes(D.PocheWindow):
         self.list_lb.SelectionChanged += self._select
         self.search_tb.TextChanged += self._search
         self.note_tb.TextChanged += self._note
-        for box, name in ((self.view_cb, "view"), (self.sheet_cb, "sheet"), (self.used_cb, "used")):
+        for box, name in ((self.view_cb, "view"), (self.sheet_cb, "sheet")):
             box.SelectionChanged += self._filter(box, name)
         self.group_cb.SelectionChanged += self._move
         self.group_cb.DropDownClosed += self._no_title
@@ -247,9 +257,13 @@ class _Keynotes(D.PocheWindow):
         self.note_tb.LostFocus += self._note_done
         for i in range(SECTIONS):
             getattr(self, "section_%d" % i).Click += self._section(i)
-        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.spell_b, N.SPELL), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
+        for button, what in self._chips():
             button.Click += self._show(what)
         self.clear_b.Click += self._clear
+        self.every_b.Click += lambda s, a: self._do(self._all_finishes)
+        self.fill_b.Click += self._write_lost
+        self.tags_b.Click += self._see_tags
+        self.lib_b.Click += self._library
         self.new_b.Click += self._new
         self.remove_b.Click += lambda s, a: self._do(self.desk.remove)
         self.undo_b.Click += lambda s, a: self._do(self.desk.undo)
@@ -264,13 +278,19 @@ class _Keynotes(D.PocheWindow):
             getattr(self, "near_o_%d" % i).Click += self._near(i, False)
             getattr(self, "near_u_%d" % i).Click += self._near(i, True)
 
+    def _chips(self):
+        return ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.spell_b, N.SPELL), (self.unused_b, N.UNUSED), (self.lost_b, N.LOST),
+                (self.finish_b, N.FINISH), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE))
+
     # ---- show what the desk says ----
     def relist(self):
         """the list again, for new filters or another number of notes."""
         self._busy, desk = True, self.desk
         self.lines = desk.lines()
         self.list_lb.ItemsSource = self.lines
-        here = [x for x in self.lines if x.Kind == u"note" and x.key is desk.open]
+        here = [x for x in self.lines if x.Kind == u"note" and x.key is desk.open or x.Kind == u"lost" and x.key == desk.lost]
+        if desk.show != N.LOST or not here:
+            desk.lost = None
         self.list_lb.SelectedItem = here[0] if here else None
         if here:
             self.list_lb.ScrollIntoView(here[0])
@@ -279,10 +299,15 @@ class _Keynotes(D.PocheWindow):
         self.side_lb.SelectedItem = ([x for x in side if x.key == desk.group] or side)[0]
         n = len([x for x in self.lines if x.Kind != u"head"])
         soft = desk.shown()[1] if desk.search.strip() else 0
-        self.sum_tb.Text = u"Choose a note to add it to this project." if desk.show == N.PAGE else (
+        few = {N.PAGE: u"Choose a note to add it to this project.", N.FINISH: u"Choose a finish to add it, with its own code.",
+               N.LOST: u"%d to look at.%s" % (n, u" Poch\u00e9 couldn't read %d more tag%s." % (
+                   desk.unread, u"" if desk.unread == 1 else u"s") if desk.unread else u"")}
+        self.sum_tb.Text = few[desk.show] if desk.show in few else (
             u"%d note%s%s" % (n, u"" if n == 1 else u"s", u", %d by meaning or spelling" % soft if soft else u"")
             if n else u"Nothing here. Try other words, or clear the filters.")
         _see(self.clear_b, desk.filtered())
+        _see(self.every_b, desk.show == N.FINISH and n > 1 and not desk.search.strip())
+        self.every_b.Content = u"Add all %d" % n
         self._busy = False
         self._counts()
 
@@ -302,10 +327,15 @@ class _Keynotes(D.PocheWindow):
         self.fix_b.Content = u"To fix %d" % desk.to_fix()
         self.spell_b.Content = u"Spelling %d" % desk.to_spell()
         _see(self.spell_b, desk.to_spell() > 0 or desk.show == N.SPELL)
+        for button, words, many, what in ((self.unused_b, u"Not used", desk.not_used(), N.UNUSED),
+                                          (self.lost_b, u"Tags with no note", len(desk.missing()), N.LOST),
+                                          (self.finish_b, u"Finishes to add", len(desk.to_add()), N.FINISH)):
+            button.Content = u"%s %d" % (words, many)
+            _see(button, many > 0 or desk.show == what)
         self.chg_b.Content = u"Changed %d" % n
         self.page_b.Content = u"From your page %d" % len(desk.page)
         _see(self.page_b, len(desk.page) > 0 or desk.show == N.PAGE)
-        for button, what in ((self.all_b, N.ALL), (self.fix_b, N.FIX), (self.spell_b, N.SPELL), (self.chg_b, N.CHANGED), (self.page_b, N.PAGE)):
+        for button, what in self._chips():
             button.Tag = u"on" if desk.show == what else u""
         self.undo_b.IsEnabled = desk.can_undo() and not self.reviewing
         _see(self.undo_b, desk.can_undo() and not self.reviewing)
@@ -317,7 +347,17 @@ class _Keynotes(D.PocheWindow):
     def edit(self):
         """the open note on the right."""
         r, self._busy = self.desk.open, True
-        _see(self.none_tb, r is None)
+        code = self.desk.lost if r is None else None
+        _see(self.none_tb, r is None and code is None)
+        _see(self.lost_p, code is not None)
+        if code is not None:
+            self.lost_t.Text = code or u"No code"
+            self.lost_s.Text, self.lost_w.Text = self.desk.why_missing(code)[1], self.desk.places(code)
+            _see(self.fill_b, bool(code))
+            self.fill_b.Content = u"Bring it back" if self.desk.was_removed(code) else u"Write this note"
+            self.tags_b.Content = u"Select the tag in Revit" if len(self.desk.uses[code]) == 1 else u"Select the tags in Revit"
+            self.lost_n.Text = (u"The note gets the code %s, so the tags have a note after you save. " % code if code else u"") + (
+                u"Selecting closes this window and opens the view of the first tag.")
         _see(self.edit_p, r is not None)
         if r is not None:
             new = self.desk.is_new(r)
@@ -329,7 +369,7 @@ class _Keynotes(D.PocheWindow):
             self.code_s.Text = CODE if new else u"The code stays, so tags keep their note."
             self.note_tb.Text = r.text
             self.note_tb.IsEnabled = self.group_cb.IsEnabled = self.section_p.IsEnabled = not r.gone
-            self.where_tb.Text = u"" if self.desk.is_new(r) else self.desk.where(r)
+            self.where_tb.Text = self.desk.where(r)
             self.remove_b.Content = u"Bring it back" if r.gone else u"Remove this note"
         self._busy = False
         self.assist()
@@ -482,7 +522,7 @@ class _Keynotes(D.PocheWindow):
         if not self._busy and item is not None:
             self._settle()
             self.desk.group = item.key
-            if self.desk.show == N.PAGE:
+            if self.desk.show in (N.PAGE, N.LOST, N.FINISH):
                 self.desk.show = N.ALL
             self.relist()
 
@@ -492,6 +532,16 @@ class _Keynotes(D.PocheWindow):
             return
         if item.Kind == u"page":
             self._do(self._from_page, item.key)
+            return
+        if item.Kind == u"finish":
+            self._do(self._from_library, item.key)
+            return
+        if item.Kind == u"lost":
+            self._settle()
+            self.desk.pick(None)
+            self.desk.lost = item.key
+            self._counts()
+            self.edit()
             return
         typed, count = self._settle(), len(self.desk.rows)
         if item.key not in self.desk.rows:                           # the open note itself, which got another code just now
@@ -508,6 +558,43 @@ class _Keynotes(D.PocheWindow):
     def _from_page(self, i):
         self.desk.add_page(i)
         self._fresh()
+
+    def _from_library(self, finish):
+        self.desk.add_finish(finish)
+        self._fresh()
+
+    def _all_finishes(self):
+        self.desk.add_finishes()
+        self.desk.clear()
+        self.desk.show = N.CHANGED
+        self._fill_filters()
+
+    def _write_lost(self, sender, args):
+        back = self.desk.was_removed(self.desk.lost)
+        self._do(self._write, self.desk.lost)
+        if not back:
+            self.note_tb.Focus()
+
+    def _write(self, code):
+        self.desk.write_missing(code)
+        self._fresh()
+
+    def _see_tags(self, sender, args):
+        if self._may_leave():
+            self.done(SELECT)
+
+    def _library(self, sender, args):
+        """another finishes library for this project, chosen in the button's own question."""
+        self._settle()
+        found = self.library()
+        if found is not None:
+            self.desk.use_library(*found)
+            if self.desk.show == N.FINISH or self.desk.to_add():
+                self.desk.clear()
+                self._fill_filters()
+                self.desk.show = N.FINISH if self.desk.to_add() else N.ALL
+            self.relist()
+            self.edit()
 
     def _fresh(self):
         """shows a note that was just made, whatever the filters were."""
@@ -543,7 +630,7 @@ class _Keynotes(D.PocheWindow):
     def _fill_filters(self):
         busy, self._busy = self._busy, True
         self.view_cb.SelectedItem, self.sheet_cb.SelectedItem = self.desk.view, self.desk.sheet
-        self.used_cb.SelectedItem, self.search_tb.Text = self.desk.used, self.desk.search
+        self.search_tb.Text = self.desk.search
         self._busy = busy
 
     def _clear(self, sender, args):
@@ -608,6 +695,7 @@ class _Keynotes(D.PocheWindow):
         _see(self.review_g, on)
         _see(self.how_b, not on)
         _see(self.file_b, not on)
+        _see(self.lib_b, not on)
         self.back_b.Content = u"Back" if on else u"Close"
         self.save_b.Content = u"Save" if on else u"Review and save"
         if on:
@@ -664,10 +752,11 @@ class _Keynotes(D.PocheWindow):
                                   yes=u"Leave", no=u"Stay", danger=True, eyebrow=u"Keynotes")
 
 
-def show(desk, about, target=u"Excel", habits=(), extra=lambda desk: [], review=False):
-    """(SAVE, also write and reload), (FILES, False) for another file, or (None, False). target: what the notes are written to, "Excel" or "text file".
-    extra(desk): [Change] the text file needs besides, because the Excel is newer. review: open on what will change."""
-    w = _Keynotes(desk, about, target, habits, extra, review)
+def show(desk, about, target=u"Excel", habits=(), extra=lambda desk: [], review=False, library=lambda: None):
+    """(SAVE, also write and reload), (FILES, False) for another file, (SELECT, False), or (None, False). target: what the notes are written to, "Excel" or "text file".
+    extra(desk): [Change] the text file needs besides, because the Excel is newer. review: open on what will change.
+    library(): asks which finishes library this project uses. (name, finishes), or None to leave it as it is."""
+    w = _Keynotes(desk, about, target, habits, extra, review, library)
     try:
         w.ShowDialog()
     finally:
