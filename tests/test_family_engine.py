@@ -454,8 +454,8 @@ assert fine(r) and not r["refused"] and not r["without"], report.as_text(r)
 assert [numbers["opening:" + s] for s in ("left", "right", "bottom", "top")] == [-450, 450, 0, 2000] and numbers["plane:Trim_Front"] == numbers["nested:Left Bracket:y"] == -95, numbers
 assert dict((l["id"], l["moved"] > 0) for l in r["locks"] if l["held_by"] in ("opening_edge", "wall_face")) == {
     "Opening/left": True, "Opening/right": True, "Opening/top": True, "Opening/bottom": False, "Wall_Face/face": False}
-thick = lambda r: [q["answer"] == q["expected"] for q in r["learned"] if "thicker wall" in q["settles"]]
-assert thick(r) == [True] and len(state.all("WallType")) == 1 and state.kind == "Doors" and [c.name for c in state.all("Control")] == ["VerticalArrow"], r["learned"]
+thicker = lambda r: [q["answer"] == q["expected"] for q in r["learned"] if "thicker wall" in q["settles"]]
+assert thicker(r) == [True] and len(state.all("WallType")) == 1 and state.kind == "Doors" and [c.name for c in state.all("Control")] == ["VerticalArrow"], r["learned"]
 assert [state.values[t.id][state.param_named("Default Elevation").id] for t in state.types] == [0, 0] and state.param_named("Width").formula == "0 mm"
 assert abs(state.all("Opening")[0].loops[0]["v"][0][0] - (40 - 450) / 304.8) < 1e-9, "Revit's own 0 lies 40 beside the middle of this wall"
 strict = copy.deepcopy(holed)                        # locks the recipe doesn't leave open: a refusal stops it, and is named
@@ -465,7 +465,7 @@ to_a = lambda *kinds: no(lambda m, a: m.endswith("NewAlignment") and [x for x in
 r = in_the_wall(strict, deny=to_a("wallface"))[0]
 assert r["break"] and "No." in r["break"]["error"] and "Wall_Face/face to the wall's interior face" in report.as_text(r), report.as_text(r)
 r = in_the_wall(deny=to_a("wallface"))[0]            # left open: it comes out right in this wall, and the thicker one shows it
-assert not [c for c in r["cases"] if c.get("faults")] and thick(r) == [False] and [w["id"] for w in r["without"]] == ["Wall_Face/face"], report.as_text(r)
+assert not [c for c in r["cases"] if c.get("faults")] and thicker(r) == [False] and [w["id"] for w in r["without"]] == ["Wall_Face/face"], report.as_text(r)
 assert "Don't use this family in a wall of another thickness yet" in report.as_text(r) and "plane Wall_Face is at -75.000 and should be at -150.000" in report.as_text(r)
 for change in (dict(deny=to_a("reveal")), dict(no_sketch_lines=True)):       # the hole stays where it is: every size that moves it says so
     r = in_the_wall(**change)[0]
@@ -475,7 +475,7 @@ assert r["break"] and "The opening could not be created." in r["break"]["error"]
 r = in_the_wall(deny=no(lambda m, a: m.endswith("NewControl")))[0]
 assert fine(r) and "In the view 'Ref. Level' click Create > Control, pick Single Vertical" in r["refused"][0]["why"], r["refused"]
 r = in_the_wall(deny=no(lambda m, a: m.endswith("Duplicate")))[0]
-assert fine(r) and thick(r) == [False] and not r["refused"], r["learned"]        # it couldn't be tried: said, and nothing more
+assert fine(r) and thicker(r) == [False] and not r["refused"], r["learned"]        # it couldn't be tried: said, and nothing more
 other_wall = copy.deepcopy(standards)
 other_wall["templates"]["Sample Wall.rft"]["host_wall"]["faces"]["interior"] = -100
 r = build_family.build(holed, other_wall, hole, ((bracket["name"], plate),))[0]
@@ -1791,7 +1791,7 @@ if in_ironpython.console():
     assert compare.compare_cases(with_part(given=middles)[0]["cases"], one["second"]["cases"])[0] == [], report.as_text(one["second"])
     for (name, mine), theirs in zip(build_family.build_all(holed, standards), in_ironpython.reports(holed, standards)):
         assert theirs["result"] == "NO DIFFERENCE EXPECTED" and fine(mine), report.as_text(theirs)
-        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and thick(theirs) == thick(mine), report.as_text(theirs)
+        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and thicker(theirs) == thicker(mine), report.as_text(theirs)
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
