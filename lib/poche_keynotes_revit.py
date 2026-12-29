@@ -101,13 +101,12 @@ def _code(tag, notes, by_text):
         text = (tag.TagText or u"").strip()                          # its number, or its note
     except Exception:
         text = None
-    for said in (value, text):
-        if said and said in notes:
-            return said
-    for said in (value, text):
-        alike = by_text.get(K.plain(said), ()) if said else ()
-        if len(alike) == 1:
-            return alike[0]
+    said = value or text                                             # what it shows may be older than its code
+    if said and said in notes:
+        return said
+    alike = by_text.get(K.plain(said), ()) if said else ()
+    if len(alike) == 1:
+        return alike[0]
     if value:
         return value                                                 # a code the list doesn't have
     return u"" if p is not None and text is not None and text in (u"", u"?") else None

@@ -114,6 +114,10 @@ twice.pick(at(twice, u"201"))
 twice.write(u"CHANGED")
 assert len(twice.stopped()) == 1 and u"used twice" in twice.stopped()[0]
 assert N.Desk([]).new() is None
+other = N.Desk(rows(LIST + [(u"IG1", u"GLASS", u"200")]), {u"ig1": [[(u"Plan", u"A1")]]})
+other.write_missing(u"ig1")
+other.write(u"CLEAR GLASS")
+assert other.stopped() == [u"ig1 (the list also has IG1, so use one way of writing it)"]
 print("WRITING PASSED")
 
 # ---- section, title, code ----
@@ -229,6 +233,19 @@ d.undo()
 assert len(d.to_add()) == 2 and at(d, u"IGL1").text == u""
 d.use_library(u"", [])
 assert d.to_add() == [] and not d.stopped()
+d.want([{u"text": u"Old glass, tinted."}, {u"text": u"PIVOT", u"group": u"05"}, {u"text": u"pivot."}])     # for another tool
+assert d.open is None and not d.can_undo() and len([r for r in d.rows if r.asked]) == 1
+d.pick([r for r in d.rows if r.asked][0])
+d.write(u"PIVOT, FLOOR")
+d.recode(u"PV")
+d.move(u"IGL")
+while d.can_undo():                                         # undo keeps what was asked, whatever was done to the note
+    assert u"PIVOT" in d.wanted([{u"text": u"PIVOT"}])
+    d.undo()
+assert d.wanted([{u"text": u"PIVOT"}, {u"text": u"NOT HERE"}]) == {u"PIVOT": [r for r in d.rows if r.asked][0].code}
+d.pick([r for r in d.rows if r.asked][0])
+d.write(u"PIVOT, FLOOR")
+assert d.wanted([{u"text": u"PIVOT"}, {u"text": u"NOT HERE"}]) == {u"PIVOT": d.open.code} and d.open.text == u"PIVOT, FLOOR"
 print("FINISHES PASSED")
 
 # ---- spelling ----
@@ -787,7 +804,7 @@ views = {u"1": view("Detail"), u"2": view("FloorPlan"), u"3": view("FloorPlan", 
 doc = NS(IsFamilyDocument=False, IsModelInCloud=False, IsWorkshared=False, PathName=u"C:/model.rvt", Title=u"model", table=Table(text),
          GetElement=lambda i: views.get(i.ToString()), ports=[NS(SheetId=Id(9), ViewId=Id(1)), NS(SheetId=Id(9), ViewId=Id(3))],
          tags=[tag(u"07001", 1), tag(u"07001", 2), tag(None, 2, u"201"), tag(None, 1, u"SOME WORDS"), tag(u"202", 9)])
-odd = [tag(u"07099", 1), tag(None, 1), tag(None, 2, u"?"), tag(None, 2, u"Steel angle"), tag(u"VAPOUR MEMBRANE", 1, u"07001")]
+odd = [tag(u"07099", 1), tag(None, 1), tag(None, 2, u"?"), tag(None, 2, u"Steel angle"), tag(u"VAPOUR MEMBRANE", 1, u"STEEL ANGLE"), tag(u"07099", 1, u"STEEL ANGLE")]
 T.pyrevit.revit = NS(doc=doc, uidoc=None)
 import poche_keynotes_revit as R      # noqa: E402
 NOTES = dict((x[0], x[1]) for x in LIST if x[1])
@@ -796,31 +813,34 @@ assert found.unread == 1 and found.types == {u"07002": 2} and found.ids[u"202"] 
     u"07001": [[(u"Detail", u"A1.01")], [(u"Plan", u"A1.01")]], u"201": [[(u"Plan", u"A1.01")]], u"202": [[(u"Sheet", u"A1.01")]]}
 doc.tags, plain_tags = odd, doc.tags
 found = R.used(doc, NOTES)
-assert sorted((c, len(found.ids[c])) for c in found.ids) == [(u"", 2), (u"05048", 1), (u"07001", 1), (u"07099", 1)] and not found.unread
+assert sorted((c, len(found.ids[c])) for c in found.ids) == [(u"", 2), (u"05048", 1), (u"07001", 1), (u"07099", 2)] and not found.unread
 doc.tags = plain_tags
 assert R.linked_file(doc) == text and R.linked_file(NS(table=Table(None))) is None
 SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Keynotes.pushbutton", "script.py")
 E.save, tries = plain_save, []
+import poche_keynotes_run as RUN      # noqa: E402
+import poche_keynotes_add as ADD      # noqa: E402
 
 
-def button(*steps):
+def button(*steps, **more):
     """presses the button. Each step is what the person does in the next window. Everything has to be used."""
     del log[:]
+    wanted = more.get("wanted")
     T.SCRIPT.extend(steps)
     with io.open(SCRIPT_FILE, encoding="utf-8") as f:
         source = f.read().split(u"\nmain()\n")[0]
     space = {"__file__": SCRIPT_FILE, "__name__": "button"}
     exec(compile(source, SCRIPT_FILE, "exec"), space)
-    space["T"] = NS(run=lambda path, home: (tries.append(path), os.path.isdir(home) or os.makedirs(home),
+    RUN.T = NS(run=lambda path, home: (tries.append(path), os.path.isdir(home) or os.makedirs(home),
                                             NS(folder=home, as_text=lambda: u"report", good=lambda: good[0], lines=[(False, u"A check", u"")]))[2])
     # its save was bound before the stand-in took Excel's place
     keep = P.Project.save
     P.Project.save = lambda self, desk, publish: keep(self, desk, publish, write=plain_save)
     try:
-        space["main"]()
+        return ADD.add(doc, os.path.join(work, u"exchange", u"keynotes"), wanted) if wanted else space["main"]()
     finally:
         P.Project.save = keep
-    assert not T.SCRIPT and not picked, T.SCRIPT
+        assert not T.SCRIPT and not picked, T.SCRIPT
 
 
 def write_one(words):
@@ -899,9 +919,45 @@ try:
         choose(w, u"07099")
         T.click(w.tags_b)
     button(look)
-    assert shown == [[(u"07099", 1, u"")]] and not log
+    assert shown == [[(u"07099", 1, u""), (u"07099", 1, u"STEEL ANGLE")]] and not log
     button(lambda w: (w.finish_b.Content == u"Finishes to add 4" or 1 / 0) and T.press(w, T.Key.Escape))
+    memory = N.Memory(os.path.join(work, u"exchange", u"keynotes", u"projects.json"))
+    memory.keep(u"c:/model.rvt", excel=book)
+    # another tool's notes: one is there, two are new, and one of them gets other words and another title in the window
+    want = [{u"text": u"Vapour membrane."}, {u"text": u"STEEL PIVOT", u"group": u"05"}, {u"text": u"SILICONE SEALANT", u"group": u"", u"prefix": u"SE1"}]
+
+    def review(w):
+        assert seen(w.review_g) and not seen(w.text_ck) and [x.State for x in w.diff_lb.Items] == [u"New", u"New"]
+        assert [x.Text.split(u"\n")[1] for x in w.diff_lb.Items] == [u"Under Div 05  METALS", u"Under Div 07  THERMAL"]
+        T.click(w.back_b)
+        choose(w, u"SE1")
+        type_in(w, u"SEALANT AT PIVOT")
+        w.group_cb.SelectedIndex = 0                         # moved, so it gets that title's next code
+        T.click(w.save_b)
+        T.click(w.save_b)
+    codes_now = button(review, ok, wanted=want)
+    back = dict((r.code, (r.text, r.under)) for r in E.read(book).rows if r.text)
+    assert codes_now[u"Vapour membrane."] == u"07001" and log == ["reload", "commit"]
+    assert back[codes_now[u"STEEL PIVOT"]] == (u"STEEL PIVOT", u"Div 05")
+    assert back[codes_now[u"SILICONE SEALANT"]] == (u"SEALANT AT PIVOT", u"Div 05") and b"SEALANT AT PIVOT" in read(text)
+    assert button(wanted=want[:2]) == {u"Vapour membrane.": u"07001", u"STEEL PIVOT": codes_now[u"STEEL PIVOT"]} and log == ["reload", "commit"]
+    was = read(book)
+    leave = lambda w: (T.click(w.back_b), T.SCRIPT.append(lambda n: T.click(n.ok_b)), T.click(w.back_b))    # noqa: E731
+    assert button(leave, wanted=[{u"text": u"ONE MORE"}]) is None and read(book) == was and not log
+    doc.table.status = "Failure"
+    assert button(lambda w: T.click(w.save_b), ok, wanted=[{u"text": u"ONE MORE"}]) is None and log == ["reload", "rollback"]
+    assert button(ok, wanted=[{u"text": u"ONE MORE"}]) is None
+    doc.table.status = "Success"
+    # the model reads another file, which can't be reached: never linked to ours without asking
+    doc.table = Table(os.path.join(work, u"gone.txt"))
+    assert button(no, wanted=want[:1]) is None and not log
+    assert u"gone.txt" in T.SHOWN[-1].xaml and u"Keynotes.txt" in T.SHOWN[-1].xaml
+    assert button(ok, wanted=want[:1]) == {u"Vapour membrane.": u"07001"} and log == [("link", text), "commit"]
+    doc.table, flat = Table(write(u"flat.txt", b"A\tHeading\t\r\n")), []
+    memory.keep(u"c:/model.rvt", excel=u"")
+    assert button(ok, wanted=want) is None and not log and u"needs a title" in T.SHOWN[-1].title_tb.Text
     doc.IsFamilyDocument = True
+    assert button(ok, wanted=want) is None
     button(ok)
     print("BUTTON PASSED")
 finally:

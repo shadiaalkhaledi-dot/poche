@@ -26,6 +26,7 @@ DATAJS = u"SheetClash_Data.js"
 PAGE = u"SheetClash.html"
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEEP_RUN_SHEETS = 12          # newest runs that get a worksheet of their own in the history workbook
+KEEP_PLAIN_RUNS = 30          # newest runs without a label that are shown. Every labelled run is, and every run file stays
 
 ROSTER_HEAD = [u"Match (file name or path, * wildcards)", u"Discipline", u"Owner (code, not a person)",
                u"Number blocks (e.g. M42.8.01-M42.8.99; comma separated)", u"Expected (yes/no)",
@@ -79,7 +80,7 @@ def load_runs(folder):
                     runs.append(json.loads(f.read()))
             except Exception:
                 pass                    # a half-synced file: skip it this time
-    runs.sort(key=lambda r: r.get(u"utc", u""))
+    runs.sort(key=lambda r: (r.get(u"utc", u""), _natural(r.get(u"run_id", u""))))
     return runs
 
 
@@ -175,6 +176,14 @@ def label_of(run, st):
     return st[u"run_labels"].get(run[u"run_id"]) or run.get(u"label") or u""
 
 
+def shown(runs, st):
+    """The runs the workbook and the page show: every labelled one and the newest others. A project of 900 sheets adds
+    half a megabyte to the page with each run, so all of them would make each check slower than the one before."""
+    plain = [r for r in runs if not label_of(r, st)]
+    left_out = set(id(r) for r in plain[:-KEEP_PLAIN_RUNS])
+    return [r for r in runs if id(r) not in left_out]
+
+
 def evaluate(runs, st):
     """Check every run against the runs labelled before it. Returns [(run, result)]."""
     out = []
@@ -268,7 +277,7 @@ def write_history(folder, evaluated, st):
 
 def write_data_js(folder, evaluated, st):
     """window.SHEETCLASH = {...}: the HTML page loads this with a <script> tag (works from disk)."""
-    data = {u"rules": [list(r) for r in SC.RULES], u"settings": {k: st[k] for k in (u"pattern", u"issue_labels")},
+    data = {u"rules": [list(r) for r in SC.RULES], u"words": SC.WORDS, u"settings": {k: st[k] for k in (u"pattern", u"issue_labels")},
             u"runs": [dict(r, result={u"flags": res[u"flags"], u"na": res[u"na"],
                                       u"models": dict((k, {u"discipline": v[u"discipline"], u"owner": v.get(u"owner", u""),
                                                            u"assigned": v[u"assigned"]})

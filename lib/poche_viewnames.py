@@ -9,6 +9,7 @@ Pure Python: no Revit here, so it can be tested on its own. The button script fe
 plain dicts and applies what it returns.
 """
 
+import json
 import re
 
 SEP = u" - "
@@ -197,3 +198,8 @@ def example(prefix, name):
     """What one view name becomes, for the dialog's grey line."""
     p, _bad = clean_prefix(prefix)
     return (p + SEP + name) if p else u"Left as it is"
+
+
+def as_json(data):
+    """json in plain letters: \u00e9 is written as an escape. IronPython's own json.dumps stops at the first accent."""
+    return re.sub(u"[^\x00-\x7f]", lambda m: u"\\u%04x" % ord(m.group(0)), u"" + json.dumps(data, ensure_ascii=False))

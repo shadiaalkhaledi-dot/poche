@@ -36,6 +36,7 @@ class Row(object):
     def __init__(self, code, text, under, place=None, new=False):
         self.code, self.text, self.under, self.place, self.gone = clean(code), clean(text), clean(under), place, False
         self.was = None if new else (self.text, self.under)
+        self.asked = u""                                            # the words another tool asked for, see Desk.want
 
     def change(self):
         if self.was is None or not self.was[0]:                     # new, or a free code that got its note

@@ -22,7 +22,9 @@ TOOLS = [
     (u"Print Sets · Survey", u"ViewSheetSet, ViewSheet, Parameter, FilteredElementCollector", u"db-u-v.md, db-g-i.md, db-e.md, db-f.md"),
     (u"Print Sets · Apply Plan (next)", u"ViewSheetSetting.Rename, PrintManager.PrintRange = Select", u"db-u-v.md, db-n-p.md, SDK ViewPrinter/PrintMgr.cs, help: PrintManager Class example"),
     (u"Detail Starter", u"ViewDrafting, Viewport, FamilyInstance.GetSubComponentIds, IndependentTag, ViewSchedule.CreateKeynoteLegend, ScheduleSheetInstance", u"db-u-v.md, db-f.md, db-g-i.md, db-s.md, db-b-c.md"),
+    (u"Issue Check", u"Revision, RevisionCloud.GetSheetIds, IndependentTag.GetTaggedLocalElementIds, ViewSheet.GetAllViewports, Viewport", u"RevitAPI.xml 2025.4, 29 Dec 2026"),
     (u"Keynotes", u"KeynoteTable, KeyBasedTreeEntryTable.Reload and LoadFrom, ExternalFileReference, IndependentTag, Material, Viewport, UIDocument.ShowElements", u"db-j-l.md, db-e.md, db-m.md, db-b-c.md, db-g-i.md, db-u-v.md"),
+    (u"Door Check", u"ViewSchedule, ScheduleDefinition, ScheduleField, FamilyInstance, PhaseFilter, Parameter, UIDocument.ShowElements", u"RevitAPI.xml and RevitAPIUI.xml, 2025.4"),
 ]
 # The build rules every tool follows (full list: docs/BUILD_RULES.md). "tested" = tests/test_scripts.py
 # fails any tool that breaks it. New trap found: add it here, in BUILD_RULES.md and in the tests.
@@ -33,6 +35,7 @@ RULES = [
     (u"Print range before ViewSheetSetting", u"Set PrintRange = Select before reading ViewSheetSetting, or Revit throws.",
      u"tested"),
     (u"Python 2 only", u"No f-strings, nonlocal or type hints; u\"\" text; io.open with utf-8 for files.", u"review"),
+    (u"Accents in json.dumps", u"IronPython stops at the first accent (\u00e9) without ensure_ascii=False. Found in Door Check, before Revit.", u"review"),
     (u"One transaction after a preview", u"Model changes: preview first, one undo step, roll back on any error. "
      u"Read-only tools open no transaction.", u"review"),
     (u"Poché dialogs only", u"choose, pick, ask_text, fill_in, confirm, notice. No stock Revit or pyRevit pop-ups.",
