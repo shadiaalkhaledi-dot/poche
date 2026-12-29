@@ -56,7 +56,7 @@ assert [(x.Code, x.State, x.Mark) for x in d.lines() if x.Kind == u"note"] == [
     (u"05048", u"not used", u""), (u"07001", u"2 tags", u"ok"), (u"07002", u"check", u"check"), (u"201", u"check", u"check"),
     (u"202", u"1 tag", u"ok")]
 for name, value, want in (("group", u"1", [u"05048", u"07001", u"07002"]), ("view", u"Elevation", [u"07001"]),
-                          ("sheet", u"A1.2", [u"201"]), ("used", N.UNUSED, [u"05048", u"07002"]), ("used", N.USED, [u"07001", u"201", u"202"]),
+                          ("sheet", u"A1.2", [u"201"]), ("show", N.UNUSED, [u"05048", u"07002"]),
                           ("show", N.FIX, [u"07002", u"201"]), ("show", N.CHANGED, []), ("search", u"caulking", [u"07002"]),
                           ("search", u"plan line", [u"202"])):
     d.clear()
@@ -157,6 +157,79 @@ assert flat.sections() == [] and [g.code for g in flat.groups_in(None)] == [u"W"
 flat.recode(u"X-")
 assert flat.open.code == u"X-" and flat.recode(flat.open.code)[1] == u"X-01"
 print("SECTION, TITLE AND CODE PASSED")
+
+# ---- tags with no note, notes nobody uses ----
+ASKS = dict(USES)
+ASKS.update({u"07012": [[(u"Detail", u"A5.02")], [(u"Detail", u"A4.01")], [(u"Detail", u"")]], u"IGL2": [[(u"Elevation", u"A6.10")]],
+             u"": [[(u"Plan", u"A1.2")]], u"07003": [[(u"Plan", u"A1.2")]]})
+d = N.Desk(rows(GLASS), ASKS, types={u"05048": 2})
+assert d.missing() == [u"07003", u"07012", u"IGL2", u""] and [d.why_missing(c)[0] for c in d.missing()] == [
+    u"Not in the list", u"Not in the list", u"In the list, but it has no text yet", u"No code"]
+assert d.why_missing(u"07012")[1] == u"3 tags in this model ask for 07012, and the list has no such note."
+assert d.places(u"07012") == u"3 tags, on A4.01 (detail), A5.02 (detail)."
+d.show = N.LOST
+assert [(x.Kind, x.Code, x.State, x.key) for x in d.lines()][1:] == [
+    (u"lost", u"07012", u"3 tags", u"07012"), (u"lost", u"IGL2", u"1 tag", u"IGL2"), (u"lost", u"No code", u"1 tag", u"")]
+d.sheet = u"A6.10"
+assert d.missing() == [u"IGL2"]
+d.clear()
+d.show = N.UNUSED                                           # 05048 is in two types
+assert codes(d) == [u"07002", u"GL3", u"W-07"] and d.not_used() == 3
+assert u"2 types or materials hold its code" in d.where(at(d, u"05048")) and u"Another model" in d.where(at(d, u"07002"))
+assert d.new(u"Div 07").code == u"07004"                    # never a code that tags ask for already
+d.write_missing(u"07012")
+assert (d.open.code, d.open.under) == (u"07012", u"Div 07") and u"07012" in d.missing()     # no text yet
+d.write(u"FLASHING, PREFINISHED")
+assert u"07012" not in d.missing() and [c.code for c in d.changes()] == [u"07012"]
+d.move(u"Div 05")
+assert (d.open.code, d.open.under) == (u"07012", u"Div 05")
+d.write_missing(u"IGL2")
+assert d.open is at(d, u"IGL2") and d.open.under == u"IGL"
+d.pick(at(d, u"07001"))
+d.remove()
+assert u"07001" in d.missing() and d.was_removed(u"07001") and u"you removed that note" in d.why_missing(u"07001")[1]
+d.write_missing(u"07001")
+assert not at(d, u"07001").gone and u"07001" not in d.missing() and len([r for r in d.rows if r.code == u"07001"]) == 1
+d.new(u"Div 07")
+assert u"1 tag in this model already asks for it" in d.recode(u"07003")[0] and d.open.code == u"07003"
+print("TAGS AND UNUSED NOTES PASSED")
+
+# ---- the finishes of the project ----
+
+
+def finish(code, note, group, status=u"spec", **more):
+    return dict(more, code=code, note=note, group=group, status=status, section=u"09 30 13", material=u"09_Tile")
+
+
+FIN = [finish(u"IGL1", u"GLASS, CLEAR", u"Glass"), finish(u"TL4", u"TILE, MATTE", u"Floors"), finish(u"GL3", u"OLD GLASS, TINTED", u"Glass", u"open"),
+       finish(u"W-07", u"wall.", u"Walls", u"off"), finish(u"W-08", u"NEVER", u"Walls", u"off"), finish(u"EP1", u"PAINT", u"Paint"),
+       finish(u"EP1", u"PANEL", u"Exterior")]
+d = N.Desk(rows(GLASS))
+assert d.to_add() == [] and d.to_fix() == 2
+d.use_library(u"Sample", FIN)
+assert [f[u"code"] for f in d.to_add()] == [u"IGL1", u"TL4", u"EP1"]
+assert [[f.text for f in d.faults[at(d, c)]] for c in (u"GL3", u"W-07")] == [
+    [u"The finishes library says: OLD GLASS, TINTED"], [u"The finishes library marks this finish as not used"]]
+assert u"being worked out, section 09 30 13, material 09_Tile" in d.where(at(d, u"GL3")) and not d.stopped()
+d.pick(at(d, u"GL3"))
+d.fix(d.faults[d.open][0])
+assert d.open.text == u"OLD GLASS, TINTED" and d.open not in d.faults
+assert d.new(u"IGL").code not in (u"IGL1", u"TL4")          # a finish waits for that code
+d.show = N.FINISH
+assert [(x.Kind, x.Code or x.Text, x.State) for x in d.lines()][:3] == [
+    (u"head", u"Glass", u""), (u"finish", u"IGL1", u"in the spec"), (u"head", u"Floors", u"")]
+d.add_finish(FIN[1])
+assert (d.open.code, d.open.text, d.open.under) == (u"TL4", u"TILE, MATTE", u"IFL")
+d.move(u"IGL")
+assert (d.open.code, d.open.under) == (u"TL4", u"IGL")      # its code stays
+d.add_finishes()
+assert d.to_add() == [] and at(d, u"IGL1").text == u"GLASS, CLEAR" and [f.text for f in d.faults[at(d, u"EP1")]] == [
+    u"The finishes library uses this code for 2 finishes"]
+d.undo()
+assert len(d.to_add()) == 2 and at(d, u"IGL1").text == u""
+d.use_library(u"", [])
+assert d.to_add() == [] and not d.stopped()
+print("FINISHES PASSED")
 
 # ---- spelling ----
 import poche_spelling as S           # noqa: E402
@@ -306,14 +379,26 @@ try:
     m = N.Memory(os.path.join(work, u"poche", u"projects.json"))
     m.keep(u"a model", text=text, excel=u"")
     m.tried(1)
+    m.keep(u"mod\u00e8le", text=u"C:/\u00c9tude/a.txt")     # IronPython's json stops on an accent unless it is told not to
     m = N.Memory(m.path)
-    assert m.get(u"a model") == {u"text": text, u"excel": u""} and m.tried() == 1 and m.get(u"other") == {}
+    assert m.get(u"a model") == {u"text": text, u"excel": u""} and m.tried() == 1 and m.get(u"other") == {} and u"\u00c9tude" in m.get(u"mod\u00e8le")[u"text"]
     for name, data in ((u"Poche keynotes 1.json", {u"format": u"poche-keynotes", u"notes": [{u"text": u" A  B ", u"group": u"07"}, {}]}),
                        (u"keynote bank v1.json", {u"notes": [{u"t": u"ONE"}, {u"t": u""}]})):
         with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
-            f.write(u"" + json.dumps(data))
+            f.write(u"" + json.dumps(data, ensure_ascii=False))
     write(u"Poche keynotes 2.json", b"not json")
     assert N.page_notes([work]) == [{u"text": u"A B", u"group": u"07", u"prefix": u""}] and N.bank_notes([work]) == [u"ONE"]
+    wanted = {u"format": u"poche-keynotes", u"model": u"m1", u"notes": [{u"text": u"a b."}, {u"text": u"PIVOT", u"group": u"08"}]}
+    lib = {u"format": u"poche-finishes", u"project": u"Sample: one", u"made": u"2026-12-01", u"finishes": [{u"code": u"TL1", u"note": u"OLD"}]}
+    for name, data in ((u"Poche wanted notes m1.json", wanted), (u"Poche finishes a.json", dict(lib, made=u"2026-12-02", finishes=[
+            {u"code": u"TL1", u"note": u" TILE  ONE \u00c9", u"status": u"spec", u"to_settle": u""}, {u"code": u"TL2"}])), (u"Poche finishes b.json", lib)):
+        with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps(data, ensure_ascii=False))
+    assert [n[u"text"] for n in N.page_notes([work], u"m1")] == [u"A B", u"PIVOT"] and len(N.page_notes([work], u"m2")) == 1
+    found = N.libraries([work])
+    assert list(found) == [u"Sample: one"] and [(f[u"code"], f[u"note"]) for f in found[u"Sample: one"][u"finishes"]] == [(u"TL1", u"TILE ONE \u00c9")]
+    N.keep_library(os.path.join(work, u"kept"), found[u"Sample: one"])
+    assert N.libraries([os.path.join(work, u"kept")]) == found
     print("FINDING FILES PASSED")
 finally:
     shutil.rmtree(work)
@@ -491,6 +576,75 @@ def use(w):
     assert w.closed
 
 
+def lists(w):
+    """the new lists: tags with no note, notes nobody uses, finishes."""
+    assert [seen(b) for b in (w.lost_b, w.unused_b, w.finish_b)] == [True, True, False] and not seen(w.lost_p)
+    T.click(w.unused_b)
+    assert [x.Code for x in w.list_lb.Items if x.Code] == [u"07002", u"GL3", u"W-07"] and w.unused_b.Content == u"Not used 3"
+    assert w.sum_tb.Text == u"3 notes, but Poch\u00e9 couldn't read 2 tags. Check before you remove one."
+    T.click(w.lost_b)
+    assert w.lost_b.Content == u"Tags with no note 4" and w.sum_tb.Text == u"4 to look at. Poch\u00e9 couldn't read 2 more tags."
+    w.list_lb.SelectedItem = w.list_lb.Items[3]
+    assert seen(w.lost_p) and not seen(w.edit_p) and not seen(w.none_tb) and not seen(w.fill_b) and w.lost_t.Text == u"No code"
+    w.list_lb.SelectedItem = w.list_lb.Items[1]
+    assert w.lost_t.Text == u"07012" and seen(w.fill_b) and w.tags_b.Content == u"Select the tags in Revit" and u"A5.02" in w.lost_w.Text
+    T.click(w.fill_b)
+    assert seen(w.edit_p) and not seen(w.lost_p) and w.code_tb.Text == u"07012" and w.desk.show == N.ALL
+    type_in(w, u"FLASHING")
+    assert w.lost_b.Content == u"Tags with no note 3"
+    answers = [None, (u"Sample", FIN)]
+    w.library = lambda: answers.pop(0)
+    T.click(w.lib_b)
+    assert not seen(w.finish_b)
+    T.click(w.lib_b)
+    assert w.desk.show == N.FINISH and w.finish_b.Content == u"Finishes to add 3" and seen(w.every_b) and w.every_b.Content == u"Add all 3"
+    w.list_lb.SelectedItem = [x for x in w.list_lb.Items if x.Code == u"TL4"][0]
+    assert w.code_tb.Text == u"TL4" and w.note_tb.Text == u"TILE, MATTE" and u"material 09_Tile" in w.where_tb.Text
+    T.click(w.finish_b)
+    T.click(w.every_b)
+    assert w.desk.show == N.CHANGED and w.chg_b.Content == u"Changed 4" and not seen(w.finish_b) and not seen(w.every_b)
+    T.click(w.lost_b)
+    w.list_lb.SelectedItem = w.list_lb.Items[0]
+    T.SCRIPT.append(lambda n: T.click(n.no_b))
+    T.click(w.tags_b)                                        # changes are waiting, so it asks
+    assert not w.closed
+    T.SCRIPT.append(lambda n: T.click(n.ok_b))
+    T.click(w.tags_b)
+    assert w.closed
+
+
+d = N.Desk(rows(GLASS), ASKS, types={u"05048": 2}, unread=2)
+T.SCRIPT.append(lists)
+assert W.show(d, u"about") == (W.SELECT, False) and d.lost == u"07003"
+
+
+def no_titles(w):
+    """a list without titles: every way to a new note says that it needs one, and nothing breaks."""
+    said = []
+
+    def told(n):
+        said.append(n.title_tb.Text)
+        T.click(n.ok_b)
+    T.click(w.lost_b)
+    w.list_lb.SelectedItem = w.list_lb.Items[0]
+    for press in (lambda: T.click(w.fill_b), lambda: T.click(w.new_b), lambda: T.click(w.finish_b) or setattr(
+            w.list_lb, "SelectedItem", w.list_lb.Items[1]), lambda: T.click(w.every_b)):
+        T.SCRIPT.append(told)
+        press()
+    assert said == [u"This list needs a title first"] * 4 and w.list_lb.SelectedItem is None and not w.desk.changes(), said
+    T.press(w, T.Key.Escape)
+
+
+for flat in ([], [(u"A", u"HEADING", u"")]):
+    d = N.Desk(rows(flat), {u"07012": [[(u"Plan", u"A1")]]})
+    d.use_library(u"Sample", FIN)
+    d.add_finish(FIN[0])
+    d.add_finishes()
+    d.write_missing(u"07012")
+    assert d.open is None and not d.changes()
+    T.SCRIPT.append(no_titles)
+    assert W.show(d, u"about") == (None, False)
+
 extra = [K.Change(K.ADDED, u"9", None, (u"NINE", u"200"))]
 T.SCRIPT.append(use)
 d = desk(S.open_speller(known))
@@ -567,7 +721,10 @@ class Collector(object):
         self.doc = doc
 
     def OfClass(self, kind):
-        return self.doc.ports
+        return self.doc.ports if kind == 1 else [holder(u"07002"), holder(None)]
+
+    def WhereElementIsElementType(self):
+        return [holder(u"07002"), NS(get_Parameter=lambda p: None)]
 
     def OfCategory(self, kind):
         return self
@@ -576,8 +733,12 @@ class Collector(object):
         return self.doc.tags
 
 
+def holder(code):
+    return NS(get_Parameter=lambda p: NS(AsString=lambda: code) if p == 2 else 1 / 0)
+
+
 def tag(key, view, text=u""):
-    return NS(get_Parameter=lambda p: NS(AsString=lambda: key), TagText=text, OwnerViewId=Id(view))
+    return NS(Id=(key, view, text), get_Parameter=lambda p: NS(AsString=lambda: key), TagText=text, OwnerViewId=Id(view))
 
 
 class Table(object):
@@ -610,9 +771,9 @@ def view(kind, primary=None):
 
 none = NS(GetFileReadErrors=list, GetFileSyntaxErrors=list, GetFailureMessages=lambda: [NS(GetDescriptionText=lambda: u"a warning")])
 T.pyrevit.DB.__dict__.update(
-    KeynoteTable=NS(GetKeynoteTable=lambda doc: doc.table), ElementId=Id, Transaction=Transaction, ViewSheet=Sheet, Viewport=1,
+    KeynoteTable=NS(GetKeynoteTable=lambda doc: doc.table), ElementId=Id, Transaction=Transaction, ViewSheet=Sheet, Viewport=1, Material=2,
     KeyBasedTreeEntriesLoadResults=lambda: none, FilteredElementCollector=Collector, BuiltInCategory=NS(OST_KeynoteTags=1),
-    BuiltInParameter=NS(KEY_VALUE=1), TransactionStatus=NS(Committed="Committed"), PathType=NS(Absolute=1),
+    BuiltInParameter=NS(KEY_VALUE=1, KEYNOTE_PARAM=2), TransactionStatus=NS(Committed="Committed"), PathType=NS(Absolute=1),
     ModelPathUtils=NS(ConvertModelPathToUserVisiblePath=lambda p: p, ConvertUserVisiblePathToModelPath=lambda p: p),
     ExternalResourceTypes=NS(BuiltInExternalResourceTypes=NS(KeynoteTable=1)),
     ExternalResourceReference=NS(CreateLocalResource=lambda doc, kind, path, how: path))
@@ -626,10 +787,17 @@ views = {u"1": view("Detail"), u"2": view("FloorPlan"), u"3": view("FloorPlan", 
 doc = NS(IsFamilyDocument=False, IsModelInCloud=False, IsWorkshared=False, PathName=u"C:/model.rvt", Title=u"model", table=Table(text),
          GetElement=lambda i: views.get(i.ToString()), ports=[NS(SheetId=Id(9), ViewId=Id(1)), NS(SheetId=Id(9), ViewId=Id(3))],
          tags=[tag(u"07001", 1), tag(u"07001", 2), tag(None, 2, u"201"), tag(None, 1, u"SOME WORDS"), tag(u"202", 9)])
-T.pyrevit.revit = NS(doc=doc)
+odd = [tag(u"07099", 1), tag(None, 1), tag(None, 2, u"?"), tag(None, 2, u"Steel angle"), tag(u"VAPOUR MEMBRANE", 1, u"07001")]
+T.pyrevit.revit = NS(doc=doc, uidoc=None)
 import poche_keynotes_revit as R      # noqa: E402
-assert R.tags(doc, set(x[0] for x in LIST)) == {
+NOTES = dict((x[0], x[1]) for x in LIST if x[1])
+found = R.used(doc, NOTES)
+assert found.unread == 1 and found.types == {u"07002": 2} and found.ids[u"202"] == [(u"202", 9, u"")] and found.uses == {
     u"07001": [[(u"Detail", u"A1.01")], [(u"Plan", u"A1.01")]], u"201": [[(u"Plan", u"A1.01")]], u"202": [[(u"Sheet", u"A1.01")]]}
+doc.tags, plain_tags = odd, doc.tags
+found = R.used(doc, NOTES)
+assert sorted((c, len(found.ids[c])) for c in found.ids) == [(u"", 2), (u"05048", 1), (u"07001", 1), (u"07099", 1)] and not found.unread
+doc.tags = plain_tags
 assert R.linked_file(doc) == text and R.linked_file(NS(table=Table(None))) is None
 SCRIPT_FILE = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Keynotes.pushbutton", "script.py")
 E.save, tries = plain_save, []
@@ -716,6 +884,23 @@ try:
     doc.table = Table(os.path.join(work, u"gone.txt"))
     button(lambda w: T.press(w, T.Key.Escape))              # remembered, so it opens. Closed again: nothing happens
     assert not log
+    # the finishes library is chosen once, and the tags without a note are shown in Revit
+    doc.table = Table(text)
+    with io.open(os.path.join(work, u"exchange", u"keynotes", u"Poche finishes s.json"), "w", encoding="utf-8") as f:
+        f.write(u"" + json.dumps({u"format": u"poche-finishes", u"project": u"Sample", u"made": u"2026-12-02", u"finishes": FIN}))
+    shown, doc.tags = [], doc.tags + odd
+    R.select = lambda uidoc, ids: shown.append(ids)
+
+    def look(w):
+        T.SCRIPT.append(lambda n: T.click(n.opt_0))
+        T.click(w.lib_b)
+        assert w.finish_b.Content == u"Finishes to add 4", w.finish_b.Content
+        T.click(w.lost_b)
+        choose(w, u"07099")
+        T.click(w.tags_b)
+    button(look)
+    assert shown == [[(u"07099", 1, u"")]] and not log
+    button(lambda w: (w.finish_b.Content == u"Finishes to add 4" or 1 / 0) and T.press(w, T.Key.Escape))
     doc.IsFamilyDocument = True
     button(ok)
     print("BUTTON PASSED")

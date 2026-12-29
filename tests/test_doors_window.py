@@ -93,6 +93,7 @@ class Element(object):
         doc.next += 1
         self.Id, self.UniqueId, self.Name, self.params, self.Document = Id(doc.next), u"u%d" % doc.next, name, params or {}, doc
         self.DemolishedPhaseId, self.DesignOption, self.status = Id(-1), None, Word("New")
+        self.Category = None
         self.__dict__.update(k)
         doc.all[doc.next] = self
 
@@ -113,6 +114,7 @@ class Door(Element):
         p.update(params or {})
         self.SuperComponent, self.to = None, to
         Element.__init__(self, doc, u"", p, Symbol=kind, kind=kind, Host=host, LevelId=(level or doc.level).Id, **k)
+        self.Category = NS(Id=Id("doors"))
         doc.doors.append(self)
         if listed:
             doc.listed.append(self)
@@ -187,9 +189,10 @@ def model():
     Door(doc, u"5", fire, wall, room, own(u"HW01"), level=up)
     Door(doc, None, bare, wall, None, own(u"", None), level=up)
     Door(doc, u"7", fire, glass, room, own(u"HW-01"), level=up)
-    Door(doc, u"8", bare, None, room, own(u"HW-01"), listed=False, level=up)
+    front = Door(doc, u"8", bare, None, room, own(u"HW-01"), listed=False, level=up)
+    front.SuperComponent = Element(doc, u"a storefront", SuperComponent=None, Category=NS(Id=Id(-5)))      # still a door
     leaf = Door(doc, None, bare, wall)
-    leaf.SuperComponent = doc.doors[0]
+    leaf.SuperComponent = Element(doc, SuperComponent=doc.doors[0])          # two deep
     Door(doc, None, bare, wall, DesignOption=NS(IsPrimary=False))
     Door(doc, None, bare, wall, listed=False, status=Word("Existing"), DemolishedPhaseId=doc.Phases[1].Id)
     Door(doc, None, bare, wall, listed=False, status=Word("Past"), DemolishedPhaseId=doc.Phases[0].Id)
@@ -201,7 +204,7 @@ def model():
         field(bip(Bip.ALL_MODEL_MARK), u"No."), field(bip(Bip.DOOR_WIDTH), u"Width", kind="ElementType"),
         field(e_mat.Id, u"Material", u"Door Material"), field(e_hw.Id, u"Hardware set"),
         field(bip(Bip.DOOR_FIRE_RATING), u"Rating", u"Fire Rating", "ElementType"), field(bip(Bip.ROOM_NAME), u"To", u"To Room: Name", "ToRoom"),
-        field(Id(-1), u"Count", kind="Count"), field(e_mat.Id, u"Material", u"Frame Material"), field(e_hw.Id, u"Secret", hidden=True)], phase)
+        field(Id(-1), u"Count", kind="Count"), field(rated.Id, u"Odd"), field(e_mat.Id, u"Material", u"Frame Material"), field(e_hw.Id, u"Secret", hidden=True)], phase)
     schedule(doc, u"A smaller one", [field(e_hw.Id, u"FRR", u"Office rating")], phase)
     schedule(doc, u"Hardware keys", [], IsKeySchedule=True)
     schedule(doc, u"Windows", [], CategoryId=Id(-8))
@@ -233,7 +236,7 @@ got = R.read(doc, some[1][2])
 assert got.columns == [u"Width", u"Material (Door Material)", u"Hardware set", u"Rating", u"To", u"Material (Frame Material)"], got.columns
 assert got.rating == u"Rating" and got.spelled == [u"Hardware set", u"Rating"], (got.rating, got.spelled)
 assert len(got.doors) == 9 and got.notes == [
-    u"2 doors are left out: the schedule's phase doesn't show them.", u"1 column is worked out by Revit, so it is not checked."], got.notes
+    u"2 doors are left out: the schedule's phase doesn't show them.", u"2 columns are not checked, because Revit works them out."], got.notes
 one, seven, last = got.doors[0], got.doors[6], got.doors[8]
 assert one["values"] == {u"Width": u"900", u"Material (Door Material)": u"Steel", u"Hardware set": u"HW-01", u"Rating": u"45 min",
                          u"To": u"Lobby", u"Material (Frame Material)": u"Steel"}, one
@@ -367,7 +370,7 @@ def pick(name):
 def first(w):
     assert u"9 doors in this model, compared with the schedule Door Schedule. 5 need a look." in ABOUT[-1], ABOUT
     assert not seen(w.door_p) and seen(w.pick_tb) and not w.show_b.IsEnabled and seen(w.schedule_b) and not seen(w.none_tb)
-    assert len(w.doors_lb.Items) == 7 and u"building code" in w.notes_tb.Text and u"worked out by Revit" in w.notes_tb.Text
+    assert len(w.doors_lb.Items) == 7 and u"building code" in w.notes_tb.Text and u"Revit works them out" in w.notes_tb.Text
     choose(w.doors_lb, Code=u"None")
     assert seen(w.door_p) and w.door_tb.Text == u"Door with no mark" and w.place_tb.Text == u"No room, Level 2" and w.show_b.IsEnabled
     assert len(w.said_ic.Items) == 3 and [(x.Code, x.Text, x.Mark) for x in w.fields_ic.Items][:2] == [

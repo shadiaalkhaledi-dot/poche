@@ -36,6 +36,15 @@ def same(text):
     return re.sub(r"(?<!\d)[\s_-]+|[\s_-]+(?!\d)", u"", clean(text).lower(), flags=re.UNICODE)
 
 
+UNRATED = re.compile(u"^(nr|none|un ?rated|non ?rated|not ?rated|no ?rating|n[./]?a[.]?|n[.]r[.]|[\u2013\u2014]|0([.]0*)?(h|hr|hrs|hour|hours|m|min|mins|minutes)?[.]?)$")
+
+
+def rated(text):
+    """a rating, or empty for the usual ways to write that there is none, such as NR, N/A, 0 HR and a dash."""
+    bare = same(text)
+    return u"" if not bare or UNRATED.match(bare) else clean(text)
+
+
 def natural(text):
     """a sort key that puts 9 before 10."""
     return [(0, int(p), u"") if p.isdigit() else (1, 0, p) for p in re.findall(r"[0-9]+|[^0-9]+", clean(text).lower())]
@@ -91,15 +100,21 @@ def check(doors, columns, rating_column=None, spelled=None):
     in_walls = [d for d in doors if d["walled"]]
     peers = {}                                       # {a wall's rating: {a door's rating: {how it is written: how many}}}
     for d in in_walls:
-        if clean(d["wall_rating"]) and clean(d["rating"]):
+        if rated(d["wall_rating"]) and rated(d["rating"]):
             ways = peers.setdefault(same(d["wall_rating"]), {}).setdefault(same(d["rating"]), {})
             ways[clean(d["rating"])] = ways.get(clean(d["rating"]), 0) + 1
-    rated_walls = any(clean(d["wall_rating"]) for d in in_walls)
+    rated_walls = any(rated(d["wall_rating"]) for d in in_walls)
     if in_walls and not rated_walls:
         notes.append(u"No wall with a door in it has a fire rating, so doors are not compared with their walls.")
 
+    outside = sum(1 for d in doors if not d["scheduled"])
+    many = outside * 2 > len(doors)                  # filtered to one level, for example: said once, not at every door
+    if many:
+        notes.append(u"%d of the %d doors are not in this schedule, so they are not listed for that. It may show only some of "
+                     u"them, such as one level." % (outside, len(doors)))
+
     for d in doors:
-        m, mine, wall = clean(d["mark"]), clean(d["rating"]), clean(d["wall_rating"])
+        m, mine, wall = clean(d["mark"]), rated(d["rating"]), rated(d["wall_rating"])
         if not m:
             add(d, NOMARK, u"No mark")
         elif marks[m] > 1:
@@ -107,8 +122,9 @@ def check(doors, columns, rating_column=None, spelled=None):
         told = False
         if d["walled"] and rated_walls:
             if wall and not mine:
-                told = True
-                add(d, RATE, u"Wall says %s, door has no fire rating" % wall, [rating_column] if rating_column else [])
+                says = clean(d["rating"])            # NR, for example
+                told = not says
+                add(d, RATE, u"Wall says %s, door %s" % (wall, u"says %s" % says if says else u"has no fire rating"), [rating_column] if rating_column else [])
             elif mine and not wall:
                 add(d, RATE, u"Door says %s, wall has no rating" % mine)
             elif mine and wall:
@@ -123,7 +139,7 @@ def check(doors, columns, rating_column=None, spelled=None):
         bare = [c for c in columns if not clean(d["values"].get(c)) and not (told and c == rating_column)]
         if bare:
             add(d, EMPTY, u"%s %s empty" % (listed(bare), u"is" if len(bare) == 1 else u"are"), bare)
-        if not d["scheduled"]:
+        if not d["scheduled"] and not many:
             add(d, OUT, u"Not in the schedule")
 
     for c in columns:

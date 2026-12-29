@@ -29,6 +29,7 @@ import datetime
 from pyrevit import revit, DB, script
 import poche_ui as ui
 import poche_sheets as SH
+import poche_printsets as P
 import poche_claude
 
 # ---- settings -------------------------------------------------------------
@@ -226,13 +227,7 @@ rrows, unmatched = [], 0
 rev_best = {}
 for r in reversed(revisions):
     rs = rev_sheets.get(key(r.Id), set())
-    best, score = None, 0.0
-    for sid, shs in set_sheets.items():
-        if not shs or not rs:
-            continue
-        j = float(len(rs & shs)) / len(rs | shs)
-        if j > score:
-            best, score = sid, j
+    best, score = P.closest(set_sheets, rs)
     rev_best[key(r.Id)] = (set_name.get(best, u"") if best else u"", score)
     if not rs:
         right = ui.dot("none") + u"no sheets"

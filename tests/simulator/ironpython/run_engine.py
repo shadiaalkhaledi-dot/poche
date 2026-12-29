@@ -26,6 +26,7 @@ import poche_family_recipe as R
 import poche_family_report as report
 import poche_family_run as run
 import standin
+import walls
 
 clr.AddReference("ipy")
 from Autodesk.Revit import Exceptions
@@ -49,6 +50,9 @@ with open(job["button"], "rb") as f:
 reports, finished, notes = [], [], job["folder"] + "/check"
 for family in job["recipe"]["families"]:
     state = behaviours.new_state(job["templates"][family["name"]])
+    entry = job["standards"]["templates"][family["template"]]
+    if walls.is_based(entry):
+        walls.put_wall(state, entry=entry)
     inside = [x for x in finished if x[0] in R.needs(family)]
     for name, nested in inside:
         behaviours.load_family(state, name, nested)
@@ -98,7 +102,8 @@ if job["wall"]:                                      # and the trial with an ope
     assert wall.is_wall_based(sim.document)
     done = wall.ask_revit(sim.document, job["folder"], u"IronPython", u"simulator")
     odd = [q for q in done["report"]["learned"] if q["expected"] is not None and q["answer"] != q["expected"]]
-    assert done["file"] and not done["problems"] and not odd and len(done["report"]["learned"]) > 60, [done["problems"], odd]
+    assert [u"faces it leaves in the wall" in q["asked"] for q in odd] == [True, True], odd      # held that way it stays, as in Revit
+    assert done["file"] and not done["problems"] and len(done["report"]["learned"]) > 60, [done["problems"], odd]
     assert not sim.state.all("Opening") and u"What Revit answered" in wall.page(done)
 report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
 with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:

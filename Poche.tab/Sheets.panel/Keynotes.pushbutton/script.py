@@ -2,7 +2,7 @@
 """Sheets > Keynotes. The project's keynotes in one window: find, write, change, check and save them.
 
 1. Finds the text file this model is linked to, and the Excel that writes it. Asks when it can't.
-2. Shows the notes. Nothing is written while the window is open.
+2. Shows the notes, those nobody uses, the tags with no note and the project's finishes. Nothing is written while the window is open.
 3. Saves only the notes that changed, after a backup and after checking that nobody else changed them.
 4. Reloads the keynotes in this model: one undo step.
 
@@ -11,6 +11,7 @@ Excel: see lib/poche_keynotes_excel.py.
 """
 __title__ = "Keynotes"
 __doc__ = (u"Shows this project's keynotes in one window, where you can find, write, change and check them. "
+           u"It also shows the notes nobody uses, the tags with no note, and the finishes that still need one. "
            u"Changes go to your keynote Excel, or straight to the text file when there is no Excel, with a backup.\n\n"
            u"Use when: you need a new keynote, or want to fix or find one.\n"
            u"Changes in the model: reloads the keynotes, only when you save and leave that box ticked.")
@@ -147,15 +148,53 @@ def finish(project, linked, out, publish):
     D.notice(u"Saved, with one problem" if problem else u"Saved", problem, detail=u"\n".join(said), eyebrow=EYE)
 
 
-def work(project, linked):
+def ask_library(model, folders):
+    """which finishes library this project uses. (name, finishes), or None when the person closed the question."""
+    found = N.libraries(folders)
+    if not found:
+        D.notice(u"No finishes library yet", u"On your keynotes page, open Finishes, choose the project and press Save all for "
+                 u"Poch\u00e9. The file goes to your Downloads. Then press Finishes library here again.", ok=u"Back to the notes", eyebrow=EYE)
+        return None
+    names = sorted(found)
+    key = D.choose(u"Which finishes library does this project use?", [
+        (name, name, u"%d finishes, saved %s" % (len(found[name][u"finishes"]), found[name][u"made"][:10] or u"on an unknown date"))
+        for name in names] + [(u"", u"None", u"Only this project's own notes.")],
+        message=u"Every project has its own. Poch\u00e9 remembers your answer for this project.", eyebrow=EYE)
+    if key is None:
+        return None
+    memory.keep(model, finishes=key)
+    return open_library(key, found)
+
+
+def open_library(name, found):
+    """(name, finishes), and a copy of the file beside Poch\u00e9's other notes."""
+    if name not in found:
+        return u"", []
+    try:
+        N.keep_library(home, found[name])
+    except (IOError, OSError):
+        pass                                                         # the one in Downloads still works
+    return name, found[name][u"finishes"]
+
+
+def work(project, linked, model):
     """one window, opened again until it is saved or closed. True to choose another file."""
     rows = project.rows()
     folders = [home, os.path.join(os.path.expanduser(u"~"), u"Downloads")]
-    desk = N.Desk(rows, R.tags(doc, set(r.code for r in rows if r.code)), N.bank_notes(folders), N.page_notes(folders),
-                  S.open_speller(os.path.join(home, u"known words.txt")))
+    found = R.used(doc, dict((r.code, r.text) for r in rows if r.code and r.text))
+    desk = N.Desk(rows, found.uses, N.bank_notes(folders), N.page_notes(folders, model),
+                  S.open_speller(os.path.join(home, u"known words.txt")), found.types, found.unread)
+    desk.use_library(*open_library(memory.get(model).get(u"finishes"), N.libraries(folders)))
     review = False
     while True:
-        what, publish = W.show(desk, project.about(), project.target, K.habits(desk.rows), project.extra, review)
+        what, publish = W.show(desk, project.about(), project.target, K.habits(desk.rows), project.extra, review,
+                               lambda: ask_library(model, folders))
+        if what == W.SELECT:
+            try:
+                R.select(revit.uidoc, found.ids[desk.lost])
+            except Exception as ex:
+                D.notice(u"Revit couldn't show these tags", u"%s" % ex, detail=desk.places(desk.lost), eyebrow=EYE)
+            return False
         if what != W.SAVE:
             return what == W.FILES
         review = True
@@ -186,7 +225,7 @@ def main():
     model, again = model_key(model_path(doc)), False
     while True:
         found = open_project(model, again)
-        if found is None or not work(*found):
+        if found is None or not work(found[0], found[1], model):
             return
         again = True
 

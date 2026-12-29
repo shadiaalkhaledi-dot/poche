@@ -3,6 +3,7 @@ exchange/
 sources/
 *.json
 !extension.json
+!tests/fixtures/*.json
 *.csv
 __pycache__/
 *.pyc

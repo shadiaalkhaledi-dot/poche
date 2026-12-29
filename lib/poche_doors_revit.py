@@ -7,7 +7,7 @@ API (Revit API 25.4, RevitAPI.xml and RevitAPIUI.xml):
   FilteredElementCollector(document, view id) .... the doors the schedule lists
   Element.get_Parameter(BuiltInParameter | Definition), Parameter.StorageType / AsString / AsValueString / AsElementId
   ParameterElement.GetDefinition, Definition.GetDataType, SpecTypeId.Length
-  FamilyInstance.Symbol / SuperComponent / Host / ToRoom / FromRoom, Element.LevelId / DesignOption
+  FamilyInstance.Symbol / SuperComponent / Host / ToRoom / FromRoom, Element.LevelId / DesignOption / Category
   Document.Phases, Element.GetPhaseStatus, PhaseFilter.GetPhaseStatusPresentation, Element.DemolishedPhaseId
   BuiltInParameter.DOOR_FIRE_RATING / FIRE_RATING / ALL_MODEL_MARK / VIEW_PHASE / VIEW_PHASE_FILTER
 """
@@ -36,6 +36,16 @@ def built_in(eid):
     return Enum.ToObject(DB.BuiltInParameter, eid.Value)
 
 
+def inside_door(el, doors):
+    """is this a leaf or a frame inside another door? A door inside a storefront is a door of its own."""
+    above = el.SuperComponent
+    while above is not None:
+        if above.Category is not None and above.Category.Id == doors:
+            return True
+        above = getattr(above, "SuperComponent", None)
+    return False
+
+
 def schedules(doc):
     """[(id that stays, name, ViewSchedule)] of the door schedules, by name."""
     doors, out = DB.ElementId(DB.BuiltInCategory.OST_Doors), []
@@ -57,8 +67,10 @@ class Column(object):
             return
         self.key = built_in(field.ParameterId)
         if self.key is None:
-            element = doc.GetElement(field.ParameterId)
-            self.key = element.GetDefinition() if element is not None else None
+            try:
+                self.key = doc.GetElement(field.ParameterId).GetDefinition()
+            except AttributeError:                   # not a parameter's element: this column can't be checked
+                pass
         elif self.kind in OF_DOOR:
             self.known = self.key in [getattr(DB.BuiltInParameter, k) for k in KNOWN]
             self.rating = self.key in (DB.BuiltInParameter.DOOR_FIRE_RATING, DB.BuiltInParameter.FIRE_RATING)
@@ -179,10 +191,11 @@ def read(doc, schedule=None):
         listed = set(e.Id.ToString() for e in DB.FilteredElementCollector(doc, schedule.Id)
                      .OfCategory(DB.BuiltInCategory.OST_Doors).WhereElementIsNotElementType())
     rating = ([c for c in cols if c.rating] or [None])[0]
+    category = DB.ElementId(DB.BuiltInCategory.OST_Doors)
     out.doors, out.ids, out.notes, hidden, walls, levels = [], {}, [], 0, {}, {}
     for el in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_Doors).WhereElementIsNotElementType():
-        if not isinstance(el, DB.FamilyInstance) or el.SuperComponent is not None:
-            continue                                 # a leaf or a frame inside another door
+        if not isinstance(el, DB.FamilyInstance) or inside_door(el, category):
+            continue
         option = el.DesignOption
         if option is not None and not option.IsPrimary:
             continue
@@ -227,8 +240,8 @@ def read(doc, schedule=None):
         out.notes.append(u"%d door%s left out: the %s." % (hidden, u" is" if hidden == 1 else u"s are",
                          u"schedule's phase doesn't show them" if phases.phase is not None else u"model says they are demolished"))
     if left:
-        out.notes.append(u"%d column%s worked out by Revit, so %s not checked." % (
-            left, u" is" if left == 1 else u"s are", u"it is" if left == 1 else u"they are"))
+        out.notes.append(u"%d column%s not checked, because Revit works %s out." % (
+            left, u" is" if left == 1 else u"s are", u"it" if left == 1 else u"them"))
     return out
 
 
