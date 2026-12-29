@@ -307,8 +307,8 @@ rule("get", "Document.FamilyManager", label="revit")(lambda sim, d: sim.make("Fa
 rule("get", "Document.FamilyCreate", label="revit")(lambda sim, d: sim.make("FamilyItemFactory", _text="FamilyCreate"))
 rule("get", "Document.Settings", label="reference")(lambda sim, d: sim.make("Settings", _text="Settings"))
 rule("get", "Document.Application", label="revit")(lambda sim, d: sim.make("Application", _text="Application"))
-rule("get", "Document.PathName", label="assumed")(lambda sim, d: "")
-rule("get", "Document.Title", label="assumed")(lambda sim, d: "Family1")
+rule("get", "Document.PathName", label="assumed")(lambda sim, d: sim.path)
+rule("get", "Document.Title", label="assumed")(lambda sim, d: os.path.basename(sim.path)[:-4] or "Family1")
 rule("get", "Document.IsModifiable", label="reference")(lambda sim, d: bool(sim.open))
 rule("get", "Document.IsReadOnly", label="reference")(lambda sim, d: False)
 rule("get", "Application.FamilyTemplatePath", label="reference")(lambda sim, a: "templates")
@@ -319,6 +319,8 @@ def _(sim, a, path):
     if path not in sim.template_files:
         sim.fail("ArgumentException", "The new family document cannot be created.")
     sim.behind.append(sim.state)                     # the script works in one file at a time, so one state is enough
+    sim.paths.append(sim.path)
+    sim.path = ""
     sim.state = new_state(sim.template_files[path])
     return sim.make("Document", _text="Family2")
 
@@ -334,14 +336,38 @@ def _(sim, d, path):
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(u"a simulated family")
     sim.saved[path] = sim.state
+    sim.path = path
 
 
 @rule("call", "Document.Close", label="reference")
 def _(sim, d, keep=True):
     if keep or sim.open or not sim.behind:
         sim.fail("InvalidOperationException", "This document can't be closed.")
-    sim.state = sim.behind.pop()
+    sim.state, sim.path = sim.behind.pop(), sim.paths.pop()
     return True
+
+
+@rule("new", "ImageExportOptions", label="reference")
+def _(sim, o):
+    o._how = {}
+
+
+for _n in ("ExportRange", "ZoomType", "FitDirection", "PixelSize", "HLRandWFViewsFileType", "ShadowViewsFileType", "FilePath"):
+    rule("set", "ImageExportOptions." + _n, label="reference")(lambda sim, o, v, n=_n: o._how.update({n: v}))
+
+
+@rule("call", "Document.ExportImage", label="reference")
+def _(sim, d, how):
+    """a picture of the view on screen. Revit adds the kind of file to the name, and it may add the view's name."""
+    if sim.open:
+        sim.fail("InvalidOperationException", "Exporting is not allowed in the current application mode.")
+    if sim.no_picture:
+        sim.fail("InvalidOperationException", sim.no_picture)
+    v = sim.state.elements[sim.state.active_view]
+    if not os.path.isdir(os.path.dirname(how._how["FilePath"])):
+        sim.fail("FileNotFoundException", "The path indicated could not be found.")
+    with io.open(how._how["FilePath"] + u" - " + v.name + u".png", "w", encoding="utf-8") as f:
+        f.write(u"a picture of %s at %s" % (v.name, getattr(v, "level", "Coarse")))
 
 
 rule("get", "Application.VersionNumber", label="revit")(lambda sim, a: "2025")
@@ -772,6 +798,11 @@ def set_is_reference(sim, rec, v):
 
 # ================================================================== views, planes, level
 rule("get", "View.IsTemplate", label="reference")(lambda sim, v: False)
+rule("call", "View.HasDetailLevel", "View.CanModifyDetailLevel", label="reference")(lambda sim, v: True)
+rule("get", "View.DetailLevel", label="reference")(lambda sim, v: sim.value("ViewDetailLevel", getattr(sim.rec(v), "level", "Coarse")))
+rule("set", "View.DetailLevel", label="reference", edits=True)(lambda sim, v, x: setattr(sim.rec(v), "level", x._name))
+rule("get", "View.Scale", label="reference")(lambda sim, v: getattr(sim.rec(v), "scale", 10))
+rule("set", "View.Scale", label="reference", edits=True)(lambda sim, v, x: setattr(sim.rec(v), "scale", x))
 rule("get", "View.ViewType", label="reference")(lambda sim, v: sim.value("ViewType", sim.rec(v).kind))
 rule("get", "View.ViewDirection", label="revit")(lambda sim, v: sim.xyz(sim.rec(v).n))
 rule("get", "View.UpDirection", label="reference")(lambda sim, v: sim.xyz(up_in(sim.rec(v).n)))

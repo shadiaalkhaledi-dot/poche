@@ -111,11 +111,16 @@ try:
             prepare(sim)
         fake = hosts.Plain
 
+        def on_screen(path):
+            assert not sim.open and not sim.behind, "a file is still open behind it"
+            sim.state, sim.path = sim.saved[path], path
+            stay["opened"] = path
+
         def set_to(parts):
             if not can_select:
                 raise ValueError("no selection")
             stay["selected"] = [e._id for e in parts]
-        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, HOST_APP=fake(app=sim.make("Application", _text="Application")), revit=fake(doc=sim.document if is_family else None, get_selection=lambda: fake(set_to=set_to)),
+        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, HOST_APP=fake(app=sim.make("Application", _text="Application"), uiapp=fake(OpenAndActivateDocument=on_screen)), revit=fake(doc=sim.document if is_family else None, get_selection=lambda: fake(set_to=set_to)),
                        forms=fake(pick_file=lambda **k: left.pop(0)),
                        script=fake(exit=leave, get_output=lambda: fake(print_html=page.append)))
         ui = fake(exchange_dir=lambda f: os.path.join(home, "exchange"), setup=lambda *a: None, esc=lambda t: "%s" % t,
@@ -125,7 +130,7 @@ try:
         os.environ["HOME"] = os.environ["USERPROFILE"] = home
         try:
             result = hosts.run_script(button, sim, [lib], watch=os.path.join(lib, "poche_family_engine.py"),
-                                      modules={"pyrevit": pyrevit, "poche_dialogs": dialogs, "poche_ui": ui})
+                                      modules={"poche_outside": fake(newer=lambda *a: bool(stay.get("newer")), look_for_newer=lambda *a: True, answer_file=lambda: ""), "pyrevit": pyrevit, "poche_dialogs": dialogs, "poche_ui": ui})
         finally:
             for name, v in zip(("HOME", "USERPROFILE"), keep):
                 os.environ.pop(name, None) if v is None else os.environ.update({name: v})
@@ -151,7 +156,7 @@ try:
     assert not [p for p in finished.params.values() if p.name.startswith("Poche Test")], "a test question was left behind"
     loaded = [(bracket["name"], finished)]
     shown, page, files, _ = press([0, panel["name"], True], loaded)
-    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 13, page
+    assert "test sizes passed" in page and "Next:" not in page and page.count("(as expected)") == 14, page
 
     # the two trials are off. Switched on, the hollow tube is tried before the inner family only, and leaves nothing behind
     assert "TRIED FIRST" not in press([0, bracket["name"], True])[1]
@@ -284,8 +289,8 @@ try:
     old["recipe"]["sizes"]["Plate Height"]["value"] = 161
     assert "was for an earlier version" in stops("This file can't be built yet", [0], files=[("downloads", "b.json", old)])[2]
     stops("This file can't be built yet", [0], files=[("downloads", "r.json", recipe)])
-    stops("Open a new family first", [0, bracket["name"]], is_family=False)
-    stops("Load the inner family first", [0, panel["name"]])
+    stops("Open a new family first", [0, bracket["name"], False], is_family=False)
+    stops("Load the inner family first", [0, panel["name"], False])
     stops("This is not a build file", ["pick", put("other", "x.json", {"a": 1})], files=())
     stops("Build a family", [None])
     stops("Build GEN_Sample Bracket?", [0, bracket["name"], False])
@@ -409,6 +414,134 @@ try:
     press_set([0, all_of_them, False])
     print("SET OF PARTS PASSED")
 
+    # the whole way with one recipe: the small parts in one go, a new family opened for the main one, and one file to send
+    import poche_family_record as known
+    stay = {"newer": True}
+    shown = press_set([0, all_of_them, True] + picks, stay)[0]
+    assert "A newer Poch\u00e9 is out" in shown[0][1] and shown[1][3][1][2] == "Poch\u00e9 opens a new family for it" or shown[1][3][1][2] == "Ready to build", shown[1][3]
+    home = os.path.join(stay["home"], "exchange", "families")
+    boards, label = names[3], "%s v%s" % (many["id"], many["version"])
+    for n in (names[0] + ".0001.rfa", names[0] + ".0002.rfa", "Not one of ours.0001.rfa"):
+        put(os.path.join(home, "built", label), n, "a backup")
+    stay["newer"] = False
+    shown = press_set([0, boards, True], stay)[0]
+    assert "newer" not in shown[0][1] and shown[1][3][1][2].startswith("Passed and saved, 2") and shown[1][3][4][2].startswith("Load "), shown[1][3]
+    assert shown[-1][0] == boards + " is open" and names[0] in shown[-1][2] and os.path.join(home, "built", label) in shown[-1][2], shown[-1]
+    assert sorted(os.listdir(os.path.join(home, "built", label))) == sorted([n + ".rfa" for n in names[:3]] + ["Not one of ours.0001.rfa"])
+    assert sorted(os.listdir(os.path.join(home, "backups", label))) == [names[0] + ".0001.rfa", names[0] + ".0002.rfa"]
+    sim = stay["sim"]
+    main = os.path.join(home, "main", label, boards + ".rfa")
+    assert stay["opened"] == main == sim.path and [getattr(v, "level", None) for v in sim.state.all("ViewPlan")] == ["Fine"] and sim.state.all("ViewPlan")[0].scale == 5
+    # its parts are loaded by hand, then the next click builds it
+    for n in R.needs(many["families"][3]):
+        behaviours.load_family(sim.state, n, sim.saved[os.path.join(home, "built", label, n + ".rfa")])
+    shown, page, _, _, _ = press_set([0, boards, True], stay)
+    assert "Click Save. It has its name already, in " + os.path.dirname(main) in page or "click Save. It has its name already, in " + os.path.dirname(main) in page, page
+    assert "In it too: a picture of the open view and the report of the small parts." in page and "Where this recipe stands: 4 of 4 built" in page, page
+    assert "Check that you saved " + boards in page, page
+    path = [os.path.join(home, "reports", n) for n in os.listdir(os.path.join(home, "reports")) if n.startswith(boards) and n.endswith(".json")][0]
+    whole = R.load(path)
+    import base64
+    assert base64.b64decode(whole["picture"]["base64"]) == b"a picture of Ref. Level at Fine" and whole["parts_report"]["format"] == "dlg-report-set/1" and whole["format"] == "dlg-report/1"
+    # it is saved: that shows by the time of its file
+    places, was_home = [os.path.join(home, n) for n in ("built", "main")], os.environ["HOME"]
+    os.environ["HOME"] = stay["home"]                # a report names the file from the person's own folder on
+    stand = lambda: [r["state"] for r in known.stands(many, os.path.join(home, "reports"), places)]
+    assert stand() == ["saved"] * 3 + ["passed"]
+    os.utime(main, (os.path.getmtime(path) + 60,) * 2)
+    assert whole["family_file"] and known.own_file(whole) == main, (whole.get("family_file"), main)
+    assert stand() == ["saved"] * 4 and known.next_step(many, known.stands(many, os.path.join(home, "reports"), places)) is None
+    every = known.record(os.path.join(home, "reports"), places)
+    assert sorted(every) == sorted(names) and every[boards]["file"] == main and every[boards]["left"] is False and every[boards]["sizes"][0] == every[boards]["sizes"][1] > 0, every
+    assert every[names[0]]["part"] == every[names[0]]["whole"] == R.part_print(many, many["families"][0]) and every[names[0]]["saved"]
+    # every family says which recipe it comes from: its own print, and that of what is inside it
+    line = lambda state: [(p.formula, p.instance) for p in state.params.values() if p.name == "Poche Version"]
+    for f, state in zip(many["families"], [sim.saved[os.path.join(home, "built", label, n + ".rfa")] for n in names[:3]] + [sim.state]):
+        assert line(state) == [('"%s v%s %s"' % (many["id"], many["version"], R.whole_print(many, f)[7:15]), False)], line(state)
+    assert every[boards]["whole"] == R.whole_print(many, many["families"][3]) != every[boards]["part"]
+    other = copy.deepcopy(many)                      # a part changes: the family that holds it isn't the same any more
+    held = [f for f in other["families"] if f["name"] in R.needs(other["families"][3])][0]
+    held["planes"][0].update(direction=-held["planes"][0]["direction"])
+    assert R.whole_print(other, other["families"][3]) != every[boards]["whole"] and R.part_print(other, other["families"][3]) == every[boards]["part"]
+    # a part from an older Poch\u00e9 is to be built again, until the family that holds it has passed
+    folder = os.path.join(home, "reports")
+    whole_set = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(" set.json")][0]
+    kept_as_it_was = R.load(whole_set)
+    older = copy.deepcopy(kept_as_it_was)
+    older["reports"][0]["versions"]["engine"] = "17"
+    put(folder, os.path.basename(whole_set), older)
+    row = known.stands(many, folder, places)[0]
+    assert row["state"] == "passed before" and row["done"] is (names[0] in R.needs(many["families"][3])), row
+    assert not known.stands(dict(many, families=many["families"][:1]), folder, places)[0]["done"]
+    put(folder, os.path.basename(whole_set), kept_as_it_was)
+    # what else a report can say
+    r = R.load(path)
+    for change, state in ((dict(result="FAIL"), "went wrong"), (dict(result="INCOMPLETE", to_link=[1]), "step left"), (dict(result="INCOMPLETE", refused=[{"why": "Tick it"}]), "saved"),
+                          (dict(recipe=dict(r["recipe"], part="sha256:other")), "drawn differently"), (dict(where="simulator"), "to do")):
+        put(os.path.join(home, "reports"), os.path.basename(path), dict(r, **change))
+        os.utime(path, (os.path.getmtime(main) - 30,) * 2)
+        assert stand()[3] == state and (known.next_step(many, known.stands(many, os.path.join(home, "reports"), places)) is None) == (state == "saved"), (stand(), state)
+    # only the file that the family was built in counts, saved after its report
+    alone, late = os.path.dirname(path), os.path.getmtime(main)
+    def reports_are(*rows):
+        for i, (result, own, at) in enumerate(rows):
+            p = os.path.join(alone, "%s try %d.json" % (boards, i))
+            put(alone, os.path.basename(p), dict(r, result=result, family_file=own, when="2030-01-01 10:%02d" % i))
+            os.utime(p, (late + at,) * 2)
+        now = known.stands(many, alone, places)[3]
+        for i in range(len(rows)):
+            os.remove(os.path.join(alone, "%s try %d.json" % (boards, i)))
+        return now["state"], now["file"]
+    put(alone, os.path.basename(path), dict(r, where="simulator"))
+    empty = os.path.join(home, "main", label + " (2)", boards + ".rfa")
+    put(os.path.dirname(empty), os.path.basename(empty), "a new family, not built yet")
+    os.utime(empty, (late + 100,) * 2)
+    good, bad = known.report.PASSED, "FAIL"
+    assert reports_are((good, main, -9)) == ("saved", main)
+    assert reports_are((good, main, 9))[0] == "passed", "it passed after the file was saved"
+    assert reports_are((good, None, -9))[0] == reports_are((good, "", -9))[0] == "passed", "no file is known"
+    assert reports_are((good, main, 9), (bad, empty, 200))[0] == "passed", "a new, empty family is not the one that passed"
+    assert reports_are((good, main, -9), (bad, main, -5))[0] == "passed", "the build that went wrong was saved over it"
+    assert reports_are((good, main, -9), (bad, main, 5)) == ("saved", main), "the build that went wrong was not saved"
+    assert reports_are((good, main, -9), (good, main, 5)) == ("saved", main), "checked again, and nothing to save"
+    os.remove(empty)
+    assert known.for_report(os.path.join(os.path.expanduser("~"), "a", "b.rfa")) == os.path.join("~", "a", "b.rfa") and known.own_file({"family_file": known.for_report(main)}) == main
+    # the report stays whole when the writing goes wrong
+    import types
+    sys.modules.update({"Autodesk": types.ModuleType("Autodesk"), "Autodesk.Revit": types.ModuleType("Autodesk.Revit")})
+    sys.modules["Autodesk.Revit"].DB = None          # writing the file asks nothing of Revit
+    import poche_family_start as begin
+    for m in ("Autodesk", "Autodesk.Revit", "poche_family_start"):
+        del sys.modules[m]
+    put(alone, "whole.json", {"é": 1})
+    wrong, begin.report.as_json = begin.report.as_json, lambda r: 5
+    try:
+        begin.one_file(os.path.join(alone, "whole.json"), own=main)
+        assert False
+    except TypeError:
+        pass
+    finally:
+        begin.report.as_json = wrong
+    assert R.load(os.path.join(alone, "whole.json")) == {"é": 1} and not [n for n in os.listdir(alone) if n.endswith(".new")]
+    os.environ["HOME"] = was_home
+    # no picture, or no new family: it says so, and the report is there all the same
+    shown, page, _, _, _ = press_set([0, boards, False], stay)
+    assert not page
+    stay = {}
+    press([0, bracket["name"], True], stay=stay, prepare=lambda sim: setattr(sim, "no_picture", "No screen."))
+    told = [R.load(os.path.join(stay["home"], "exchange", "families", "reports", n)) for n in os.listdir(os.path.join(stay["home"], "exchange", "families", "reports")) if n.endswith(".json")]
+    assert len(told) == 1 and "picture" not in told[0] and "parts_report" not in told[0]
+    shown = press_set([0, boards, True] + picks[:1], {}, prepare=lambda sim: sim.template_files.clear())[0]
+    assert shown[-1][0] == "The new family didn't open" and "File > New > Family" in shown[-1][1], shown
+    # Revit refuses that line: it is told, and the family passes all the same
+    for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):
+        def no_line(sim, way=way):
+            sim.deny = lambda m, a: "No line." if m == way and "Poche Version" in [str(a[0]) if a else ""] + [
+                p.name for p in sim.state.params.values() if p.id == getattr(a[0], "_id", None)] else None
+        page, state = [press([0, bracket["name"], True], prepare=no_line)[i] for i in (1, 3)]
+        assert "all 12 test sizes passed" in page and "No line." in page and "Revit built it" in page and not line(state), (way, page[:3000])
+    print("FROM PARTS TO ONE FILE PASSED")
+
     # a part that swaps: the first click builds and says what to tie, the second one checks the same family
     swapping = sample_recipe.swapping()
     for key in ("tables_approved", "check_stamp"):
@@ -416,7 +549,7 @@ try:
     kinds, swaps = [f["name"] for f in swapping["families"][:2]], {"files": [("downloads", "s.json", dict(build_file, recipe=swapping))]}
     parts = [(k, build_family.build(swapping, standards, k)[1]) for k in kinds]
     assert "Load GEN_Sample Bracket and GEN_Sample Bracket-Long into" in press([0, None], **swaps)[0][1][3][3][2]
-    assert kinds[1] in stops("Load the inner family first", [0, panel["name"]], families=parts[:1], **swaps)[2]
+    assert kinds[1] in stops("Load the inner family first", [0, panel["name"], False], families=parts[:1], **swaps)[2]
     stay = {}
     shown, page, files, state = press([0, panel["name"], True], parts, stay=stay, **swaps)
     top = page.split("click a line to open it")[0]

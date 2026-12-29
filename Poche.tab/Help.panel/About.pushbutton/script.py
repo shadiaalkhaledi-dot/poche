@@ -21,8 +21,8 @@ SOURCES = [
 TOOLS = [
     (u"Print Sets · Survey", u"ViewSheetSet, ViewSheet, Parameter, FilteredElementCollector", u"db-u-v.md, db-g-i.md, db-e.md, db-f.md"),
     (u"Print Sets · Apply Plan (next)", u"ViewSheetSetting.Rename, PrintManager.PrintRange = Select", u"db-u-v.md, db-n-p.md, SDK ViewPrinter/PrintMgr.cs, help: PrintManager Class example"),
-    (u"Keynotes", u"KeynoteTable, KeyBasedTreeEntryTable.Reload and LoadFrom, ExternalFileReference, IndependentTag, Viewport", u"db-j-l.md, db-e.md, db-m.md, db-b-c.md, db-g-i.md, db-u-v.md"),
     (u"Detail Starter", u"ViewDrafting, Viewport, FamilyInstance.GetSubComponentIds, IndependentTag, ViewSchedule.CreateKeynoteLegend, ScheduleSheetInstance", u"db-u-v.md, db-f.md, db-g-i.md, db-s.md, db-b-c.md"),
+    (u"Keynotes", u"KeynoteTable, KeyBasedTreeEntryTable.Reload and LoadFrom, ExternalFileReference, IndependentTag, Material, Viewport, UIDocument.ShowElements", u"db-j-l.md, db-e.md, db-m.md, db-b-c.md, db-g-i.md, db-u-v.md"),
 ]
 # The build rules every tool follows (full list: docs/BUILD_RULES.md). "tested" = tests/test_scripts.py
 # fails any tool that breaks it. New trap found: add it here, in BUILD_RULES.md and in the tests.

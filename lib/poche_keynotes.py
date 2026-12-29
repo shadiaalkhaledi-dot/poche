@@ -25,6 +25,12 @@ def clean(value):
     return re.sub(u"  +", u" ", (u"" if value is None else u"%s" % value).replace(u"\xa0", u" ")).strip(u" ")
 
 
+def plain(text):
+    """a note without what doesn't count: two notes say the same when their plain texts are equal."""
+    text = clean(re.sub(u"[\\t\\r\\n]+", u" ", u"" if text is None else u"%s" % text)).upper()
+    return text[:-1].rstrip() if text.endswith(u".") else text
+
+
 class Row(object):
     """one keynote, as it is now and as it was when it was read."""
     def __init__(self, code, text, under, place=None, new=False):

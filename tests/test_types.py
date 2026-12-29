@@ -97,9 +97,16 @@ class Collector(list):
     def GetElementCount(s): return len(s)
 class Names(object):
     def __getattr__(s, n): return n
+class Known(object):
+    """only names seen in RevitAPI.dll 2025, so a wrong one fails here as it would in Revit"""
+    names = ("ALL_MODEL_TYPE_NAME ALL_MODEL_TYPE_MARK ALL_MODEL_TYPE_COMMENTS ALL_MODEL_TYPE_IMAGE ALL_MODEL_DESCRIPTION "
+             "FIRE_RATING EDITED_BY HOST_AREA_COMPUTED CURVE_ELEM_LENGTH WALL_USER_HEIGHT_PARAM").split()
+    def __getattr__(s, n):
+        if n not in s.names: raise AttributeError(n)
+        return n
 DB = Plain(ElementId=EID, WallType=WallType, CeilingType=CeilingType, FloorType=FloorType, RoofType=RoofType,
            FamilyInstance=FamilyInstance, RevitLinkInstance=LinkInstance, FilteredElementCollector=Collector,
-           BuiltInCategory=Names(), BuiltInParameter=Names(), StorageType=Plain(String="string"),
+           BuiltInCategory=Names(), BuiltInParameter=Known(), StorageType=Plain(String="string"),
            ModelPathUtils=Plain(ConvertModelPathToUserVisiblePath=lambda p: p))
 
 

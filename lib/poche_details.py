@@ -157,9 +157,7 @@ def size(view):
 
 
 # ---- notes ---------------------------------------------------------------------------------
-def plain(text):
-    """a note as it is compared: capitals, single spaces, no full stop at the end."""
-    return K.clean(text).upper().rstrip(u". ")
+plain = K.plain                                 # how the Keynotes tool compares two notes
 
 
 def open_notes(entries):

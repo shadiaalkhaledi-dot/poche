@@ -35,18 +35,11 @@ if not ext_dir or not os.path.isdir(os.path.join(ext_dir, ".git")):
     script.exit()
 
 
-def find(name, places):
-    for d in os.environ.get("PATH", "").split(os.pathsep) + [os.path.expandvars(p) for p in places]:
-        if d and os.path.isfile(os.path.join(d, name)):
-            return os.path.join(d, name)
-    return None
-
-
 # Git first: it stops when it can't go straight ahead, and it never overwrites a change made here
-tool, how = find("git.exe", (r"%ProgramFiles%\Git\cmd", r"%LOCALAPPDATA%\Programs\Git\cmd")), u'-C "%s" pull --ff-only' % ext_dir
+tool, how = outside.git(), u'-C "%s" pull --ff-only' % ext_dir
 if not tool:
-    tool, how = find("pyrevit.exe", (r"%APPDATA%\pyRevit-Master\bin", r"%ProgramData%\pyRevit-Master\bin",
-                                     r"%ProgramFiles%\pyRevit CLI")), u"extensions update %s" % EXT_NAME
+    tool, how = outside.find("pyrevit.exe", (r"%APPDATA%\pyRevit-Master\bin", r"%ProgramData%\pyRevit-Master\bin",
+                                             r"%ProgramFiles%\pyRevit CLI")), u"extensions update %s" % EXT_NAME
 if not tool:
     D.notice(u"Neither Git nor pyRevit's command line was found", u"Run Add-Poche-to-Revit.bat again to update.",
              eyebrow=u"Help", section="help")

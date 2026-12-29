@@ -8,10 +8,48 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(HERE, "..", "lib")
 sys.path[:0] = [os.path.join(HERE, "simulator"), LIB]
+# ---- the notice that a newer Poché is out: Git is started and never waited for, and only a file is read
+started = []
+diagnostics = types.ModuleType("System.Diagnostics")
+diagnostics.Process = types.SimpleNamespace(Start=started.append)
+diagnostics.ProcessStartInfo = lambda path, arguments: types.SimpleNamespace(path=path, arguments=arguments, EnvironmentVariables={})
+sys.modules["System"], sys.modules["System.Diagnostics"] = types.ModuleType("System"), diagnostics
+import poche_outside as outside
+work = tempfile.mkdtemp()
+try:
+    copy, answer = os.path.join(work, "Poche.extension"), os.path.join(work, "Poche", "newest.txt")
+    os.makedirs(os.path.join(copy, ".git", "refs", "heads"))
+    for name, text in (("HEAD", "ref: refs/heads/main\n"), ("refs/heads/main", "a" * 40 + "\n")):
+        with open(os.path.join(copy, ".git", name), "w") as f:
+            f.write(text)
+    assert not outside.newer(copy, answer)
+    outside.git = lambda: None
+    assert not outside.look_for_newer(copy, answer) and not started
+    outside.git = lambda: "C:\\Git\\git.exe"
+    assert outside.look_for_newer(copy, answer) and not outside.look_for_newer(work, answer) and len(started) == 1
+    how = started[0]
+    assert how.path == "cmd.exe" and how.CreateNoWindow and not how.UseShellExecute and how.EnvironmentVariables == {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    assert how.arguments == '/d /s /c ""C:\\Git\\git.exe" -C "%s" -c http.lowSpeedLimit=1 -c http.lowSpeedTime=20 ls-remote origin refs/heads/main > "%s" 2>nul"' % (copy, answer)
+    for text, says in (("", False), ("fatal: no way in", False), ("a" * 40 + "\trefs/heads/main\n", False), ("b" * 40 + "\trefs/heads/main\n", True)):
+        with open(answer, "w") as f:
+            f.write(text)
+        assert outside.newer(copy, answer) is says, text
+    assert not outside.look_for_newer(copy, answer) and len(started) == 1      # asked a moment ago
+    os.utime(answer, (1, 1))
+    assert outside.look_for_newer(copy, answer) and len(started) == 2
+    os.makedirs(os.path.join(copy, ".git", "objects", "bb"))
+    with open(os.path.join(copy, ".git", "objects", "bb", "b" * 38), "w"):
+        pass
+    assert not outside.newer(copy, answer)           # fetched already, or this copy is ahead of it
+finally:
+    shutil.rmtree(work)
+print("NEWER VERSION NOTICE PASSED")
+
 if shutil.which("dotnet") is None or os.name == "nt":
     print("UPDATE TESTS SKIPPED: they need the .NET SDK and a shell")
     sys.exit(0)
