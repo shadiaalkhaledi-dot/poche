@@ -1295,9 +1295,12 @@ def parts_twice():
         first = done["report"]
         assert fine(first) and len(first["to_place"]) == len(first["to_link"]) == 2, report.as_text(first)
         places = [((0, 0, 0), (zero, face)), ((90, 60, 0), ("Back_Face", "Back_Bottom"))]
-        behaviours.place_by_hand(sim.state, "DET_Sample Board", places, mirrored=True)
-        left = again()
-        assert "Front Board is turned or mirrored. Delete it and place it again" in report.as_text(left), report.as_text(left)
+        behaviours.place_by_hand(sim.state, "DET_Sample Board", places, frame=behaviours.MIRRORED)
+        for frame in (behaviours.MIRRORED, behaviours.QUARTER):
+            for e in sim.state.all("FamilyInstance"):
+                e.frame = frame
+            left = again()
+            assert "Front Board is turned or mirrored. Delete it and place it again" in report.as_text(left), report.as_text(left)
         for e in sim.state.all("FamilyInstance"):        # placed again, the right way round
             del e.frame
         left = again()

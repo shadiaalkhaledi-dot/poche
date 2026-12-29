@@ -2988,9 +2988,9 @@ def mirrored(part, view):
 
 
 def turned(part):
-    """does a part in a 2D family lie with its own left or bottom on the wrong side?"""
+    """does a part in a 2D family lie any other way than it was drawn? The space bar turns it a quarter."""
     ways = part.GetTransform()
-    return ways.BasisX.X < -1e-6 or ways.BasisY.Y < -1e-6
+    return ways.BasisX.X < 1 - 1e-6 or ways.BasisY.Y < 1 - 1e-6
 
 
 def switch_levels(doc, p, want):
@@ -3026,7 +3026,7 @@ def build(doc, recipe, standards, name, where=u"revit", when=u"", versions=None,
     step as it starts. stop = why it must not be built: only the report is made. also(build) runs after a trial's tests,
     before it is undone."""
     b, broke, by_hand, made = None, None, [], None
-    about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
+    about = about_it(recipe, name)
     change = DB.Transaction(doc, "Poche: build " + name)
     try:
         b = Build(doc, recipe, standards, name)
@@ -3075,7 +3075,7 @@ def check(doc, recipe, standards, name, made, where=u"revit", when=u"", versions
     """test a family that build() made before, once a person has tied its swapped parts. Nothing is built and everything is
     undone. made = the "made" of the first report. When a part isn't tied yet, that is all the report says."""
     b, broke, loose = None, None, []
-    about = {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name}
+    about = about_it(recipe, name)
     change = DB.Transaction(doc, "Poche: check " + name)
     try:
         b = Build(doc, recipe, standards, name)
@@ -3100,6 +3100,13 @@ def check(doc, recipe, standards, name, made, where=u"revit", when=u"", versions
     r = report_on(b, broke, where, name, when, versions, about, loose)
     r["checked"] = True
     return r
+
+
+def about_it(recipe, name):
+    """what was built. "part" is the family alone, so it is known again in another recipe or version."""
+    own = [f for f in recipe.get("families", []) if f["name"] == name]
+    return {"id": recipe.get("id"), "version": recipe.get("version"), "fingerprint": R.fingerprint(recipe), "family": name,
+            "part": R.part_print(recipe, own[0]) if own else None}
 
 
 def failed(b):

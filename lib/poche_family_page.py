@@ -100,7 +100,7 @@ def set_page(out, recipe, headline, steps):
              ui.stats([(u"%d of %d" % (len([r for r in rows if r["saved"]]), len(rows)), u"Parts saved", None)]),
              card(u"What went wrong", u"".join(row(u"&bull;", ui.esc(f)) for f in faults)) if faults else u"",
              card(u"What to do now", u"".join(row(u"%d." % (i + 1), ui.esc(s)) for i, s in enumerate(steps)))]
-    lines = [(u"%s: %s" % (r["family"], u"saved" if r["saved"] else u"not saved"),
+    lines = [(u"%s: %s" % (r["family"], u", ".join([r["result"], u"saved" if r["saved"] else u"not saved"])),
               report.as_text(r["done"]["report"]).split(u"\n") if r["done"] else [r["why"]]) for r in rows]
     parts.append(u'<div class="dt-label">Each part &middot; click a line to open it</div><div class="dt-rows">%s</div>' % (
         u"".join(fold(i, t, text) for i, (t, text) in enumerate(lines))))

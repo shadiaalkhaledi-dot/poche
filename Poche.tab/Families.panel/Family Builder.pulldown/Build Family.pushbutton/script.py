@@ -93,7 +93,7 @@ def find_templates(names):
 def build_parts(recipe, standards, small):
     """every small part in one go, each in a new file. Parts built before can be left out."""
     before, left = parts.built_before(os.path.join(home, "reports"), recipe), {}
-    if before and D.confirm(u"Leave out what you have built already?", u"%d of these parts passed before, at the same test sizes. Leave them out if you saved them." % len(before),
+    if before and D.confirm(u"Leave out what you have built already?", u"%d of these parts passed before, drawn exactly the same. Leave them out if you saved them." % len(before),
                             yes=u"Leave them out", no=u"Build all", detail=u"\n".join(u"%s, built %s" % (n, before[n]["when"]) for n in sorted(before)),
                             eyebrow=u"Families", section=SEC):
         small = [f for f in small if f["name"] not in before]

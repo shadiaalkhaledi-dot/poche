@@ -29,10 +29,10 @@ def small_parts(recipe):
 
 
 def built_before(reports, recipe):
-    """{family: {"when", "folder"}} for the small parts that a report in this folder says were built right in Revit, at the
-    same test sizes. folder = the name of the set's folder, None for one built by itself. It doesn't say the file still exists,
-    so a person decides. An older part is caught later: the bigger family checks its values when it goes in."""
-    sizes = dict((f["name"], sorted(c["name"] for c in R.cases(recipe, f))) for f in small_parts(recipe))
+    """{family: {"when", "folder"}} for the small parts that a report in this folder says passed in Revit, drawn exactly as they
+    are in this recipe. A report from before engine 17 can't say so, and doesn't count. folder = the name of the set's folder, None for one built by itself. It doesn't say the file still exists,
+    so a person decides."""
+    prints = dict((f["name"], R.part_print(recipe, f)) for f in small_parts(recipe))
     found = {}
     for x in sorted(os.listdir(reports)) if os.path.isdir(reports) else []:
         if not x.endswith(u".json"):
@@ -46,9 +46,9 @@ def built_before(reports, recipe):
                 kept = [p["family"] for p in r["parts"] if p["saved"]]
                 all_of = [(one, r["folder"]) for one in r["reports"] if one["job"] in kept]
             else:
-                all_of = [(r, None)] if r["result"] == report.PASSED else []
+                all_of = [(r, None)]
             for one, folder in all_of:
-                same = sorted(c["name"] for c in one["cases"]) == sizes.get(one["job"])
+                same = one["result"] == report.PASSED and one["recipe"].get("part") and one["recipe"]["part"] == prints.get(one["job"])
                 if same and one["when"] >= found.get(one["job"], one)["when"]:
                     found[one["job"]] = {"when": one["when"], "folder": folder}
         except (EnvironmentError, ValueError, KeyError, TypeError):      # a file that isn't a report says nothing
@@ -149,24 +149,44 @@ def load_too(left):
             for p in sorted(places, key=lambda p: p or u"")]
 
 
+def unfinished(done, recipe, name):
+    """why a saved part can't be used yet, or None. A setting that a person can make in it is a step, no reason."""
+    r = done["report"]
+    if r["result"] == report.PASSED or r.get("look") or r["result"] != report.INCOMPLETE:
+        return None
+    rest = dict(r, refused=[x for x in r["refused"] if not x.get("why")])
+    return None if r["refused"] and not run.left_open(rest) else run.summary(done, recipe, name)[0]
+
+
 def summary(out, recipe, left=None):
     """(headline, [what to do now]) in plain words. left = the parts left out, see load_too."""
-    rows = out["rows"]
+    rows, open_yet, by_hand, tables = out["rows"], [], [], False
     kept = [r for r in rows if r["saved"]]
-    steps = []
     for r in kept:
-        one = r["done"]["report"]
-        ticks = [n for _, names in report.to_tick(one) for n in names]
-        hand = [x["why"] for x in one["refused"] if x.get("why")] + ([u"In Family Types, tick Lock beside %s" % u", ".join(ticks)] if ticks else [])
+        one, why = r["done"]["report"], unfinished(r["done"], recipe, r["family"])
+        tables = tables or bool(r["done"]["catalog"])
+        if why:
+            open_yet.append(u"Don't load %s yet. %s" % (r["family"], why))
+            continue
+        ticks = [n for g in one.get("to_lock") or [] for n in g["names"]]
+        hand = [x["why"] for x in one["refused"] if x.get("why")] + ([u"Look at %s first: Revit had to be asked twice there" % u", ".join(
+            l["name"] for l in one["look"])] if one.get("look") else []) + ([u"In Family Types, tick Lock beside %s" % u", ".join(ticks)] if ticks else [])
         if hand:
-            steps.append(u"Open %s.rfa. %s. Then save it." % (r["family"], u". ".join(hand)))
-    upload = u"Upload the one report to the family page: %s" % out["file"] if out["file"] else u"The report could not be saved. Send a picture of this page."
+            by_hand.append(u"Open %s.rfa. %s. Then save it." % (r["family"], u". ".join(hand)))
+    steps = [u"Upload the one report to the family page: %s" % out["file"] if out["file"] else u"The report could not be saved. Send a picture of this page."]
+    if kept:
+        steps.append(u"The parts are in this folder: %s" % out["folder"])
+    steps += open_yet + by_hand
     if len(kept) < len(rows):
         steps.append(u"The parts that went wrong were not saved. Wait for a new file for them.")
-        return u"%d of %d parts are built and saved." % (len(kept), len(rows)), [upload] + steps
+        return u"%d of %d parts are built and saved.%s" % (len(kept), len(rows), u" %d of those isn't finished." % len(open_yet) if len(open_yet) == 1 else
+                                                           u" %d of those aren't finished." % len(open_yet) if open_yet else u""), steps
+    if open_yet:
+        return u"All %d parts are saved, but %s finished." % (len(rows), u"1 isn't" if len(open_yet) == 1 else u"%d aren't" % len(open_yet)), steps
     names = [r["family"] for r in rows] + list(left or {})
     for f in [f for f in recipe["families"] if [n for n in R.needs(f) if n in names]][:1]:
         steps += [u"Use File > New > Family and pick %s." % f["template"],
-                  u"Use Insert > Load Family. Open the folder below, select every family in it, and click Open: %s" % out["folder"]] + load_too(left or {}) + [
+                  u"Use Insert > Load Family. Open that folder, select every family in it, and click Open."] + (
+                  [u"If Revit opens a Specify Types window, select every row in it and click OK."] if tables else []) + load_too(left or {}) + [
                   u"Click Build Family again and pick %s." % f["name"]]
-    return u"All %d parts are built, tested and saved." % len(rows), [upload] + steps
+    return u"All %d parts are built, tested and saved." % len(rows), steps

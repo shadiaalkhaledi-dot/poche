@@ -59,6 +59,23 @@ def fingerprint(recipe):
     return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
+def part_print(recipe, family):
+    """a fingerprint of one family alone: how it is drawn, the sizes it names and the version of the standards. The same in two
+    recipes means the same family. Words about where a size comes from don't count."""
+    named, look = set(), [family]
+    while look:
+        v = look.pop()
+        if isinstance(v, dict):
+            look += list(v) + list(v.values())
+        elif isinstance(v, (list, tuple)):
+            look += v
+        elif isinstance(v, (TEXT, str)):
+            named.add(v)
+    sizes = dict((n, dict((k, x) for k, x in s.items() if k not in ("source", "assumed"))) for n, s in recipe["sizes"].items() if n in named)
+    line = one_line({"family": dict((k, v) for k, v in family.items() if k != "description"), "sizes": sizes, "standards": recipe["standards"]})
+    return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
 def why_not(recipe, standards):
     """every reason this recipe may not be built, in plain words. Empty means it may."""
     if recipe.get("format") != FORMAT:

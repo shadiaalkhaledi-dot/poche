@@ -14,6 +14,7 @@ sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")
 import model as M
 import poche_family_recipe as R
 import poche_family_run as run
+import poche_family_set as parts_of
 import sample_recipe
 
 BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Family Builder.pulldown",
@@ -289,15 +290,39 @@ try:
     assert sorted(made) == [label, label + " (2)"] and shown[2][0] == "Leave out what you have built already?" and shown[2][1].startswith("3 of"), (made, shown)
     shown, page, again, _, _ = press_set([0, all_of_them, True], stay)
     assert again == made and shown[-1][0] == "Nothing left to build" and not page, shown
-    # one built by itself, and one that was built at other sizes
+    # one built by itself. Not offered: one that was drawn another way, one from before engine 17, one that didn't pass
     stay = {"home": tempfile.mkdtemp(dir=work)}
     there = os.path.join(stay["home"], "exchange", "families", "reports")
     put(there, "odd.json", [1])
-    for one, less in ((sets[0]["reports"][0], 0), (sets[0]["reports"][1], 1)):
-        put(there, one["job"] + " v1 revit.json", dict(one, result="PASS", cases=one["cases"][less:]))
+    one, two, three = sets[0]["reports"]
+    put(there, one["job"] + " v1 revit.json", one)
+    put(there, two["job"] + " v1 revit.json", dict(two, recipe=dict((k, v) for k, v in two["recipe"].items() if k != "part")))
+    put(there, three["job"] + " v1 revit.json", dict(three, result="INCOMPLETE"))
     shown, page, made = press_set([0, all_of_them, True, True] + picks, stay)[:3]
     assert shown[2][1].startswith("1 of") and shown[3][0] == "Build 2 parts?" and made == {label: [n + ".rfa" for n in sorted(names[1:3])]}, (shown, made)
     assert "Load %s too, from where you saved it." % names[0] in page and "All 2 parts are built" in page and "pick DET_Sample Boards" in page, page
+    drawn = R.part_print(many, many["families"][0])
+    for change in (lambda f, s: f["fills"][0].update(fill_type="Another"), lambda f, s: f["planes"][0].update(direction=-f["planes"][0]["direction"]),
+                   lambda f, s: s[f["planes"][0]["distance"]].update(value=s[f["planes"][0]["distance"]]["value"] + 1)):
+        other = copy.deepcopy(many)
+        change(other["families"][0], other["sizes"])
+        assert R.part_print(other, other["families"][0]) != drawn and \
+            names[0] not in parts_of.built_before(there, other) and names[0] in parts_of.built_before(there, many)
+    other = copy.deepcopy(many)                      # another recipe with the same part in it
+    other.update(id="another", version=9)
+    other["sizes"][other["families"][0]["planes"][0]["distance"]]["source"] = "said again"
+    assert R.part_print(other, other["families"][0]) == drawn
+    # a part that isn't finished is named, and nobody is told to load the parts
+    rows = [{"family": r["job"], "result": r["result"], "saved": "x", "why": "", "done": {"report": r, "file": "x", "catalog": None}} for r in (one, two, three)]
+    told = lambda: parts_of.summary({"rows": rows, "folder": "there", "file": "x"}, many)
+    assert told()[0].startswith("All 3 parts are built") and "Load Family" in str(told()[1]), told()
+    rows[1]["done"]["report"] = dict(two, result="INCOMPLETE", locks=[dict(two["locks"][0], held=0)])
+    said = told()
+    assert said[0] == "All 3 parts are saved, but 1 isn't finished." and "Load Family" not in str(said[1]) and \
+        "Don't load %s yet. It was built and no test size went wrong, but 1 parts held to planes could not be checked." % two["job"] in said[1], said
+    rows[1]["done"]["report"] = dict(two, result="INCOMPLETE", refused=[{"why": "Tick Medium by hand"}])
+    said = told()
+    assert "All 3 parts are built" in said[0] and [s for s in said[1] if s.startswith("Open %s.rfa. Tick Medium by hand" % two["job"])], said
     # one part goes wrong, or Revit won't save, or can't make a new file: the others go on, and nothing wrong is saved
     broken = lambda sim: setattr(sim, "deny", lambda m, a: "No." if m.endswith("NewFilledRegion") or m == "FilledRegion.Create" else None)
     shown, page, made, sets, sim = press_set([0, all_of_them, True] + picks, prepare=broken)

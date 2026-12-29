@@ -2035,6 +2035,7 @@ def _(sim, o, point, symbol, where, *more):
 
 
 MIRRORED = ((0, -1), (1, 1), (2, -1))                 # left and right swapped, as seen from above
+QUARTER = ((1, 1), (0, -1), (2, 1))                  # turned once with the space bar
 
 
 def flat_in_3d(sim, first, *more):
@@ -2110,7 +2111,7 @@ def _(sim, i):
     return None
 
 
-def place_by_hand(state, family, points, lock=True, type_name=None, levels=None, mirrored=False):
+def place_by_hand(state, family, points, lock=True, type_name=None, levels=None, frame=None):
     """what a person does with Annotate > Detail Component and Align in the view from the left. points = [(point in mm, the names of the two planes)].
     lock = with both padlocks closed. levels = the number behind its Visibility Settings."""
     fam = [f for f in state.all("Family") if f.name == family][0]
@@ -2124,8 +2125,8 @@ def place_by_hand(state, family, points, lock=True, type_name=None, levels=None,
             rec.settings["GEOM_VISIBILITY_PARAM"] = levels
         if not state.flat:
             rec.frame = ((1, -1), (2, 1), (0, -1))
-        elif mirrored:
-            rec.frame = MIRRORED
+        elif frame:
+            rec.frame = frame
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):
             axis = planes[name].axis
