@@ -14,6 +14,7 @@ import string
 import sys
 
 import behaviours                                    # noqa: F401  registers the rules
+import walls                                         # noqa: F401
 from formula import NotKnown
 from standin import Crash, NetList, Prop, Sim
 

@@ -230,6 +230,51 @@ try:
     say.done()
     run.Progress(put(folder, "a file.txt", {}), "x.txt")("this folder is a file")
 
+    # an empty wall based family: the trial that cuts an opening, moves it, and leaves nothing behind
+    import walls
+
+    def in_a_wall(answers=("wall", True), opening=None, **change):
+        def prepare(sim):
+            walls.put_wall(sim.state, opening=opening)
+            for k, v in change.items():
+                setattr(sim, k, v)
+        shown, page, files, state = press(list(answers), files=(), prepare=prepare)
+        assert len(state.all("ReferencePlane")) == 2 and len(state.all("Opening")) == (1 if opening else 0) and len(state.all("WallType")) == 1, "the trial left something"
+        assert not [d for d in state.all("Dimension")] and state.kind == "Generic Models" and "Width" not in [p.name for p in state.params.values()] and not state.types
+        return shown, page, files
+    shown, page, files = in_a_wall()
+    assert shown[0][3][0][1] == "Trial: an opening in the wall" and [f[:26] for f in files] == ["Wall opening trial revit 2"] * 2, (shown, files)
+    assert "hoped for" not in page and "('29 of 29', 'Answers as we hoped')" in page and "Close this family without saving." in page, page
+    for words in ("the wall's exterior face: at (0, 75, 0), faces (0, 1, 0)", "what it can be placed on: OneLevelBasedHosted, host Wall", "openings that are there already: 0",
+                  "the text Placement Side: at (0, -914.4, 0), nearest to the wall's interior face", "as a door, does it have Width: yes, type", "as a door, does it have Sill Height: no",
+                  "Height set to 0, reads: 0", "drawn in the middle of the wall. It runs: from -500 to 500 and up from 0 to 2000",
+                  "held by the lines of its sketch. The opening runs: from -530 to 550 and up from 0 to 2080", "held by the faces it leaves in the wall. The opening runs: from -530 to 550",
+                  "the plane held to its interior face, held by the lines of its sketch: at -150", "the plane held to its exterior face, before anything is cut: at 150",
+                  "locks still there, held by the lines of its sketch: 4", "locks still there, held by the faces it leaves in the wall: 3"):
+        assert words in page, (words, page)
+    # each refusal is an answer, and the rest is still asked
+    for change, there, gone in (
+            (dict(opening_at=0.5), "drawn in the wall's exterior face. It runs: from -500 to 500", None),
+            (dict(opening_at=9), "drawn in the wall's exterior face: The opening could not be created. (hoped for: no error)", "held by"),
+            (dict(opening_at=9), "the plane held to its interior face, before anything is cut: at -150", None),
+            (dict(off_the_floor=True), "lifted off the floor. It runs: from -500 to 500 and up from 500 to 2000", "bottom side"),
+            (dict(off_the_floor=True), "held by the lines of its sketch. The opening runs: from -530 to 550 and up from 500 to 2080", None),
+            (dict(wall_box=(-600, 600, 0, 2100)), "It runs: from -360 to 360 and up from 0 to 1470", "hoped for"),
+            (dict(wall_box=(0, 3000, 0, 2400)), "The opening runs: from 970 to 2050 and up from 0 to 1760", "hoped for"),
+            (dict(unread="Width"), "as a door, does it have Width: yes, not read", "does it have Height: no"),
+            (dict(no_sketch_lines=True), "left side, held by the lines of its sketch: nothing there to lock (hoped for: locked)", "4, held by the lines"),
+            (dict(no_reveals=True), "top side, held by the faces it leaves in the wall: nothing there to lock (hoped for: locked)", None),
+            (dict(category_switches=()), "switching it to Doors: The category is not appropriate for this family.", "as a door, plane"),
+            (dict(deny=lambda m, args: "No lock here." if m.endswith("NewAlignment") else None), "a plane locked to the exterior face: No lock here.", "locked (")):
+        page = in_a_wall(**change)[1]
+        assert there in page and (gone is None or gone not in page) and "drawn in" in page, (there, page)
+    page = in_a_wall(opening=(-400, 450, 0, 1900))[1]
+    assert "an opening that is there already: from -400 to 450 and up from 0 to 1900" in page and "so that one is tried" in page and "The opening runs: from -430 to 500 and up from 0 to 1980" in page, page
+    assert "hoped for" not in page, page
+    # it isn't offered in a family without a wall, nor in one that isn't empty
+    assert "wall" not in [o[0] for o in press([None])[0][0][3]]
+    print("WALL TRIAL PASSED")
+
     # everything that has to stop it before anything is made
     def stops(title, answers, **more):
         shown, page, files, state = press(answers, **more)
@@ -300,6 +345,14 @@ try:
                 sim.template_files[os.path.join(work, "templates", f["template"])] = TEMPLATES["Generic Models"]
     page, made, sim = [press_set([0, all_of_them, True] + picks, {}, prepare=generic)[i] for i in (1, 2, 4)]
     assert "All 3 parts are built, tested and saved." in page and sorted(s.kind for s in sim.saved.values()) == ["Detail Items", "Detail Items", "Doors"], page[:1500]
+    # Revit refuses the switch: the step says how to do that one part by hand, and the others are kept
+
+    def refuses(sim):
+        generic(sim)
+        sim.category_switches = ()
+    page, made = [press_set([0, all_of_them, True] + picks, {}, prepare=refuses)[i] for i in (1, 2)]
+    assert "2 of 3 parts are built and saved." in page and "GEN_Sample Bracket: use File > New > Family and pick Metric Generic Model.rft. In Create > Family Category and Parameters pick Doors." in page, page[:2500]
+    assert "Wait for a new file" not in page and len(made[label]) == 2, page[:2500]
     many = keep_many
     standards.clear(); standards.update(keep_standards)
     # the second time it knows the templates, asks about what passed before, and never writes over the first folder

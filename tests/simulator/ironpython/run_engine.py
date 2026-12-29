@@ -87,6 +87,19 @@ if job["set"]:                                       # and all the small parts a
                        parts.new_folder(job["folder"], u"built"), job["folder"], u"IronPython", u"simulator")
     assert len(sim.saved) == len(small) and done["file"] and not done["problems"], [r["why"] for r in done["rows"]] + done["problems"]
     assert parts.summary(done, job["recipe"])[0] == u"All %d parts are built, tested and saved." % len(small)
+if job["wall"]:                                      # and the trial with an opening, in an empty wall based family
+    import walls
+    sim = Sim(call_list, behaviours.new_state(job["wall"]), "pyrevit")
+    walls.put_wall(sim.state)
+    sim.document, pyrevit.DB = sim.make("Document", _text="Family1"), sim.module("Autodesk.Revit").DB
+    for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle", "poche_family_swap"):
+        sys.modules.pop(name, None)
+    import poche_family_wall as wall
+    assert wall.is_wall_based(sim.document)
+    done = wall.ask_revit(sim.document, job["folder"], u"IronPython", u"simulator")
+    odd = [q for q in done["report"]["learned"] if q["expected"] is not None and q["answer"] != q["expected"]]
+    assert done["file"] and not done["problems"] and not odd and len(done["report"]["learned"]) > 60, [done["problems"], odd]
+    assert not sim.state.all("Opening") and u"What Revit answered" in wall.page(done)
 report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
 with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:
     assert json.load(f)["output"] == [LETTERS]
