@@ -23,20 +23,20 @@ CALLS, TEMPLATES = simulate.data()
 work = tempfile.mkdtemp()
 GO = os.path.join(work, "go.py")
 with io.open(GO, "w", encoding="utf-8") as f:
-    f.write(u"import poche_family_swing as S\nimport poche_family_listen as L\nOFFERED = S.is_offered(DOC)\n"
+    f.write(u"import poche_family_swing as S\nimport poche_family_listen as L\nif FAULT:\n    S.Work.test = lambda self: [][0]\nif HIDING:\n    S.Work.hide_solid = lambda self, e: [][0]\nOFFERED = S.is_offered(DOC)\n"
             u"OUT = S.put_in(DOC, S.swings(DOC)[0], END, HIDE, FOLDER, u'test', listen=L.listen) if OFFERED else None\nPAGE = OUT and S.page(OUT)\nGUESSED = dict((t, S.guess(t)) for t in TITLES)\n")
 TITLES = ("Leaf-Left", "Leaf-Right.rfa", "Leaf Right Swing trial", "Bright Leaf", "Left or Right")
 count = [0]
 
 
-def go(end="start", hide=True, state=None, **change):
+def go(end="start", hide=True, state=None, fault=False, hiding_fault=False, **change):
     """(report, page, finished family, the simulated Revit)"""
     sim = hosts.new_sim(CALLS, TEMPLATES["Generic Models"], "pyrevit")
     sim.state = state or leaves.leaf(TEMPLATES)
     for k, v in change.items():
         setattr(sim, k, v)
     count[0] += 1
-    names = {"DOC": sim.document, "END": end, "HIDE": hide, "FOLDER": os.path.join(work, str(count[0])), "TITLES": TITLES}
+    names = {"DOC": sim.document, "END": end, "HIDE": hide, "FOLDER": os.path.join(work, str(count[0])), "TITLES": TITLES, "FAULT": fault, "HIDING": hiding_fault}
     ui = hosts.Plain(esc=lambda t: "%s" % t, header=lambda *a: " | ".join(a), stats=lambda items: str([i[:2] for i in items]))
     result = hosts.run_script(GO, sim, [LIB], names, watch=os.path.join(LIB, "poche_family_swing.py"), modules={"poche_ui": ui})
     if result.status in ("crashed", "not known") or not names.get("PAGE"):
@@ -69,9 +69,9 @@ try:
         assert abs(one.point[0] / M.MM - x) < 0.01 and abs(one.point[1]) < 1e-6 and one.frame[0] == (0, way) and one.frame[1] == (1, 1), (one.point, one.frame)
         locks = [d for d in state.all("Dimension") if d.sub == "align"]
         assert len(locks) == 2 and all(d.locked for d in locks) and len(state.assoc) == 2
-        assert dict((p.name, round(state.value(p.id) / M.MM, 3)) for p in state.params.values() if p.kind == "length") == {"Door Leaf": 1000, "Front": 20, "Core": 50, "Depth": 70}
+        assert dict((p.name, round(state.value(p.id) / M.MM, 3)) for p in state.params.values() if p.kind == "length") == {"Door Leaf": 1000, "Front Thickness": 20, "Core Thickness": 50, "Depth": 70, "Thickness": 0, "Rough Width": 0}
         names = [c["name"] for c in r["cases"]]
-        assert names[:5] == ["as it is", "Door Leaf +50", "Door Leaf -50", "Depth +5, through Core", "back as it was"] and len(names) == 10 and "after Revit kept it" in names[-1], names
+        assert names[:5] == ["as it is", "Door Leaf +50", "Door Leaf -50", "Depth +5, through Core Thickness", "back as it was"] and len(names) == 10 and "after Revit kept it" in names[-1], names
         assert r["cases"][1]["numbers"] == {"Door Leaf": 1050, "Depth": 70} and r["cases"][3]["numbers"] == {"Door Leaf": 1000, "Depth": 75}, r["cases"]
         assert told(r)["the hinge is held to"] == ("Center (Left/Right)" if end == "start" else "Edge_Far") and told(r)["solids and parts hidden in plan"] == "4 of 4", told(r)
         assert [e.visibility["_IsShownInTopBottom"] or e.visibility["_IsShownInPlanRCPCut"] or not e.visibility.get("_IsShownInFrontBack", True) for e in state.all("Extrusion")] == [False, False]
@@ -133,6 +133,20 @@ try:
             d.label = None
     r, page, state, _ = go(state=state)
     assert "No plane to the right of 'Center (Left/Right)'" in r["break"]["error"] and untouched(state), r["break"]
+
+    # a fault of the script's own names its lines, and all is undone
+    r, page, state, _ = go(fault=True)
+    assert r["result"] == "BROKE" and r["break"]["error"] == "list index out of range" and r["break"]["lines"] and untouched(state), r["break"]
+
+    # a size without a value is named, and stops it before anything is made
+    state = leaves.leaf(TEMPLATES)
+    state.empty.add(state.param_named("Door Leaf").id)
+    r, page, state, _ = go(state=state)
+    assert r["break"]["error"] == "'Door Leaf' has no value." and untouched(state), r["break"]
+
+    # a fault of its own while hiding never costs the swing
+    r, page, state, _ = go(hiding_fault=True)
+    assert r["result"] == "PASS" and in_it(state) and "list index out of range" in told(r).values() and "Hide these in plan by hand" in page, page
 
     # where the window begins, by the family's name
     assert [go.guessed[t] for t in TITLES] == ["start", "end", "end", "start", "start"], go.guessed

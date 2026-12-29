@@ -2025,6 +2025,8 @@ def type_reads(want):
         q = family_param(sim, p)
         if STORAGE.get(q.kind, "Double") != want:
             return None
+        if q.id in sim.state.empty:                  # seen in Revit on 2026-12-29: a door's own Thickness, never filled in
+            return None
         return sim.state.value(q.id, t._id)
     return read
 

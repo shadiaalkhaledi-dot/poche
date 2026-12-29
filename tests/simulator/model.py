@@ -38,6 +38,7 @@ class State(object):
         self.params, self.param_order = {}, []
         self.types, self.current, self.values = [], None, {}
         self.unset = set()
+        self.empty = set()                           # parameters that have no value at all in Revit
         self.lines_stay = False                      # True = symbolic lines don't go with the plane they are drawn on
         self.lines_apart = False                     # True = lines that lost a lock as a double don't stay together
         self.stiff_arcs = False                      # True = the middle of a drawn arc stays where it is when its ends move
