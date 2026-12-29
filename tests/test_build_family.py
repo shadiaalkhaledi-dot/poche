@@ -14,6 +14,7 @@ sys.path[:0] = [os.path.join(HERE, "simulator"), os.path.join(HERE, "..", "lib")
 import model as M
 import poche_family_recipe as R
 import poche_family_run as run
+import poche_family_set as parts_of
 import sample_recipe
 
 BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Family Builder.pulldown",
@@ -114,7 +115,7 @@ try:
             if not can_select:
                 raise ValueError("no selection")
             stay["selected"] = [e._id for e in parts]
-        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, revit=fake(doc=sim.document if is_family else None, get_selection=lambda: fake(set_to=set_to)),
+        pyrevit = fake(DB=sim.module("Autodesk.Revit").DB, HOST_APP=fake(app=sim.make("Application", _text="Application")), revit=fake(doc=sim.document if is_family else None, get_selection=lambda: fake(set_to=set_to)),
                        forms=fake(pick_file=lambda **k: left.pop(0)),
                        script=fake(exit=leave, get_output=lambda: fake(print_html=page.append)))
         ui = fake(exchange_dir=lambda f: os.path.join(home, "exchange"), setup=lambda *a: None, esc=lambda t: "%s" % t,
@@ -253,13 +254,94 @@ try:
     page = press([0, bracket["name"], True], files=[("downloads", "t.json", thin)])[1]
     assert "2 of 12 test sizes went wrong" in page and "Close the family without saving." in page
 
+    # several small parts: one click builds each in its own new file and saves what passed in one folder. Nothing open is touched
+    many = sample_recipe.boards()                    # a board, and a detail that places it twice
+    many["families"][1:1] = [copy.deepcopy(sample_recipe.outlined_drawing()["families"][0]), copy.deepcopy(bracket)]
+    many["sizes"].update(copy.deepcopy(dict(sample_recipe.outlined_drawing()["sizes"], **recipe["sizes"])))
+    for key in ("tables_approved", "check_stamp"):
+        many["approval"][key] = {"fingerprint": R.fingerprint(many)}
+    names, all_of_them = [f["name"] for f in many["families"]], "all the small parts"
+
+    def press_set(answers, stay=None, prepare=None, **more):
+        def files_there(sim):
+            for f in many["families"]:
+                path = put("templates", f["template"], "a template")
+                sim.template_files[path] = TEMPLATES[f["category"]]
+            if prepare:
+                prepare(sim)
+        stay = {} if stay is None else stay
+        shown, page, files, state = press(answers, files=[("downloads", "m.json", dict(build_file, recipe=many))], prepare=files_there, stay=stay, **more)
+        built = os.path.join(stay["home"], "exchange", "families", "built")
+        made = dict((d, sorted(os.listdir(os.path.join(built, d)))) for d in os.listdir(built)) if os.path.isdir(built) else {}
+        whole = [os.path.join(stay["home"], "exchange", "families", "reports", n) for n in files if n.endswith(" set.json")]
+        return shown, page, made, [R.load(p) for p in sorted(whole)], stay["sim"]
+    picks = [os.path.join(work, "templates", t) for t in sorted(set(f["template"] for f in many["families"]))]
+    stay = {}
+    shown, page, made, sets, sim = press_set([0, all_of_them, True] + picks, stay)
+    assert shown[1][3][0][1] == "All 3 small parts in one go" and [s[0] for s in shown[2:]] == ["Build 3 parts?"] + ["Pick the template once"] * len(picks), shown
+    label = "%s v%s" % (many["id"], many["version"])
+    assert made == {label: [n + ".rfa" for n in sorted(names[:3])]}, made
+    assert "All 3 parts are built, tested and saved." in page and "select every family in it" in page and "pick DET_Sample Boards" in page, page
+    assert not sim.behind and not sim.state.all("Extrusion") and len(sim.saved) == 3 and [len(s.all("FilledRegion")) for s in sim.saved.values()] == [1, 1, 0]
+    assert len(sets) == 1 and sets[0]["format"] == "dlg-report-set/1" and [p["family"] for p in sets[0]["parts"]] == names[:3] and sets[0]["folder"] == label, sets
+    assert [r["recipe"]["family"] for r in sets[0]["reports"]] == names[:3] and all(p["saved"] for p in sets[0]["parts"]) and work not in json.dumps(sets[0]["parts"])
+    # the second time it knows the templates, asks about what passed before, and never writes over the first folder
+    shown, page, made, _, _ = press_set([0, all_of_them, False, True], stay)
+    assert sorted(made) == [label, label + " (2)"] and shown[2][0] == "Leave out what you have built already?" and shown[2][1].startswith("3 of"), (made, shown)
+    shown, page, again, _, _ = press_set([0, all_of_them, True], stay)
+    assert again == made and shown[-1][0] == "Nothing left to build" and not page, shown
+    # one built by itself. Not offered: one that was drawn another way, one from before engine 17, one that didn't pass
+    stay = {"home": tempfile.mkdtemp(dir=work)}
+    there = os.path.join(stay["home"], "exchange", "families", "reports")
+    put(there, "odd.json", [1])
+    one, two, three = sets[0]["reports"]
+    put(there, one["job"] + " v1 revit.json", one)
+    put(there, two["job"] + " v1 revit.json", dict(two, recipe=dict((k, v) for k, v in two["recipe"].items() if k != "part")))
+    put(there, three["job"] + " v1 revit.json", dict(three, result="INCOMPLETE"))
+    shown, page, made = press_set([0, all_of_them, True, True] + picks, stay)[:3]
+    assert shown[2][1].startswith("1 of") and shown[3][0] == "Build 2 parts?" and made == {label: [n + ".rfa" for n in sorted(names[1:3])]}, (shown, made)
+    assert "Load %s too, from where you saved it." % names[0] in page and "All 2 parts are built" in page and "pick DET_Sample Boards" in page, page
+    drawn = R.part_print(many, many["families"][0])
+    for change in (lambda f, s: f["fills"][0].update(fill_type="Another"), lambda f, s: f["planes"][0].update(direction=-f["planes"][0]["direction"]),
+                   lambda f, s: s[f["planes"][0]["distance"]].update(value=s[f["planes"][0]["distance"]]["value"] + 1)):
+        other = copy.deepcopy(many)
+        change(other["families"][0], other["sizes"])
+        assert R.part_print(other, other["families"][0]) != drawn and \
+            names[0] not in parts_of.built_before(there, other) and names[0] in parts_of.built_before(there, many)
+    other = copy.deepcopy(many)                      # another recipe with the same part in it
+    other.update(id="another", version=9)
+    other["sizes"][other["families"][0]["planes"][0]["distance"]]["source"] = "said again"
+    assert R.part_print(other, other["families"][0]) == drawn
+    # a part that isn't finished is named, and nobody is told to load the parts
+    rows = [{"family": r["job"], "result": r["result"], "saved": "x", "why": "", "done": {"report": r, "file": "x", "catalog": None}} for r in (one, two, three)]
+    told = lambda: parts_of.summary({"rows": rows, "folder": "there", "file": "x"}, many)
+    assert told()[0].startswith("All 3 parts are built") and "Load Family" in str(told()[1]), told()
+    rows[1]["done"]["report"] = dict(two, result="INCOMPLETE", locks=[dict(two["locks"][0], held=0)])
+    said = told()
+    assert said[0] == "All 3 parts are saved, but 1 isn't finished." and "Load Family" not in str(said[1]) and \
+        "Don't load %s yet. It was built and no test size went wrong, but 1 parts held to planes could not be checked." % two["job"] in said[1], said
+    rows[1]["done"]["report"] = dict(two, result="INCOMPLETE", refused=[{"why": "Tick Medium by hand"}])
+    said = told()
+    assert "All 3 parts are built" in said[0] and [s for s in said[1] if s.startswith("Open %s.rfa. Tick Medium by hand" % two["job"])], said
+    # one part goes wrong, or Revit won't save, or can't make a new file: the others go on, and nothing wrong is saved
+    broken = lambda sim: setattr(sim, "deny", lambda m, a: "No." if m.endswith("NewFilledRegion") or m == "FilledRegion.Create" else None)
+    shown, page, made, sets, sim = press_set([0, all_of_them, True] + picks, prepare=broken)
+    assert "1 of 3 parts are built and saved." in page and made == {label: ["GEN_Sample Bracket.rfa"]}, (made, page)
+    assert [p["saved"] for p in sets[0]["parts"]] == [False, False, True] and len(sets[0]["reports"]) == 3 and "Step 7" in sets[0]["parts"][0]["why"], sets[0]["parts"]
+    shown, page, made, sets, sim = press_set([0, all_of_them, True] + picks, prepare=lambda sim: setattr(sim, "no_save", "Not here."))
+    assert "0 of 3 parts" in page and not made.get(label) and "Not here." in page and not sim.behind, page
+    page = press_set([0, all_of_them, True] + picks[:1] + picks[:1], prepare=lambda sim: sim.template_files.pop(picks[1]))[1] if picks[1:] else page
+    assert "What went wrong" in page
+    press_set([0, all_of_them, False])
+    print("SET OF PARTS PASSED")
+
     # a part that swaps: the first click builds and says what to tie, the second one checks the same family
     swapping = sample_recipe.swapping()
     for key in ("tables_approved", "check_stamp"):
         swapping["approval"][key] = {"fingerprint": R.fingerprint(swapping)}
     kinds, swaps = [f["name"] for f in swapping["families"][:2]], {"files": [("downloads", "s.json", dict(build_file, recipe=swapping))]}
     parts = [(k, build_family.build(swapping, standards, k)[1]) for k in kinds]
-    assert "Load GEN_Sample Bracket and GEN_Sample Bracket-Long into" in press([0, None], **swaps)[0][1][3][2][2]
+    assert "Load GEN_Sample Bracket and GEN_Sample Bracket-Long into" in press([0, None], **swaps)[0][1][3][3][2]
     assert kinds[1] in stops("Load the inner family first", [0, panel["name"]], families=parts[:1], **swaps)[2]
     stay = {}
     shown, page, files, state = press([0, panel["name"], True], parts, stay=stay, **swaps)

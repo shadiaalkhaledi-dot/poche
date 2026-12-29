@@ -73,6 +73,17 @@ for family in job["recipe"]["families"]:
     if r["break"]:
         break
     finished.append((family["name"], sim.state))
+if job["set"]:                                       # and all the small parts again, in one go
+    import poche_family_set as parts
+    small, sim = parts.small_parts(job["recipe"]), Sim(call_list, behaviours.new_state(job["templates"][job["recipe"]["families"][0]["name"]]), "pyrevit")
+    sim.template_files = dict((f["template"], job["templates"][f["name"]]) for f in small)
+    pyrevit.DB = sim.module("Autodesk.Revit").DB
+    for name in ("poche_family_shared", "poche_family_engine", "poche_family_settle", "poche_family_swap"):
+        sys.modules.pop(name, None)
+    done = parts.build(sim.make("Application", _text="Application"), job["recipe"], job["standards"], dict((t, t) for t in sim.template_files),
+                       parts.new_folder(job["folder"], u"built"), job["folder"], u"IronPython", u"simulator")
+    assert len(sim.saved) == len(small) and done["file"] and not done["problems"], [r["why"] for r in done["rows"]] + done["problems"]
+    assert parts.summary(done, job["recipe"])[0] == u"All %d parts are built, tested and saved." % len(small)
 report.save(dict(reports[0], output=[LETTERS]), job["folder"], u"letters")
 with io.open(job["folder"] + "/letters.json", encoding="utf-8") as f:
     assert json.load(f)["output"] == [LETTERS]

@@ -59,6 +59,23 @@ def fingerprint(recipe):
     return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 
+def part_print(recipe, family):
+    """a fingerprint of one family alone: how it is drawn, the sizes it names and the version of the standards. The same in two
+    recipes means the same family. Words about where a size comes from don't count."""
+    named, look = set(), [family]
+    while look:
+        v = look.pop()
+        if isinstance(v, dict):
+            look += list(v) + list(v.values())
+        elif isinstance(v, (list, tuple)):
+            look += v
+        elif isinstance(v, (TEXT, str)):
+            named.add(v)
+    sizes = dict((n, dict((k, x) for k, x in s.items() if k not in ("source", "assumed"))) for n, s in recipe["sizes"].items() if n in named)
+    line = one_line({"family": dict((k, v) for k, v in family.items() if k != "description"), "sizes": sizes, "standards": recipe["standards"]})
+    return u"sha256:" + hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
 def why_not(recipe, standards):
     """every reason this recipe may not be built, in plain words. Empty means it may."""
     if recipe.get("format") != FORMAT:
@@ -72,6 +89,10 @@ def why_not(recipe, standards):
     elif recipe["standards"] < standards["version"] and uses_changed(recipe, standards):
         out.append(u"It was written against standards version %s. What it uses has changed in version %s, so it has to be checked again." % (
             recipe["standards"], standards["version"]))
+    most = ((standards.get("model_limits") or {}).get("plane_limit") or {}).get("max")
+    for f in recipe["families"] if most and recipe["standards"] >= 2 else []:          # a rule since version 2
+        if own_planes(f) > most:
+            out.append(u"%s has %d reference planes of its own. The limit is %d: split it into smaller families." % (f["name"], own_planes(f), most))
     now = fingerprint(recipe)
     for key, who in (("tables_approved", u"The yes to the tables"), ("check_stamp", u"The page's check stamp")):
         entry = recipe["approval"].get(key)
@@ -80,6 +101,11 @@ def why_not(recipe, standards):
         elif entry.get("fingerprint") != now:
             out.append(who + u" was for an earlier version. The recipe has changed since.")
     return out
+
+
+def own_planes(family):
+    """how many planes the recipe adds to the template's, as a person sees them in the family."""
+    return sum(len(p.get("pair") or [1]) for p in family["planes"])
 
 
 def uses_changed(recipe, standards):
@@ -136,6 +162,8 @@ def needs(family):
 def not_built_yet(family):
     """parts of the format that the engine can't build. Named before anything is made."""
     out = []
+    if family.get("fixed") or numbers_in([family.get(k) for k in ("solids", "fills", "lines")]):
+        out.append(u"a family drawn with numbers in place of planes")
     if family.get("fills") and family["kind"] == "3d":
         out.append(u"fills in a 3D family")
     if [f for f in family.get("fills", []) for loop in [f["outline"]] + (f.get("holes") or []) if isinstance(loop, dict)]:
@@ -164,6 +192,15 @@ def not_built_yet(family):
     if swaps(family) and given(family):
         out.append(u"a swapped part in a family with a wall opening")
     return out
+
+
+def numbers_in(v, spot=False):
+    """every number that stands where the name of a plane or of a size belongs. A person can't edit a part drawn that way."""
+    if isinstance(v, dict):
+        return [n for k, w in v.items() for n in numbers_in(w, k in ("x", "y", "z", "between", "radius"))]
+    if isinstance(v, (list, tuple)):
+        return [n for w in v for n in numbers_in(w, spot)]
+    return [v] if spot and isinstance(v, (int, float)) else []
 
 
 def axes(family):
@@ -389,7 +426,7 @@ def loose_ends(loop):
 
 
 def slant_ends(loop):
-    """the same for a solid, but only where a slanted side meets a straight one with both on planes. A bent plate built well in
+    """the same for a solid, but only at the ends of a slanted side whose corners lie on plane crossings. A bent plate built well in
     Revit with the ends of its arcs left alone, so those stay as they are."""
     sides = loop["sides"]
     plain = lambda c: not (c["loose"] or c["arc"] or any(c["offset"]))

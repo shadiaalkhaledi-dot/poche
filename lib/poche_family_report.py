@@ -49,14 +49,15 @@ def make_break(step, error, error_type=u"", kind=None, call=u"", item=u"", lines
 
 
 def make_report(where, job, when, versions, broke=None, refused=(), log=(), cases=(), not_known=(), sure=None,
-                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=(), to_place=()):
+                recipe=None, output=(), locks=(), unproven=(), by_hand=(), late=(), to_place=(), to_link=()):
     """where = "simulator" or "revit". cases = [{"name", "numbers", "faults"}], and "skipped" with the reason for a
     case left out on purpose. locks = one line per lock over all cases: {"id", "plane", "held_by", "tests", "held",
     "worst"}. unproven = Revit calls the simulator leans on that no Revit report has shown yet. by_hand = parts that a person
-    still has to tie to a family type parameter, see hand_step. to_place = 2D parts that only a person can place, see place_step. late = sizes that were right only when Revit was asked twice.
+    still has to tie to a family type parameter, see hand_step. to_place = 2D parts that only a person can place, see place_step. to_link = links that only a
+    person can make, see link_step. late = sizes that were right only when Revit was asked twice.
     When that is all that keeps a run from passing, they are in "look" too, and a person looks at them. The result is worked out here, so neither side can call a
     run better than it was."""
-    left = list(by_hand) + list(to_place)
+    left = list(by_hand) + list(to_place) + list(to_link)
     faults, look = [c for c in cases if c.get("faults")], [l for l in late if l.get("kept")]
     if broke:
         result = BROKE
@@ -71,7 +72,7 @@ def make_report(where, job, when, versions, broke=None, refused=(), log=(), case
     return {"format": FORMAT, "where": where, "job": job, "when": when, "versions": dict(versions), "recipe": recipe,
             "result": result, "break": broke, "refused": list(refused), "log": list(log), "cases": list(cases),
             "locks": list(locks), "not_known": list(not_known), "sure": sure or {}, "unproven": list(unproven),
-            "output": [text_of(o) for o in output], "by_hand": list(by_hand), "to_place": list(to_place),
+            "output": [text_of(o) for o in output], "by_hand": list(by_hand), "to_place": list(to_place), "to_link": list(to_link),
             "late": list(late), "look": look if result == INCOMPLETE and not left else []}
 
 
@@ -110,11 +111,13 @@ def place_step(r):
         return []
     one, first = len(parts) == 1, parts[0]
     same = [p for p in parts if (p["family"], p["type"], p["view"], p["on"]) == (first["family"], first["type"], first["view"], first["on"])] == parts
-    begin = lambda p: [
-        u"open the view %s from the Project Browser. At the bottom of the view, set the detail level to Fine." % p["view"],
+    one_view = [p for p in parts if p["view"] == first["view"]] == parts
+    show = lambda p: u"open the view %s from the Project Browser. At the bottom of the view, set the detail level to Fine." % p["view"]
+    begin = lambda p: ([] if one_view else [show(p)]) + [
         u"click %s > Detail Component and pick %s, type %s." % (u"Annotate" if p["on"] else u"Create", p["family"], p["type"])] + ([
         u"on the ribbon pick Place on Work Plane. On the bar under it, see that Placement Plane is %s." % p["on"]] if p["on"] else [])
-    lines = [] if not same else [l[0].upper() + l[1:] for l in begin(first)]
+    lines = [show(first)[0].upper() + show(first)[1:]] if one_view else []
+    lines += [] if not same else [l[0].upper() + l[1:] for l in begin(first)]
     for p in parts:
         if not same:
             lines += [u"%s: %s" % (p["part"], l) for l in begin(p)]
@@ -129,6 +132,20 @@ def place_step(r):
         lines.append(u"Select %s and see that Draw in Foreground is ticked in Properties." % (u"it" if one else u"all %d" % len(parts)))
     lines.append(u"Click Build Family again and pick Check. Poch\u00e9 then checks every size before you save.")
     return [(u"Place %s by hand" % (parts[0]["part"] if one else u"%d 2D parts" % len(parts)), lines)]
+
+
+def link_step(r):
+    """[(title, lines)] for the sizes inside placed parts that Revit lets no script link."""
+    links = r.get("to_link") or []
+    if not links:
+        return []
+    lines = []
+    for part in sorted(set(l["part"] for l in links)):
+        mine = [l for l in links if l["part"] == part]
+        lines.append(u"Select %s. In Properties, click the small box at the right end of the row %s, pick %s and click OK.%s" % (
+            part, mine[0]["nested"], mine[0]["host"], u"".join(u" Then the same for %s: pick %s." % (l["nested"], l["host"]) for l in mine[1:])))
+    lines.append(u"Click Build Family again and pick Check. Poch\u00e9 then checks every size before you save.")
+    return [(u"Link %s by hand" % (u"one size" if len(links) == 1 else u"%d sizes" % len(links)), lines)]
 
 
 def hand_step(r):
@@ -212,7 +229,7 @@ def all_lines(r):
                                                            r["recipe"].get("family")))
     if r.get("standards") and r["standards"]["written"] != r["standards"]["built"]:
         out.append(u"Written for standards version %(written)s, built with version %(built)s" % r["standards"])
-    for title, lines in place_step(r) + hand_step(r) + look_step(r):
+    for title, lines in place_step(r) + link_step(r) + hand_step(r) + look_step(r):
         out += [u"", title.upper()] + [u"%d. %s" % (i + 1, line) for i, line in enumerate(lines)]
     b = r["break"]
     if to_tick(r):

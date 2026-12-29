@@ -289,6 +289,9 @@ class Sim(object):
         self.now, self.script, self.step = [], None, None
         self.dynamo_open = None
         # what a test makes Revit do: refuse a call, or have something to say when a change is kept
+        self.template_files = {}            # {path: template} of what Application.NewFamilyDocument can open
+        self.behind, self.saved = [], {}    # the states of the files that wait behind a new one, and {path: state} of what was saved
+        self.no_save = None                 # what Revit says when it refuses to save
         self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
         self.stuck = False                  # True = the opening in a template's wall stays where it is
         self.turned_arcs = False            # True = Revit runs a drawn arc from its second end to its first
@@ -304,6 +307,7 @@ class Sim(object):
         self.flat_in_flat = False           # True = a 2D family takes a nested 2D part only as a 3D family does, see flat_ways
         self.flat_ways = ("sketch", "datum", "direction", "face", "point", "level")      # how Revit took a 2D part in a 3D family on
                                             # 2026-12-26. It refused "view" and "own face". Point and level lay it on the floor
+        self.mirrored_ways = ()             # the ways, "view" too, in which it comes out mirrored in a 2D family
         self.turned_2d = False              # True = it starts a quarter turn off
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
         self.all_ticked = None              # "first" or "always" = setting detail levels ticks all three, the first time or every time

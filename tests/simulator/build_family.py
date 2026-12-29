@@ -66,7 +66,7 @@ def merged(result, recipe, name):
     sure = dict((k, len([v for v in sim.used.values() if v == k])) for k in standin.LABELS)
     versions = dict(r["versions"], simulator=simulate.VERSION, Revit="2025", host=sim.host)
     out = report.make_report("simulator", name, r["when"], versions, b, r["refused"], r["log"], r["cases"], unknown, sure,
-                             r["recipe"], locks=r["locks"], by_hand=r["by_hand"], late=r["late"], to_place=r["to_place"],
+                             r["recipe"], locks=r["locks"], by_hand=r["by_hand"], late=r["late"], to_place=r["to_place"], to_link=r["to_link"],
                              unproven=sorted(k for k, v in sim.used.items() if v in ("seen", "assumed")))
     out.update((k, r[k]) for k in ("revit_said", "dropped", "without", "to_lock", "by_hand", "to_place", "placed", "choices", "standards", "learned", "made", "outlines", "angles", "formulas", "shared", "found_hidden"))
     return out
