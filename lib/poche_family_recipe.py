@@ -389,7 +389,7 @@ def loose_ends(loop):
 
 
 def slant_ends(loop):
-    """the same for a solid, but only where a slanted side meets a straight one with both on planes. A bent plate built well in
+    """the same for a solid, but only at the ends of a slanted side whose corners lie on plane crossings. A bent plate built well in
     Revit with the ends of its arcs left alone, so those stay as they are."""
     sides = loop["sides"]
     plain = lambda c: not (c["loose"] or c["arc"] or any(c["offset"]))

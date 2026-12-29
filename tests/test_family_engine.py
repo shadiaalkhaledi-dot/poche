@@ -564,9 +564,30 @@ assert "radius of 4 mm on 'Center (Left/Right)', with its centre where Plate_Fro
 only_z = []                                          # the first of its two locks took, and goes with it
 r, state = with_lines(deny=lambda member, args: centre(member, args) and (only_z.append(1) or len(only_z) > 1 and "No." or None))
 assert fine(r) and len(r["refused"]) == 1 and len(state.all("SymbolicCurve")) == 2 and not r["dropped"]["locks"], report.as_text(r)
-# a straight line has to be locked. The call for its detail levels may be refused: then the number behind it does it
-r, _ = with_lines(deny=lambda member, args: "No." if member.endswith("NewAlignment") and "curve" in (args[1]._ref[0], args[2]._ref[0]) else None)
-assert r["result"] == "BROKE" and [x["item"] for x in r["refused"]] == ["Across/line to Plate_Front"], report.as_text(r)
+# a line that can't be locked is left out too, straight or sloped
+r, state = with_lines(deny=lambda member, args: "No." if member.endswith("NewAlignment") and "curve" in (args[1]._ref[0], args[2]._ref[0]) else None)
+assert fine(r) and len(state.all("SymbolicCurve")) == 2 and "the line 'Across', so it was left out. To add it, draw a symbolic line on 'Ref. Level', from where Plate_Left and Plate_Front cross to" in r["refused"][0]["why"], report.as_text(r)
+
+
+def for_line(member_ends, slope, ask):
+    """refuses a call when it is about a symbolic line that slopes, or not only then."""
+    def prepare(sim):
+        def deny(member, args):
+            e = sim.state.elements.get(ask(args)) if member.endswith(member_ends) else None
+            return "No." if e is not None and e.cls == "SymbolicCurve" and not e.circle and (not slope or min(
+                abs(v - w) for v, w in zip(e.a[::2], e.b[::2])) > 1e-6) else None
+        sim.deny = deny
+    return prepare
+ends = lambda args: ([r._ref[1] for r in args[1:] if r._ref[0] == "end"] or [None])[0]
+r, state = build_family.build(symbolic, standards, symbolic["main"], prepare=for_line("NewAlignment", True, ends))
+assert fine(r) and [x["call"] for x in r["refused"]] == ["The lock on Brace"] and len(state.all("SymbolicCurve")) == 2, report.as_text(r)
+assert "from where Plate_Left and Arm_Bottom cross to where Plate_Right and Arm_Top cross. Lock each end to its two" in r["refused"][0]["why"] and \
+    r["refused"][0]["why"].endswith("Then click the small box beside Visible and pick Arm Visible"), r["refused"]
+# its Visible setting can't be tied: a hand step, and the sizes aren't blamed for it
+r, state = build_family.build(symbolic, standards, symbolic["main"], prepare=for_line("AssociateElementParameterToFamilyParameter", False, lambda args: args[0]._eid))
+assert fine(r) and [x["why"] for x in r["refused"]] == [
+    "Select the line 'Brace', click the small box beside Visible in its Properties and pick Arm Visible"], report.as_text(r)
+# the call for its detail levels may be refused: then the number behind it does it
 r, state = with_lines(deny=lambda member, args: "No." if member == "SymbolicCurve.SetVisibility" else None)
 assert fine(r) and not r["refused"] and [e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")][:2] == [32830] * 2, [
     e.settings.get("GEOM_VISIBILITY_PARAM") for e in state.all("SymbolicCurve")]

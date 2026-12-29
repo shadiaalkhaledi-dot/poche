@@ -61,7 +61,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"16"
+VERSION = u"17"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -207,6 +207,7 @@ class Build(object):
         self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
         self.adrift = set()                          # 2D parts that Revit keeps at another depth in their view
+        self.untied_lines = []                       # lines whose Visible setting a person still has to tie
         self.asked_way = set()                       # 2D families whose placement type is written down already
         self.to_place = []                           # 2D parts that no script can place: a person does it, see by_a_person
         self.by_person = []                          # names of those that a person has placed since
@@ -307,10 +308,10 @@ class Build(object):
         p = e.BubbleEnd
         return (p.X, p.Y, p.Z)[R.AXES.index(self.at[name][0])] * MM
 
-    def allow(self, key, item, work):
+    def allow(self, key, item, work, spare=False):
         """the same for a lock. Where the recipe leaves it open, a refusal is only written down: the tests still measure
-        whether the part is where it should be."""
-        if not R.is_open(self.family, key):
+        whether the part is where it should be. spare = the family can do without what it holds, see leave_out."""
+        if not spare and not R.is_open(self.family, key):
             return self.attempt(item, work)
         self.item = item
         try:
@@ -1451,10 +1452,10 @@ class Build(object):
             before = len(self.without)
             for key, plane, how, axis in R.line_holds(l):
                 if l.get("circle") or how != u"centre":
-                    self.allow(key, u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis))
+                    self.allow(key, u"%s to %s" % (key, plane), lambda: self.lock_line(l, line, key, plane, axis), l.get("on"))
             if l.get("arc") and l["arc"].get("about"):
                 self.hold_centre(l, line)
-            if l.get("on") and l.get("circle") and self.without[before:]:
+            if l.get("on") and [w for w in self.without[before:] if l.get("circle") or not R.is_open(self.family, w["id"])]:
                 self.leave_out(l, line, before)
         self.start(8, u"checking that nothing moved")
         self.doc.Regenerate()
@@ -1586,18 +1587,25 @@ class Build(object):
         self.lock_ways(axis, plane, spot, key, self.facing_view(l["on"]))      # it shows in no other view
 
     def leave_out(self, l, line, before):
-        """a circle in a 3D family whose centre Revit won't lock would stay behind and spoil every size. The family can do
-        without the drawing of it, so it is taken out and becomes a step for a person."""
+        """a drawn line of a 3D family that Revit won't lock would stay behind and spoil every size. The family can do without
+        the drawing of it, so it is taken out and becomes a step for a person. The solids are built and tested as always."""
         why, self.without = self.without[before:], self.without[:before]
         self.doc.Delete(line.Id)
         self.kept = [k for k in self.kept if not k[0].startswith(u"Lock %s/" % l["name"])]
         del self.lines[l["name"]]
-        spot, size = l["circle"]["centre"], self.recipe["sizes"][l["circle"]["radius"]]["value"]
-        self.refused.append({"call": u"The lock on the centre of " + l["name"], "error": why[0]["why"], "line": None, "step": self.step,
-                             "why": u"Revit wouldn't lock the circle '%s', so it was left out. To add it, draw a symbolic circle with a radius of "
-                                    u"%s mm on '%s', with its centre where %s cross. Lock the centre to both, and set its subcategory to %s%s" % (
-                                        l["name"], R.short(size), l["on"], u" and ".join(spot[a.lower()] for a in R.line_axes(l)),
-                                        l["subcategory"], u" and its detail level to " + u", ".join(l["detail"]) if l.get("detail") else u"")})
+        cross = lambda spot: u" and ".join(spot[a.lower()] for a in R.line_axes(l))
+        bend = l.get("circle") or l.get("arc")
+        radius = u" with a radius of %s mm" % R.short(self.recipe["sizes"][bend["radius"]]["value"]) if bend and bend.get("radius") else u""
+        kind = u"circle" if l.get("circle") else u"arc" if bend else u"line"
+        where = (u"with its centre where %s cross. Lock the centre to both" % cross(bend["centre"]) if l.get("circle") else
+                 u"from where %s cross to where %s cross. Lock each end to its two" % (cross(l["from"]), cross(l["to"])))
+        self.refused.append({"call": u"The lock on %s%s" % (u"the centre of " if l.get("circle") else u"", l["name"]), "error": why[0]["why"],
+                             "line": None, "step": self.step,
+                             "why": u"Revit wouldn't lock the %s '%s', so it was left out. To add it, draw a symbolic %s%s on '%s', %s, and set its "
+                                    u"subcategory to %s%s%s" % (
+                                        kind, l["name"], kind, radius, l["on"], where, l["subcategory"],
+                                        u" and its detail level to " + u", ".join(l["detail"]) if l.get("detail") else u"",
+                                        u". Then click the small box beside Visible and pick " + l["visible"] if l.get("visible") else u"")})
 
     def lock_ways(self, axis, plane, spot, key, view=None):
         first = None
@@ -2056,7 +2064,13 @@ class Build(object):
             self.note(u"Detail levels: " + levels, entry["name"], before=before, reads=tries[-1][1])
 
     def link_visible(self, element, entry):
-        if entry.get("visible"):
+        if entry.get("visible") and entry.get("on") and "family" not in entry:       # a drawn line: no reason to lose the solids
+            before = len(self.refused)
+            self.one_of(entry["name"] + u", Visible", u"Select the line '%s', click the small box beside Visible in its Properties and pick %s" % (
+                entry["name"], entry["visible"]), [(u"Visible tied", lambda: self.follow(element, entry))])
+            if len(self.refused) > before:
+                self.untied_lines.append(entry["name"])
+        elif entry.get("visible"):
             self.attempt(u"%s, Visible" % entry["name"], lambda: self.follow(element, entry))
 
     def follow(self, element, entry):
@@ -2399,7 +2413,7 @@ class Build(object):
 
     def check_visible(self, entry, shown, params, numbers, faults):
         numbers[u"visible:" + entry["name"]] = shown
-        want = params[entry["visible"]] if entry.get("visible") else 1
+        want = params[entry["visible"]] if entry.get("visible") and entry["name"] not in self.untied_lines else 1
         if shown != want:
             faults.append(u"%s is %s. It should be %s." % (
                 entry["name"], u"shown" if shown else u"hidden", u"shown" if want else u"hidden"))
@@ -2567,7 +2581,7 @@ class Build(object):
         ids, gone = lambda made: dict((n, e.UniqueId) for n, e in made), self.dropped["locks"] if self.dropped else []
         return {"planes": ids(self.plane.items()), "solids": ids((n, x[2]) for n, x in self.solids.items()),
                 "nested": ids((n, x[1]) for n, x in self.nested.items()), "lines": ids((n, x[1]) for n, x in self.lines.items()),
-                "to_place": self.to_place, "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
+                "to_place": self.to_place, "untied_lines": self.untied_lines, "reversed": sorted(self.reversed), "values": self.values, "answers": self.answers,
                 "facts": self.facts(), "refused": self.refused, "kept": [[what, e.UniqueId, how] for what, e, how in self.kept if what not in gone]}
 
     def facts(self):
@@ -2637,7 +2651,7 @@ class Build(object):
         self.plane = dict((n, self.doc.GetElement(i)) for n, i in made["planes"].items())
         for s in self.family.get("solids", []):
             self.solids[s["name"]] = (s, R.outline(s, self.recipe["sizes"]), self.doc.GetElement(made["solids"][s["name"]]))
-        self.to_place = list(made.get("to_place") or [])
+        self.to_place, self.untied_lines = list(made.get("to_place") or []), list(made.get("untied_lines") or [])
         for n in self.family.get("nested", []):
             if n["name"] in made["nested"]:
                 self.nested[n["name"]] = (n, self.doc.GetElement(made["nested"][n["name"]]))
