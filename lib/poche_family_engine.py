@@ -47,6 +47,8 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
     SymbolicCurve: Subcategory SetVisibility GetVisibility IsDrawnInForeground  FamilyElementVisibility(ViewSpecific)
   A 2D part in a 3D family: ItemFactoryBase.NewFamilyInstance, six of its forms  SketchPlane.GetPlaneReference  Plane.CreateByOriginAndBasis
     ElementTransformUtils.RotateElement  FamilyInstance.GetTransform  View: RightDirection UpDirection
+  A hole in a wall that has none: FamilyItemFactory: NewOpening(host, profile) NewControl  Opening.SketchId  HostObjectUtils.GetSideFaces
+    Element.GetGeometryObjectFromReference  HostObjAttributes.GetCompoundStructure  Wall.WallType (seen in the wall trial of 2026-12-28)
   A template with a wall: Opening: IsRectBoundary BoundaryRect BoundaryCurves  Dimension.References  Reference.ElementId
     Document.Delete(ElementId)  FamilyManager.RemoveParameter  BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN
     SymbolicCurve.Subcategory  GraphicsStyle.GraphicsStyleCategory
@@ -63,7 +65,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"18"
+VERSION = u"19"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -72,6 +74,9 @@ IS_REFERENCE = {u"left": 0, u"centre_lr": 1, u"right": 2, u"front": 3, u"centre_
 NESTED_REF = {u"left": "Left", u"centre_lr": "CenterLeftRight", u"right": "Right", u"front": "Front",
               u"centre_fb": "CenterFrontBack", u"back": "Back", u"bottom": "Bottom", u"centre_elev": "CenterElevation",
               u"top": "Top"}
+THICK = 300.0                                        # mm: the wall that a family with an opening is tried in once, besides the template's own
+FLIPS = {u"single_vertical": ("VerticalArrow", u"Single Vertical"), u"double_vertical": ("DoubleVerticalArrow", u"Double Vertical"),
+         u"single_horizontal": ("HorizontalArrow", u"Single Horizontal"), u"double_horizontal": ("DoubleHorizontalArrow", u"Double Horizontal")}
 SWITCHES = ((u"work_plane_based", "FAMILY_WORK_PLANE_BASED", False), (u"always_vertical", "FAMILY_ALWAYS_VERTICAL", True),
             (u"shared", "FAMILY_SHARED", False))
 LEVELS = {u"coarse": 1 << 13, u"medium": 1 << 14, u"fine": 1 << 15}      # Autodesk's own answer for lines in a detail family
@@ -198,6 +203,9 @@ class Build(object):
         self.params, self.kinds = {}, {}             # FamilyParameter and kind by name
         self.values = {}                             # every value at the normal size, in mm or degrees
         self.plane, self.at = {}, {}                 # element by name; {name: (axis, mm)}
+        self.zero = [0.0, 0.0, 0.0]                  # mm: where the origin planes cross. A wall template has them beside Revit's own 0
+        self.old_lines = []                          # lines of the template that this family leaves out
+        self.wall = self.opening = None              # the template's wall, and the hole that the recipe cuts in it
         self.solids, self.nested, self.lines, self.fills = {}, {}, {}, {}
         self.fill_types = {}
         self.choices = {}                            # {family type parameter: [(choice, loaded type)]}
@@ -249,8 +257,12 @@ class Build(object):
         return list(DB.FilteredElementCollector(self.doc).OfClass(cls))
 
     def xyz(self, point):
-        """a point given in mm."""
-        return DB.XYZ(point[0] / MM, point[1] / MM, point[2] / MM)
+        """a point given in mm from the origin planes."""
+        return DB.XYZ(*[(v + z) / MM for v, z in zip(point, self.zero)])
+
+    def from_zero(self, p):
+        """[x, y, z] in mm from the origin planes."""
+        return [v * MM - z for v, z in zip((p.X, p.Y, p.Z), self.zero)]
 
     def names(self):
         """{element id as text: what the recipe calls it}, for messages in which Revit names elements by number."""
@@ -309,8 +321,7 @@ class Build(object):
         e = self.plane[name]
         if isinstance(e, DB.Level):
             return e.Elevation * MM
-        p = e.BubbleEnd
-        return (p.X, p.Y, p.Z)[R.AXES.index(self.at[name][0])] * MM
+        return self.from_zero(e.BubbleEnd)[R.AXES.index(self.at[name][0])]
 
     def allow(self, key, item, work, spare=False):
         """the same for a lock. Where the recipe leaves it open, a refusal is only written down: the tests still measure
@@ -352,6 +363,8 @@ class Build(object):
                 raise BuildError(u"The template's own plane '%s' was not found. The report lists what is there." % name)
             self.plane[name] = hit[0]
         self.check_wall(planes)
+        self.find_wall()
+        self.check_empty_wall()
         self.plan = self.one_view(views["plan"], DB.ViewType.FloorPlan, lambda v: True)
         self.front = None if f["kind"] == "2d" else self.one_view(
             views["front"], DB.ViewType.Elevation, lambda v: v.ViewDirection.Y < -0.999)
@@ -378,12 +391,15 @@ class Build(object):
         own, it is switched here, as a person does in Family Category and Parameters."""
         if now == wanted:
             return
-        about = self.standards["templates"][self.family["template"]]
+        about = self.standards["templates"].get(self.family["template"]) or {}
         if now != about.get("category") or wanted not in about.get("category_by_hand", []):
             raise BuildError(u"The open family is a '%s'. This recipe needs '%s'." % (now, wanted))
         owner = self.doc.OwnerFamily
         try:
-            owner.FamilyCategory = DB.Category.GetCategory(self.doc, getattr(DB.BuiltInCategory, "OST_" + wanted.replace(u" ", u"")))
+            to = [c for c in self.doc.Settings.Categories if name_of(c) == wanted]       # by its name: the built-in ones aren't all spelled alike
+            if not to:
+                raise BuildError(u"it has no category called '%s'" % wanted)
+            owner.FamilyCategory = to[0]
             self.doc.Regenerate()
             said = None if name_of(owner.FamilyCategory) == wanted else u"it raised no error, and the category stayed '%s'" % name_of(owner.FamilyCategory)
         except Exception as ex:
@@ -437,6 +453,137 @@ class Build(object):
                 u", ".join(drop), u", ".join(sorted(set(style or u"no subcategory" for style, _ in styles)))),
                 "why": u"Look in the elevation views for the template's own swing lines, and delete them"})
 
+    # -------------------------------------------------------------- a hole that the recipe cuts in the template's wall
+    def find_wall(self):
+        """the template's wall, for a family that cuts a hole in it or holds a plane to its face, and where the origin planes cross."""
+        if not (self.family.get("opening") or R.wall_faces(self.family, self.standards)):
+            return
+        walls = self.all(DB.Wall)
+        if len(walls) != 1:
+            raise BuildError(u"The open family has %d walls. This recipe needs the template '%s', which has one." % (len(walls), self.family["template"]))
+        self.wall = walls[0]
+        for axis, name in R.origin_planes(self.family, self.standards).items():
+            e, i = self.plane[name], R.AXES.index(axis)
+            p = None if isinstance(e, DB.Level) else e.BubbleEnd
+            self.zero[i] = e.Elevation * MM if p is None else (p.X, p.Y, p.Z)[i] * MM
+
+    def check_empty_wall(self):
+        if self.wall is None:
+            return
+        faces = (self.standards["templates"][self.family["template"]].get("host_wall") or {}).get("faces") or {}
+        now = dict((word, self.face_at(word)) for word in sorted(faces))
+        self.note(TEMPLATE + u"wall", name_of(self.wall), **dict(now, zero_x=self.zero[0], zero_y=self.zero[1], zero_z=self.zero[2]))
+        for word, at in sorted(faces.items()):
+            if abs(now[word] - at) > NEAR:
+                raise BuildError(u"The %s face of the template's wall is at %.3f mm. It should be at %.3f. Start from a new, empty template." % (word, now[word], at))
+        if self.family.get("opening") and self.all(DB.Opening):
+            raise BuildError(u"The template's wall has an opening already. This recipe cuts its own. Start from a new, empty template.")
+
+    def face_reference(self, word):
+        side = DB.ShellLayerType.Exterior if word == u"exterior" else DB.ShellLayerType.Interior
+        return list(DB.HostObjectUtils.GetSideFaces(self.wall, side))[0]
+
+    def face_at(self, word):
+        """where that face of the wall is, in mm along Y."""
+        return self.from_zero(self.wall.GetGeometryObjectFromReference(self.face_reference(word)).Origin)[1]
+
+    def hold_faces(self):
+        """planes on a face of the wall. Locked to it, they go along when the wall is thicker."""
+        for name, (word, _) in sorted(R.wall_faces(self.family, self.standards).items()):
+            self.start(4, name)
+            key = name + u"/face"
+            self.allow(key, u"%s to the wall's %s face" % (key, word), lambda: self.lock_ways(u"Y", name, self.face_reference(word), key, self.plan))
+
+    def make_opening(self):
+        """cut the hole and lock its four sides to their planes, by the lines of its own sketch. Held by the faces it leaves in the
+        wall it stays where it is (seen on 2026-12-28)."""
+        sides = self.family.get("opening")
+        if not sides:
+            return
+        self.start(7, u"the opening in the wall")
+        goal = dict((word, self.at[sides[word]][1]) for word, _ in R.OPENING)
+        corners = [self.xyz((goal[x], (self.face_at(u"exterior") + self.face_at(u"interior")) / 2.0, goal[z])) for x, z in (
+            (u"left", u"bottom"), (u"right", u"bottom"), (u"right", u"top"), (u"left", u"top"))]
+
+        def cut():
+            loop = DB.CurveArray()
+            for a, b in zip(corners, corners[1:] + corners[:1]):
+                loop.Append(DB.Line.CreateBound(a, b))
+            return self.make.NewOpening(self.wall, loop)
+        self.opening = self.attempt(self.item, cut)
+        if self.opening is None:
+            return
+        self.doc.Regenerate()
+        self.note(u"Opening in the wall", u"Opening", **self.opening_now())
+        for word, axis in R.OPENING:
+            key = u"Opening/" + word
+            self.start(8, key)
+            self.allow(key, u"%s to %s" % (key, sides[word]), lambda: self.lock_ways(axis, sides[word], self.opening_line(axis, goal[word]), key, self.front))
+        self.doc.Regenerate()
+        self.check_planes(self.values, u"after the opening was cut")
+
+    def opening_line(self, axis, goal):
+        """the reference of the line of the opening's sketch that lies there."""
+        i = R.AXES.index(axis)
+        for e in [self.doc.GetElement(x) for x in self.doc.GetElement(self.opening.SketchId).GetAllElements()]:
+            if isinstance(e, DB.CurveElement) and not [n for n in (0, 1) if abs(self.from_zero(e.GeometryCurve.GetEndPoint(n))[i] - goal) > NEAR]:
+                return e.GeometryCurve.Reference
+        raise BuildError(u"The opening's sketch has no line there.")
+
+    def make_flip(self):
+        """the arrow that turns a placed family round. It holds nothing, so a refusal is a hand step."""
+        if not self.family.get("flip"):
+            return
+        shape, said = FLIPS[self.family["flip"]]
+        self.start(7, u"the flip arrow")
+        middle = (self.at[self.family["opening"]["left"]][1] + self.at[self.family["opening"]["right"]][1]) / 2.0
+        at = self.xyz((middle, self.face_at(u"interior") - 300.0, 0.0))
+        self.one_of(self.item, u"In the view '%s' click Create > Control, pick %s and click in front of the opening" % (name_of(self.plan), said), [
+            (u"Flip arrow, " + said, lambda: self.make.NewControl(getattr(DB.ControlShape, shape), self.plan, at))])
+
+    def preset(self):
+        """sizes that the template brings and that have to start somewhere else, such as how high a placed family stands."""
+        for name, v in sorted((self.standards["templates"][self.family["template"]].get("preset") or {}).items()):
+            p = self.fm.get_Parameter(name)
+            if p is not None:
+                self.start(12, name)
+                before = self.fm.CurrentType.AsDouble(p)
+                self.one_of(name, u"Type %s mm for '%s' in Family Types" % (v, name), [
+                    (u"The template's size, was %s mm" % (u"empty" if before is None else flat(before * MM)), lambda p=p: self.fm.Set(p, v / MM))])
+
+    def in_a_thicker_wall(self):
+        """the wall made thicker once, and undone: do the planes, the opening and the parts go where they should? A wall in a
+        project is seldom as thick as the template's."""
+        if self.wall is None or self.stopped:
+            return
+        self.start(13, u"in a wall of %d mm" % THICK)
+        said, count, trial = [], 0, DB.SubTransaction(self.doc)
+        trial.Start()
+        try:
+            more = (THICK - self.wall.Width * MM) / 2.0
+            thicken(self.doc, self.wall, THICK)
+            want = R.planes(self.family, self.standards, self.read_all(), more)
+            spots = [(u"plane " + name, self.where(name), at) for name, (_, at) in sorted(want.items())]
+            edges = self.opening_now() if self.opening is not None else {}
+            spots += [(u"opening, " + word, edges[word], want[self.family["opening"][word]][1]) for word, _ in R.OPENING if word in edges]
+            for n, part in self.in_order(self.nested, "nested"):
+                now = self.nested_at(n, part)
+                spots += [(u"%s/%s" % (n["name"], h["axis"]), now[R.AXES.index(h["axis"])], want[h["plane"]][1]) for h in n["holds"]]
+            count, said = len(spots), [u"%s is at %.3f and should be at %.3f" % s for s in spots if abs(s[1] - s[2]) > NEAR]
+            answer = u"; ".join(said) or u"all %d in place" % count
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            answer = first_line(ex)
+        finally:
+            trial.RollBack()
+        self.doc.Regenerate()
+        self.learned.append({"settles": u"whether a family in a wall follows a thicker wall", "expected": u"all %d in place" % count, "answer": answer,
+                             "asked": u"every plane, the opening and every part, with the wall %d thick" % THICK})
+        if said:
+            self.refused.append({"call": self.item, "error": answer, "line": None, "step": self.step,
+                                 "why": u"Don't use this family in a wall of another thickness yet, and send the report"})
+
     def drops(self, what):
         """what this template brings that a finished family leaves out."""
         return (self.standards["templates"][self.family["template"]].get("drops") or {}).get(what) or []
@@ -474,7 +621,7 @@ class Build(object):
         why = u""
         if now != want:
             try:
-                if p is None and not want:           # such as Work Plane-Based in a family that sits in a wall
+                if p is None and (not want or self.wall is not None):        # such as Work Plane-Based in a family that sits in a wall
                     self.note(u"Family switch that this kind of family doesn't have", setting)
                     return
                 if p is None or not p.Set(want):
@@ -694,6 +841,7 @@ class Build(object):
         self.doc.Regenerate()
         for name, word in R.references(self.family):
             self.note(u"Reference plane, " + word, name, at=self.where(name))
+        self.hold_faces()
 
     def take_planes(self, given):
         """the planes at the sides of the template's own opening. The opening is locked to them, and they already have
@@ -771,15 +919,16 @@ class Build(object):
 
     def opening_now(self):
         """where the sides of the template's opening are, in mm."""
-        o = self.all(DB.Opening)[0]
+        o = self.opening or self.all(DB.Opening)[0]
         points = list(o.BoundaryRect) if o.IsRectBoundary else [c.GetEndPoint(i) for c in o.BoundaryCurves for i in (0, 1)]
-        x, z = [p.X * MM for p in points], [p.Z * MM for p in points]
-        return {"left": min(x), "right": max(x), "top": max(z)}
+        x, _, z = zip(*[self.from_zero(p) for p in points])
+        out = {"left": min(x), "right": max(x), "top": max(z)}
+        return out if self.opening is None else dict(out, bottom=min(z))
 
     def tidy(self):
         """what the template brings and this family doesn't use. None of it can cost the build: what Revit refuses is a
         hand step, and the report names it."""
-        if not R.given(self.family):
+        if not (R.given(self.family) or self.family.get("opening")):
             return
         self.start(12, u"what the template brings")
         for style, line in self.old_lines:
@@ -836,7 +985,7 @@ class Build(object):
 
     def make_dimensions(self):
         for p in self.family["planes"]:
-            if p.get("template_plane"):              # the template's own dimensions hold it
+            if p.get("template_plane") or p.get("template_face"):        # the template's own dimensions hold it, or the wall
                 continue
             if "pair" in p:
                 self.dimension(p["axis"], [p["pair"][0], p["centred_on"], p["pair"][1]], None)
@@ -919,13 +1068,13 @@ class Build(object):
         if not styles:
             return
         self.start(6, u"the types of the reference planes")
-        made, refused = {}, {}
+        made, refused, new = {}, {}, []
         for name, kind in R.plane_types(self.family, self.standards):
             if kind not in styles or isinstance(self.plane[name], DB.Level):        # a level has no subcategory
                 continue
             if kind not in made and kind not in refused:
                 try:
-                    self.first_of([(styles[kind]["subcategory"], lambda: made.update({kind: self.plane_style(styles[kind])}))])
+                    self.first_of([(styles[kind]["subcategory"], lambda: made.update({kind: self.plane_style(styles[kind], new)}))])
                 except BuildError as ex:
                     made.pop(kind, None)
                     refused[kind] = first_line(ex).split(u": ", 1)[-1]
@@ -937,21 +1086,47 @@ class Build(object):
                 except BuildError as ex:
                     read = first_line(ex).split(u": ", 1)[-1]
             self.plane_types.append({"plane": name, "type": kind, "wanted": styles[kind]["subcategory"], "read": read})
+        for kind in sorted(made):
+            if not [p for p in self.plane_types if p["type"] == kind and p["read"] == p["wanted"]]:
+                if styles[kind]["subcategory"] in new:         # no plane took it, so it has no use here nor in a project
+                    try:
+                        self.first_of([(u"taking it out again", lambda: self.doc.Delete(made[kind].Id))])
+                    except BuildError:
+                        pass
+                made.pop(kind)
+        looks = dict((kind, self.look_of(made[kind])) for kind in made)
+        for p in self.plane_types:
+            p.update(looks.get(p["type"]) or {})
         kept = []
         for kind in sorted(made):
             dashes = styles[kind].get("pattern")
             if dashes and DB.LinePatternElement.GetLinePatternElementByName(self.doc, dashes) is None:
                 kept.append(u"%s keeps the dashes Revit gives it: this file has no line pattern called '%s'." % (styles[kind]["subcategory"], dashes))
+            elif dashes and looks[kind] and looks[kind]["pattern"] != dashes:
+                kept.append(u"%s was given the dashes '%s' and reads back %s." % (styles[kind]["subcategory"], dashes, looks[kind]["pattern"] or u"none"))
         said = sorted(set(p["read"] for p in self.plane_types if p["read"] != p["wanted"]))
         wanted = u"set, and read back the same."
         self.learn(u"whether a script can give a reference plane its subcategory", u"the subcategory of %d planes" % len(self.plane_types),
                    u" ".join([u" ".join(said) or wanted] + kept), wanted)
 
-    def plane_style(self, style):
+    def look_of(self, c):
+        """the colour and the dashes as Revit gives them back."""
+        try:
+            dash = self.doc.GetElement(c.GetLinePatternId(DB.GraphicsStyleType.Projection))
+            return {"colour": [int(c.LineColor.Red), int(c.LineColor.Green), int(c.LineColor.Blue)], "pattern": None if dash is None else name_of(dash)}
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            return {}
+
+    def plane_style(self, style, new):
         parent = DB.Category.GetCategory(self.doc, DB.BuiltInCategory.OST_CLines)
         if parent is None:
             raise BuildError(u"This family has no Reference Planes category.")
-        c = ([s for s in parent.SubCategories if name_of(s) == style["subcategory"]] or [None])[0] or self.new_subcategory(parent, style["subcategory"])
+        c = ([s for s in parent.SubCategories if name_of(s) == style["subcategory"]] or [None])[0]
+        if c is None:
+            c = self.new_subcategory(parent, style["subcategory"])
+            new.append(style["subcategory"])
         c.LineColor = DB.Color(*style["colour"])
         dash = DB.LinePatternElement.GetLinePatternElementByName(self.doc, style["pattern"]) if style.get("pattern") else None
         if dash is not None:                         # without it the plane keeps Revit's own dashes, and its colour is what counts
@@ -1948,7 +2123,7 @@ class Build(object):
         elif self.family["kind"] == "2d":
             move[2] = 0.0
         if max(abs(m) for m in move) > 1e-6:
-            DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))
+            DB.ElementTransformUtils.MoveElement(self.doc, part.Id, DB.XYZ(*[m / MM for m in move]))
             self.doc.Regenerate()
 
     def try_choices(self, n, part):
@@ -2050,13 +2225,13 @@ class Build(object):
         try:
             new = {u"material": DB.Material.Create(self.doc, u"Poche test"), u"text": u"Poche test"}
             for name in sorted(set(l["host"] for l in links)):
-                if self.params[name].Formula is None:
+                if not self.params[name].Formula:        # nobody has seen yet whether Revit says None or an empty text
                     self.fm.Set(self.params[name], new[self.kinds[name]])
             self.doc.Regenerate()
             for l in links:
                 kind = self.kinds[l["host"]]
                 now = inner(l).AsElementId() if kind == u"material" else inner(l).AsString()
-                if self.params[l["host"]].Formula is None and not now == new[kind]:
+                if not self.params[l["host"]].Formula and not now == new[kind]:
                     left.append(l)
         except Exception as ex:
             if own_mistake(ex):
@@ -2114,8 +2289,7 @@ class Build(object):
 
     def nested_at(self, n, part):
         """[x, y, z] in mm of the three references that hold a nested part."""
-        p = part.Location.Point
-        out = [p.X * MM, p.Y * MM, p.Z * MM]
+        out = self.from_zero(part.Location.Point)
         inner = self.known(n, part)
         at = R.planes(inner[0], self.standards, self.nested_values(n, part)) if inner else {}
         for h in n["holds"]:
@@ -2281,6 +2455,7 @@ class Build(object):
 
     def make_types(self):
         self.tidy()
+        self.preset()
         first, own = self.fm.CurrentType, self.family["types"][0]["set"]
         for t in self.family["types"][1:]:
             self.start(12, t["name"])
@@ -2509,6 +2684,11 @@ class Build(object):
                 faults.append(u"The %s of the wall opening is at %.3f. It should be at %.3f, on %s." % (
                     word, edges[word], want[name][1], name))
         spots, hidden = {}, []
+        if self.opening is not None:
+            for word, v in sorted(self.opening_now().items()):
+                numbers[u"opening:" + word], spots[u"Opening/" + word] = rounded(v), v
+        for name, (word, _) in R.wall_faces(self.family, self.standards).items():
+            spots[name + u"/face"] = self.face_at(word)
         for s, shape, solid in self.in_order(self.solids, "solids"):
             shown = self.is_shown(solid)
             self.check_visible(s, shown, params, numbers, faults)
@@ -2555,11 +2735,10 @@ class Build(object):
                 if now != goal:
                     faults.append(u"%s holds %s. %s asks for %s." % (
                         n["name"], self.inside(n, part), n["swap"], self.choice_text(n["swap"], goal)))
-            p = part.Location.Point
-            for axis, v in zip(self.axes.lower(), (p.X, p.Y, p.Z)):
+            for axis, v in zip(self.axes.lower(), self.from_zero(part.Location.Point)):
                 if n["name"] in self.adrift and self.at[n["on"]][0].lower() == axis:
                     continue
-                numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v * MM)
+                numbers[u"nested:%s:%s" % (n["name"], axis)] = rounded(v)
             for axis, v in zip(self.axes, self.nested_at(n, part)):
                 spots[u"%s/%s" % (n["name"], axis)] = v
                 if n.get("on") and self.at[n["on"]][0] == axis:
@@ -2839,6 +3018,8 @@ class Build(object):
         self.values, self.answers, self.refused = made["values"], made["answers"], list(made["refused"])
         self.before = made["facts"]
         self.at = R.planes(self.family, self.standards, self.values)
+        self.find_wall()
+        self.opening = (self.all(DB.Opening) or [None])[0] if self.family.get("opening") else None
         self.find_placed()
         locks, rest = [], []
         for what, i, how in made["kept"]:
@@ -2959,6 +3140,8 @@ class Build(object):
         self.make_subcategories()
         self.type_planes()
         self.make_fill_types()
+        self.make_opening()
+        self.make_flip()
         self.make_solids()
         for self.layer in self.layers:
             self.make_fills()
@@ -2976,7 +3159,18 @@ class Build(object):
         self.to_link += self.stray([{"part": n["name"], "nested": l["nested"], "host": l["host"]} for n in self.family.get("nested", [])
                                     for l in n.get("links", []) if (n["name"], l["nested"]) not in waits])
         self.test()
+        self.in_a_thicker_wall()
         self.lock_fixed_sizes()
+
+
+def thicken(doc, wall, mm):
+    """the wall gets a copy of its type with one thicker layer."""
+    other = wall.WallType.Duplicate("Poche Test")
+    layers = other.GetCompoundStructure()
+    layers.SetLayerWidth(0, mm / MM - wall.Width + layers.GetLayerWidth(0))
+    other.SetCompoundStructure(layers)
+    wall.WallType = other
+    doc.Regenerate()
 
 
 def forge(text):
