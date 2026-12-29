@@ -649,7 +649,7 @@ class Memory(object):
         if not os.path.isdir(os.path.dirname(self.path)):
             os.makedirs(os.path.dirname(self.path))
         with io.open(self.path, "w", encoding="utf-8") as f:
-            f.write(u"" + json.dumps(self.data, indent=1, sort_keys=True))
+            f.write(u"" + json.dumps(self.data, indent=1, sort_keys=True, ensure_ascii=False))
 
 
 def beside(text):
@@ -717,7 +717,7 @@ def keep_library(folder, library):
     if not os.path.isdir(folder):
         os.makedirs(folder)
     with io.open(os.path.join(folder, u"Poche finishes %s.json" % name), "w", encoding="utf-8") as f:
-        f.write(u"" + json.dumps(library, indent=1, sort_keys=True))
+        f.write(u"" + json.dumps(library, indent=1, sort_keys=True, ensure_ascii=False))
 
 
 def bank_notes(folders):

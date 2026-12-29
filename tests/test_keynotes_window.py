@@ -379,23 +379,24 @@ try:
     m = N.Memory(os.path.join(work, u"poche", u"projects.json"))
     m.keep(u"a model", text=text, excel=u"")
     m.tried(1)
+    m.keep(u"mod\u00e8le", text=u"C:/\u00c9tude/a.txt")     # IronPython's json stops on an accent unless it is told not to
     m = N.Memory(m.path)
-    assert m.get(u"a model") == {u"text": text, u"excel": u""} and m.tried() == 1 and m.get(u"other") == {}
+    assert m.get(u"a model") == {u"text": text, u"excel": u""} and m.tried() == 1 and m.get(u"other") == {} and u"\u00c9tude" in m.get(u"mod\u00e8le")[u"text"]
     for name, data in ((u"Poche keynotes 1.json", {u"format": u"poche-keynotes", u"notes": [{u"text": u" A  B ", u"group": u"07"}, {}]}),
                        (u"keynote bank v1.json", {u"notes": [{u"t": u"ONE"}, {u"t": u""}]})):
         with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
-            f.write(u"" + json.dumps(data))
+            f.write(u"" + json.dumps(data, ensure_ascii=False))
     write(u"Poche keynotes 2.json", b"not json")
     assert N.page_notes([work]) == [{u"text": u"A B", u"group": u"07", u"prefix": u""}] and N.bank_notes([work]) == [u"ONE"]
     wanted = {u"format": u"poche-keynotes", u"model": u"m1", u"notes": [{u"text": u"a b."}, {u"text": u"PIVOT", u"group": u"08"}]}
     lib = {u"format": u"poche-finishes", u"project": u"Sample: one", u"made": u"2026-12-01", u"finishes": [{u"code": u"TL1", u"note": u"OLD"}]}
     for name, data in ((u"Poche wanted notes m1.json", wanted), (u"Poche finishes a.json", dict(lib, made=u"2026-12-02", finishes=[
-            {u"code": u"TL1", u"note": u" TILE  ONE", u"status": u"spec", u"to_settle": u""}, {u"code": u"TL2"}])), (u"Poche finishes b.json", lib)):
+            {u"code": u"TL1", u"note": u" TILE  ONE \u00c9", u"status": u"spec", u"to_settle": u""}, {u"code": u"TL2"}])), (u"Poche finishes b.json", lib)):
         with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
-            f.write(u"" + json.dumps(data))
+            f.write(u"" + json.dumps(data, ensure_ascii=False))
     assert [n[u"text"] for n in N.page_notes([work], u"m1")] == [u"A B", u"PIVOT"] and len(N.page_notes([work], u"m2")) == 1
     found = N.libraries([work])
-    assert list(found) == [u"Sample: one"] and [(f[u"code"], f[u"note"]) for f in found[u"Sample: one"][u"finishes"]] == [(u"TL1", u"TILE ONE")]
+    assert list(found) == [u"Sample: one"] and [(f[u"code"], f[u"note"]) for f in found[u"Sample: one"][u"finishes"]] == [(u"TL1", u"TILE ONE \u00c9")]
     N.keep_library(os.path.join(work, u"kept"), found[u"Sample: one"])
     assert N.libraries([os.path.join(work, u"kept")]) == found
     print("FINDING FILES PASSED")
