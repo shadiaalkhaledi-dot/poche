@@ -665,12 +665,23 @@ def write_one(words):
 
 
 try:
+    finished = []
+    plain_notice = D.notice
+
+    def notice(title, message=None, detail=None, **kw):
+        finished.append(detail)
+        plain_notice(title, message, detail=detail, **kw)
+    D.notice = notice
     good, ok, no = [False], (lambda w: T.click(w.ok_b)), (lambda w: T.click(w.no_b))
     # confirm the Excel beside it, the test on a copy fails, then works, then it is saved
     button(lambda w: T.click(w.opt_0), write_one(u"STEEL PLATE"), ok, no,
            lambda w: (good.__setitem__(0, True), T.click(w.save_b)), ok, ok)
     assert log == ["reload", "commit"] and len(tries) == 2 and b"STEEL PLATE" in read(text), log
     assert [r.text for r in E.read(book).rows if r.code == u"05049"] == [u"STEEL PLATE"]
+    # the files that were saved come first, by their full path, and the copies after them
+    told = finished[-1].split(u"\n")
+    assert told[0] == u"1 note saved in your Excel: %s" % book and told[1] == u"Text file saved: %s" % text, told
+    assert told.index(u"") > 1 and len(told[told.index(u"") + 2:]) == 2 and u"Keynote backups" in told[-1]
     # the Excel is in use: said why, before the test on a copy, and nothing is written. Then it is closed
     real, was, answers = E.why_not, read(book), [u"It is open over there."]
     E.why_not = lambda path: answers.pop() if answers else None

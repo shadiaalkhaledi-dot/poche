@@ -18,6 +18,7 @@ MANY = 60                                             # more changes than this: 
 class Saved(object):
     def __init__(self):
         self.conflicts, self.said, self.wrote_text, self.problem = [], [], False, None
+        self.kept = []                                               # the backups, said after what was saved
 
 
 def _bytes(path):
@@ -101,8 +102,9 @@ class Project(object):
                 out.conflicts, self.book.rows = done.conflicts, done.rows
                 return
             rows = done.rows
-            out.said.append(u"%d note%s written to the Excel and read back" % (len(wanted), u"" if len(wanted) == 1 else u"s"))
-            out.said.append(u"The Excel as it was: %s" % done.backup)
+            out.said.append(u"%d note%s saved in your Excel: %s" % (
+                len(wanted), u"" if len(wanted) == 1 else u"s", self.excel))
+            out.kept.append(done.backup)
             out.said += done.lost
         if publish:
             try:
@@ -118,7 +120,7 @@ class Project(object):
         if out.conflicts:
             return
         self._write(out, self.file.change(wanted))
-        out.said.insert(0, u"%d note%s written" % (len(wanted), u"" if len(wanted) == 1 else u"s"))
+        out.said.insert(0, u"%d note%s saved" % (len(wanted), u"" if len(wanted) == 1 else u"s"))
 
     def _write(self, out, new):
         try:
@@ -129,7 +131,7 @@ class Project(object):
             out.said.append(u"The text file was right already")
         else:
             if self.seen:
-                out.said.append(u"The text file as it was: %s" % E.back_up(self.text))
+                out.kept.append(E.back_up(self.text))
             E.write_text(self.text, new)
-            out.said.append(u"Text file written: %s" % os.path.basename(self.text))
+            out.said.append(u"Text file saved: %s" % self.text)
         self.seen, self.file, out.wrote_text = data, new, True
