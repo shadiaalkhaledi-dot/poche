@@ -319,6 +319,7 @@ class Sim(object):
         self.mirrored_ways = ()             # the ways, "view" too, in which it comes out mirrored in a 2D family
         self.turned_2d = False              # True = it starts a quarter turn off
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
+        self.no_formula = None              # what a parameter without a formula says: None, or an empty text. Not seen in Revit yet
         self.all_ticked = None              # "first" or "always" = setting detail levels ticks all three, the first time or every time
         self.may_delete = False             # True = Revit lets a script delete what a template brought
         self.deny = None                    # deny(member, arguments) gives the text of a refusal, or None

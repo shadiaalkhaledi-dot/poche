@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests of the family engine (lib/poche_family_recipe.py, lib/poche_family_engine.py) in the Revit simulator.
 Passing here means no known fault. It never means that a family works in Revit."""
+import concurrent.futures
 import copy
 import io
 import json
@@ -17,6 +18,7 @@ import poche_family_report as report
 import poche_family_page
 import poche_family_run
 import sample_recipe
+import walls
 
 recipe, standards = sample_recipe.recipe(), sample_recipe.standards()
 bracket, panel = recipe["families"]
@@ -136,7 +138,7 @@ MISTAKES = [
      "FAIL", "Bracket 2/Z NOT HELD to its plane"),
     ("a nested size not linked", 'lambda: self.link_part(n, part, l)',
      'lambda: l["nested"] == "Plate Height" or self.link_part(n, part, l)', "FAIL", "Plate Height inside Bracket 1 is"),
-    ("a nested part locked before it is moved", "DB.ElementTransformUtils.MoveElement(self.doc, part.Id, self.xyz(move))", "pass",
+    ("a nested part locked before it is moved", "DB.ElementTransformUtils.MoveElement(self.doc, part.Id, DB.XYZ(*[m / MM for m in move]))", "pass",
      "BROKE", "not lined up"),
     ("visibility not linked", "self.link_visible(solid, s)", "pass", "FAIL", "Arm is shown. It should be hidden."),
     ("a pair labelled over half its width", 'self.dimension(p["axis"], p["pair"], p["size"])',
@@ -410,6 +412,7 @@ assert fine(r) and typed(r, "cut") == cut_name and typed(r, "pinned") == ["Cente
 assert len(r["plane_types"]) == len(state.all("ReferencePlane")) and all("CLINE_SUBCATEGORY" in p.settings for p in state.all("ReferencePlane"))
 colours = dict((c.name, c.color) for c in state.categories.values() if c.name.startswith("Sample "))
 assert tuple(colours["Sample Cut"]) == (230, 120, 0) and "Sample Curve" not in colours, colours
+assert [p["colour"] for p in r["plane_types"] if p["type"] == "cut"] == [[230, 120, 0]] * len(cut_name) and all("pattern" in p for p in r["plane_types"]), r["plane_types"]
 r = build_family.build(recipe, standards, panel["name"], ((bracket["name"], state),))[0]
 assert typed(r, "part") == ["Bracket 1_Centre", "Bracket 2_Centre"], r["plane_types"]
 
@@ -422,7 +425,8 @@ def no_style(sim):
     sim.deny = lambda m, a: "No." if m.endswith("NewSubcategory") and a[-1] in ("Sample Pinned", "Sample Size") else None
 usual_run = build_family.build(recipe, standards, bracket["name"])[0]
 for prepare in (no_type, no_style):
-    r = build_family.build(recipe, standards, bracket["name"], prepare=prepare)[0]
+    r, state = build_family.build(recipe, standards, bracket["name"], prepare=prepare)
+    assert not [c.name for c in state.categories.values() if c.name in ("Sample Pinned", "Sample Size")]      # made for no plane, so not left behind
     assert fine(r) and not r["refused"] and not [p for p in r["plane_types"] if p["read"] != "No."], report.as_text(r)
     assert "Not set to Sample Size: Plate_Left" in report.as_text(r) and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual_run["cases"]]
 bare = copy.deepcopy(standards)
@@ -434,6 +438,56 @@ del older["object_styles"]["reference_planes"]
 r = build_family.build(recipe, older, bracket["name"])[0]
 assert r["plane_types"] == [] and "TYPES OF THE REFERENCE" not in report.as_text(r)
 print("TYPES OF PLANES PASSED")
+
+# ---- 5b1a. a hole in the template's own wall, held to its planes, and a plane that goes with the wall's face
+holed = sample_recipe.in_a_wall()
+hole, plate = holed["main"], build_family.build(holed, standards, bracket["name"])[1]
+
+
+def in_the_wall(given=holed, **change):
+    return build_family.build(given, standards, hole, ((bracket["name"], plate),), prepare=lambda sim: [setattr(sim, k, v) for k, v in change.items()])
+
+
+r, state = in_the_wall()
+numbers = r["cases"][0]["numbers"]
+assert fine(r) and not r["refused"] and not r["without"], report.as_text(r)
+assert [numbers["opening:" + s] for s in ("left", "right", "bottom", "top")] == [-450, 450, 0, 2000] and numbers["plane:Trim_Front"] == numbers["nested:Left Bracket:y"] == -95, numbers
+assert dict((l["id"], l["moved"] > 0) for l in r["locks"] if l["held_by"] in ("opening_edge", "wall_face")) == {
+    "Opening/left": True, "Opening/right": True, "Opening/top": True, "Opening/bottom": False, "Wall_Face/face": False}
+thicker = lambda r: [q["answer"] == q["expected"] for q in r["learned"] if "thicker wall" in q["settles"]]
+assert thicker(r) == [True] and len(state.all("WallType")) == 1 and state.kind == "Doors" and [c.name for c in state.all("Control")] == ["VerticalArrow"], r["learned"]
+assert [state.values[t.id][state.param_named("Default Elevation").id] for t in state.types] == [0, 0] and state.param_named("Width").formula == "0 mm"
+assert abs(state.all("Opening")[0].loops[0]["v"][0][0] - (40 - 450) / 304.8) < 1e-9, "Revit's own 0 lies 40 beside the middle of this wall"
+strict = copy.deepcopy(holed)                        # locks the recipe doesn't leave open: a refusal stops it, and is named
+strict["families"][1].pop("locks")
+no = lambda test: lambda m, a: "No." if test(m, a) else None
+to_a = lambda *kinds: no(lambda m, a: m.endswith("NewAlignment") and [x for x in a if getattr(x, "_ref", [""])[0] in kinds])
+r = in_the_wall(strict, deny=to_a("wallface"))[0]
+assert r["break"] and "No." in r["break"]["error"] and "Wall_Face/face to the wall's interior face" in report.as_text(r), report.as_text(r)
+r = in_the_wall(deny=to_a("wallface"))[0]            # left open: it comes out right in this wall, and the thicker one shows it
+assert not [c for c in r["cases"] if c.get("faults")] and thicker(r) == [False] and [w["id"] for w in r["without"]] == ["Wall_Face/face"], report.as_text(r)
+assert "Don't use this family in a wall of another thickness yet" in report.as_text(r) and "plane Wall_Face is at -75.000 and should be at -150.000" in report.as_text(r)
+for change in (dict(deny=to_a("reveal")), dict(no_sketch_lines=True)):       # the hole stays where it is: every size that moves it says so
+    r = in_the_wall(**change)[0]
+    assert len(r["without"]) == 4 and [c for c in r["cases"] if [f for f in c.get("faults") or [] if "Opening/left NOT HELD" in f]], report.as_text(r)
+r = in_the_wall(opening_at=9)[0]
+assert r["break"] and "The opening could not be created." in r["break"]["error"], report.as_text(r)
+r = in_the_wall(deny=no(lambda m, a: m.endswith("NewControl")))[0]
+assert fine(r) and "In the view 'Ref. Level' click Create > Control, pick Single Vertical" in r["refused"][0]["why"], r["refused"]
+r = in_the_wall(deny=no(lambda m, a: m.endswith("Duplicate")))[0]
+assert fine(r) and thicker(r) == [False] and not r["refused"], r["learned"]        # it couldn't be tried: said, and nothing more
+other_wall = copy.deepcopy(standards)
+other_wall["templates"]["Sample Wall.rft"]["host_wall"]["faces"]["interior"] = -100
+r = build_family.build(holed, other_wall, hole, ((bracket["name"], plate),))[0]
+assert "The interior face of the template's wall is at -75.000 mm. It should be at -100.000." in r["break"]["error"], r["break"]
+r = build_family.build(holed, standards, hole, ((bracket["name"], plate),), prepare=lambda sim: walls.cut(sim.state, sim.state.all("Wall")[0], [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]))[0]
+assert "has an opening already" in r["break"]["error"], r["break"]
+r = build_family.build(holed, standards, hole, ((bracket["name"], plate),), prepare=lambda sim: sim.state.remove(sim.state.all("Wall")[0].id))[0]
+assert "The open family has 0 walls. This recipe needs the template 'Sample Wall.rft'" in r["break"]["error"], r["break"]
+drawn = copy.deepcopy(holed)
+drawn["families"][1]["solids"] = [copy.deepcopy(bracket["solids"][0])]
+assert "Put them in a part of their own" in R.not_built_yet(drawn["families"][1])[0]
+print("HOLE IN A WALL PASSED")
 
 # ---- 5b2. round parts and round holes follow the planes of their centre
 bolted = sample_recipe.bolted()
@@ -1438,6 +1492,9 @@ def materials_reach():
             behaviours.link_by_hand(sim.state, [l for l in links if l[2] == "Metal Finish"])
             r = button_run(recipe, panel["name"], (), None, folder, sim)[0]["report"]
             assert not r["to_link"] and r["cases"] and fine(r) and said(r) == ["2 of 2"], report.as_text(r)
+        for how, answer in ((lambda sim: None, "2 of 2"), (lambda sim: setattr(sim, "loose_links", ("Metal Finish",)), "0 of 2")):
+            r = button_run(recipe, panel["name"], loaded, lambda sim: (setattr(sim, "no_formula", ""), how(sim)))[0]["report"]
+            assert said(r) == [answer], said(r)      # an empty text for "no formula" must not pass for a formula, or nothing is tried
         no_material = lambda sim: setattr(sim, "deny", lambda m, a: "No." if m == "Material.Create" else None)
         r = button_run(recipe, panel["name"], loaded, no_material)[0]["report"]
         assert fine(r) and said(r) == ["No."] and not r["to_link"], report.as_text(r)      # it couldn't be tried: said, and nothing more
@@ -1447,6 +1504,29 @@ def materials_reach():
 
 
 materials_reach()
+
+
+def second_click_in_a_wall():
+    """the wall family with its links refused: a person makes them, and the second click finds the wall, its middle and the opening again."""
+    folder, loaded = tempfile.mkdtemp(), [(bracket["name"], plate)]
+
+    def refused(sim):
+        walls.put_wall(sim.state, entry=standards["templates"]["Sample Wall.rft"])
+        sim.deny = lambda m, a: "No." if m.endswith("AssociateElementParameterToFamilyParameter") and a[0]._key[0] == "nested" else None
+    try:
+        done, sim = button_run(holed, hole, loaded, refused, folder)
+        first = done["report"]
+        assert first["result"] == "INCOMPLETE" and len(first["to_link"]) == 4 and not [c for c in first["cases"] if c.get("faults")], report.as_text(first)
+        sim.deny = None
+        behaviours.link_by_hand(sim.state, [(i, l["nested"], l["host"]) for i, n in enumerate(holed["families"][1]["nested"]) for l in n["links"]])
+        r = button_run(holed, hole, (), None, folder, sim)[0]["report"]
+        assert fine(r) and not r["to_link"] and len(r["cases"]) == len(first["cases"]) and compare.compare_cases(in_the_wall()[0]["cases"], r["cases"])[0] == [], report.as_text(r)
+    finally:
+        shutil.rmtree(folder)
+    print("SECOND CLICK IN A WALL PASSED")
+
+
+second_click_in_a_wall()
 
 # ---- 6d2. a part that swaps: built and tested by the engine, tied by a person, then checked with Revit doing the swapping
 swapping = sample_recipe.swapping()
@@ -1709,6 +1789,9 @@ if in_ironpython.console():
     one = in_ironpython.reports(middles, standards, flat_ways=[])[1]
     assert len(one["to_place"]) == 2 and one["second"]["placed"] == ["Upper Dot", "Side Dot"] and not one["second"]["to_place"], one["to_place"]
     assert compare.compare_cases(with_part(given=middles)[0]["cases"], one["second"]["cases"])[0] == [], report.as_text(one["second"])
+    for (name, mine), theirs in zip(build_family.build_all(holed, standards), in_ironpython.reports(holed, standards)):
+        assert theirs["result"] == "NO DIFFERENCE EXPECTED" and fine(mine), report.as_text(theirs)
+        assert compare.compare_cases(mine["cases"], theirs["cases"])[0] == [] and thicker(theirs) == thicker(mine), report.as_text(theirs)
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name
@@ -1743,12 +1826,39 @@ def in_revit(recipe, name):
         return json.load(g)
 
 
-rules = R.load(build_family.STANDARDS)
+def built_of(path, rules, name, loaded):
+    return build_family.build(R.load(path), rules, name, loaded)
+
+
+def all_built(paths, rules):
+    """{path: {family: report}}, four families at a time. Each goes in once the families it holds are done, and with only those loaded."""
+    done, going = dict((p, {}) for p in paths), {}
+    todo = [(p, f) for p in paths for f in R.load(p)["families"]]
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        while todo or going:
+            for p, f in [(p, f) for p, f in todo if all(n in done[p] for n in R.needs(f))]:
+                loaded = [(n, done[p][n][1]) for n in R.needs(f)]
+                going[pool.submit(built_of, p, rules, f["name"], loaded)] = (p, f["name"])
+                todo.remove((p, f))
+            assert going, todo
+            for x in concurrent.futures.wait(going, return_when=concurrent.futures.FIRST_COMPLETED)[0]:
+                p, name = going.pop(x)
+                done[p][name] = x.result()
+    return dict((p, dict((n, r[0]) for n, r in done[p].items())) for p in paths)
+
+
+rules, to_build = R.load(build_family.STANDARDS), []
 for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
-    path, work = os.path.join(folder, f), tempfile.mkdtemp()
+    path = os.path.join(folder, f)
     if R.load(path)["standards"] >= 2 and [x for x in R.load(path)["families"] if R.own_planes(x) > 20]:
         print("PROJECT RECIPE CLOSED, TOO MANY PLANES: " + f)
-        continue
+    elif any(R.not_built_yet(x) for x in R.load(path)["families"]):
+        print("PROJECT RECIPE NOT BUILT YET: " + f)
+    else:
+        to_build.append(path)
+every = all_built(to_build, rules)
+for path in to_build:
+    f, work = os.path.basename(path), tempfile.mkdtemp()
     try:
         out = os.path.join(work, "cases.json")
         subprocess.run(["node", checker, path, "--cases", out], stdout=subprocess.PIPE, check=True)
@@ -1757,12 +1867,9 @@ for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
     finally:
         shutil.rmtree(work)
     real, total = R.load(path), 0
-    if any(R.not_built_yet(x) for x in real["families"]):
-        print("PROJECT RECIPE NOT BUILT YET: " + f)
-        continue
-    built = build_family.build_all(real, rules)
-    assert len(built) == len(real["families"]), report.as_text(built[-1][1])[:1500]
+    built = [(x["name"], every[path][x["name"]]) for x in real["families"]]
     for name, r in built:
+        assert r["cases"] and not r["break"], report.as_text(r)[:1500]
         broken = [c["name"] for c in r["cases"] if c.get("faults")]
         if broken:                                   # the page only does the sums. Such a part must have failed in Revit just so
             theirs = in_revit(real, name)

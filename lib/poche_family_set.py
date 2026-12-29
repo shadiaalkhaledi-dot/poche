@@ -198,7 +198,7 @@ def summary(out, recipe, left=None):
     names = [r["family"] for r in rows] + list(left or {})
     for f in [f for f in recipe["families"] if [n for n in R.needs(f) if n in names]][:1]:
         steps += [u"Use File > New > Family and pick %s." % f["template"],
-                  u"Use Insert > Load Family. Open that folder, select every family in it, and click Open."] + (
+                  u"Use Insert > Load Family. Open that folder, select every family in it, and click Open. Leave out any with a number at the end of its name, like .0001: those are Revit's own backups."] + (
                   [u"If Revit opens a Specify Types window, select every row in it and click OK."] if tables else []) + load_too(left or {}) + [
                   u"Click Build Family again and pick %s." % f["name"]]
     return u"All %d parts are built, tested and saved." % len(rows), steps
