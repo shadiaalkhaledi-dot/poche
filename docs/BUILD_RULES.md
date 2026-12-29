@@ -17,6 +17,7 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 | An `ElementId` from saved data: `doc.GetElement(unique_id).Id`, not `ElementId(int(text))`. | The whole-number constructor is the old one; without it IronPython can't choose between the others. | review |
 | Writing files: `io.open(path, "w", encoding="utf-8")` and write `u""` text (wrap `json.dumps` in `u"" + ...`). | Python 2 str/unicode mix-ups. | review |
 | `json.dumps(..., ensure_ascii=False)`, always. | The default (ASCII) form stops with a UnicodeDecodeError in IronPython on a name with an accent (found in Survey Types, 29 Dec 2026). | review |
+| A room at a door: `door.get_ToRoom(phase)`, never `door.ToRoom[phase]`. | `ToRoom` alone is a property too, so IronPython indexes the last phase's room (same shape tried in real IronPython). | review |
 
 ## 2. Revit API
 

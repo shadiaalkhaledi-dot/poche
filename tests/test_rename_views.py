@@ -111,4 +111,13 @@ assert names[6] == (u"QT5C - LEVEL 2 - FLOOR PLAN", u"")                        
 assert names[7] == (u"ROOF PLAN", u"")                                              # read-only title: not renamed
 assert D.notice_last[0] == u"3 views renamed" and u"1 could not" in D.notice_last[1]
 assert not TX["open"]
+# a prefix with an accent is still there the next time
+D.fill_in = lambda rows, title, **kw: {u"90% REVIEW - ZONE 5C": u"\u00c9T5", u"90% REVIEW - ZONE 6C": u"QT6C"}
+for again in (1, 2):
+    try:
+        exec(compile(src, "Rename Views", "exec"), {"__name__": "__main__", "__file__": "x"})
+    except Exit:
+        pass
+    D.fill_in = lambda rows, title, **kw: SEEN.update(again=rows)
+assert any(u"\u00c9T5" in r for r in SEEN["again"]), SEEN["again"]
 print("RENAME VIEWS PASSED")
