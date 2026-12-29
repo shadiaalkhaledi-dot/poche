@@ -581,6 +581,7 @@ def lists(w):
     assert [seen(b) for b in (w.lost_b, w.unused_b, w.finish_b)] == [True, True, False] and not seen(w.lost_p)
     T.click(w.unused_b)
     assert [x.Code for x in w.list_lb.Items if x.Code] == [u"07002", u"GL3", u"W-07"] and w.unused_b.Content == u"Not used 3"
+    assert w.sum_tb.Text == u"3 notes, but Poch\u00e9 couldn't read 2 tags. Check before you remove one."
     T.click(w.lost_b)
     assert w.lost_b.Content == u"Tags with no note 4" and w.sum_tb.Text == u"4 to look at. Poch\u00e9 couldn't read 2 more tags."
     w.list_lb.SelectedItem = w.list_lb.Items[3]
@@ -615,6 +616,34 @@ def lists(w):
 d = N.Desk(rows(GLASS), ASKS, types={u"05048": 2}, unread=2)
 T.SCRIPT.append(lists)
 assert W.show(d, u"about") == (W.SELECT, False) and d.lost == u"07003"
+
+
+def no_titles(w):
+    """a list without titles: every way to a new note says that it needs one, and nothing breaks."""
+    said = []
+
+    def told(n):
+        said.append(n.title_tb.Text)
+        T.click(n.ok_b)
+    T.click(w.lost_b)
+    w.list_lb.SelectedItem = w.list_lb.Items[0]
+    for press in (lambda: T.click(w.fill_b), lambda: T.click(w.new_b), lambda: T.click(w.finish_b) or setattr(
+            w.list_lb, "SelectedItem", w.list_lb.Items[1]), lambda: T.click(w.every_b)):
+        T.SCRIPT.append(told)
+        press()
+    assert said == [u"This list needs a title first"] * 4 and w.list_lb.SelectedItem is None and not w.desk.changes(), said
+    T.press(w, T.Key.Escape)
+
+
+for flat in ([], [(u"A", u"HEADING", u"")]):
+    d = N.Desk(rows(flat), {u"07012": [[(u"Plan", u"A1")]]})
+    d.use_library(u"Sample", FIN)
+    d.add_finish(FIN[0])
+    d.add_finishes()
+    d.write_missing(u"07012")
+    assert d.open is None and not d.changes()
+    T.SCRIPT.append(no_titles)
+    assert W.show(d, u"about") == (None, False)
 
 extra = [K.Change(K.ADDED, u"9", None, (u"NINE", u"200"))]
 T.SCRIPT.append(use)

@@ -260,7 +260,7 @@ class _Keynotes(D.PocheWindow):
         for button, what in self._chips():
             button.Click += self._show(what)
         self.clear_b.Click += self._clear
-        self.every_b.Click += lambda s, a: self._do(self._all_finishes)
+        self.every_b.Click += lambda s, a: self._titled() and self._do(self._all_finishes)
         self.fill_b.Click += self._write_lost
         self.tags_b.Click += self._see_tags
         self.lib_b.Click += self._library
@@ -302,6 +302,9 @@ class _Keynotes(D.PocheWindow):
         few = {N.PAGE: u"Choose a note to add it to this project.", N.FINISH: u"Choose a finish to add it, with its own code.",
                N.LOST: u"%d to look at.%s" % (n, u" Poch\u00e9 couldn't read %d more tag%s." % (
                    desk.unread, u"" if desk.unread == 1 else u"s") if desk.unread else u"")}
+        if desk.show == N.UNUSED and desk.unread:                    # a note could be on one of those
+            few[N.UNUSED] = u"%d note%s, but Poch\u00e9 couldn't read %d tag%s. Check before you remove one." % (
+                n, u"" if n == 1 else u"s", desk.unread, u"" if desk.unread == 1 else u"s")
         self.sum_tb.Text = few[desk.show] if desk.show in few else (
             u"%d note%s%s" % (n, u"" if n == 1 else u"s", u", %d by meaning or spelling" % soft if soft else u"")
             if n else u"Nothing here. Try other words, or clear the filters.")
@@ -530,6 +533,9 @@ class _Keynotes(D.PocheWindow):
         item = self.list_lb.SelectedItem
         if self._busy or item is None or item.Kind == u"head":
             return
+        if item.Kind in (u"page", u"finish") and not self._titled():
+            self.relist()                                            # the line isn't left chosen, so it can be clicked again
+            return
         if item.Kind == u"page":
             self._do(self._from_page, item.key)
             return
@@ -559,6 +565,14 @@ class _Keynotes(D.PocheWindow):
         self.desk.add_page(i)
         self._fresh()
 
+    def _titled(self):
+        """a note needs a title to go under. Says so when this list has none."""
+        if self.desk.groups():
+            return True
+        D.notice(u"This list needs a title first", u"Every note goes under a title, and this list has none. Add one in the %s, then "
+                 u"open Keynotes again." % self.target, ok=u"Back to the notes", eyebrow=u"Keynotes")
+        return False
+
     def _from_library(self, finish):
         self.desk.add_finish(finish)
         self._fresh()
@@ -570,6 +584,8 @@ class _Keynotes(D.PocheWindow):
         self._fill_filters()
 
     def _write_lost(self, sender, args):
+        if not self._titled():
+            return
         back = self.desk.was_removed(self.desk.lost)
         self._do(self._write, self.desk.lost)
         if not back:
@@ -605,6 +621,8 @@ class _Keynotes(D.PocheWindow):
         self._fill_filters()
 
     def _new(self, sender=None, args=None):
+        if not self._titled():
+            return
         self._settle()
         self.desk.new()
         self._fresh()

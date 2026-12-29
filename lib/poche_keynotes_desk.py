@@ -103,6 +103,8 @@ class Desk(object):
         return out
 
     def add_finish(self, f):
+        if not self.groups():
+            return
         self.pick(None)
         self._keep()
         self._add_finish(f)
