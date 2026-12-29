@@ -86,9 +86,16 @@ try:
     raise AssertionError("a comma in a type name was not noticed")
 except R.RecipeError:
     pass
-# what a person locks in Family Types: typed sizes on a dimension. Not a formula, not a fixed size, not one without a dimension
-assert R.to_lock(bracket) == [("Dimensions", ["Plate Height", "Plate Width", "Plate Thickness"])], R.to_lock(bracket)
-assert R.to_lock(panel) == [("Dimensions", ["Panel Height", "Panel Thickness", "First Offset"])], R.to_lock(panel)
+# what a person locks in Family Types: typed sizes measured from a plane that another size moves. Not one from a pinned plane
+assert R.to_lock(bracket) == [] and R.to_lock(panel) == [], (R.to_lock(bracket), R.to_lock(panel))
+hung = copy.deepcopy(bracket)
+[p for p in hung["parameters"] if p["name"] == "Arm Length"][0].pop("locked")
+assert R.to_lock(hung) == [("Dimensions", ["Arm Length"])], "Plate Thickness moves the plane it starts from"
+hung = copy.deepcopy(panel)
+[p for p in hung["planes"] if p.get("name") == "Bracket 1_Centre"][0].update({"from": "Panel_Top", "direction": -1})
+assert R.to_lock(hung) == [("Dimensions", ["First Offset"])], R.to_lock(hung)
+hung["planes"].append({"name": "Cap", "axis": "Z", "from": "Bracket 2_Centre", "direction": 1, "distance": "Plate Height"})
+assert R.to_lock(hung) == [("Dimensions", ["First Offset", "Plate Height"])], "a plane midway between two moves with either"
 print("RECIPE CHECKS PASSED")
 
 # ---- 2. from here on the simulator's data is needed
@@ -306,16 +313,24 @@ assert not r["break"] and again["result"] == "INCOMPLETE" and report.make_report
     dict(c, no_answers=False) for c in r["cases"]], locks=r["locks"])["result"] == "PASS"
 
 # one size of one type refused: every test still runs, so the report shows the rest too
-def one_size(sim):
-    seen = []
+def one_size(always):
+    def prepare(sim):
+        seen, first = [], []
 
-    def deny(member, args):
-        seen.append(member)
-        after = seen[len(seen) - seen[::-1].index("FamilyManager.NewType"):] if seen.count("FamilyManager.NewType") == 2 else []
-        return "No." if member == "FamilyManager.Set" and after.count(member) == 1 else None
-    sim.deny = deny
-r = with_revit(one_size, panel["name"], ((bracket["name"], finished),))
+        def deny(member, args):
+            seen.append(member)
+            if member != "FamilyManager.Set" or seen.count("FamilyManager.NewType") != 2:
+                return None
+            if not first:
+                first.append(str(args[0]))
+                return "No."
+            return "No." if always and str(args[0]) == first[0] else None
+        sim.deny = deny
+    return prepare
+r = with_revit(one_size(True), panel["name"], ((bracket["name"], finished),))
 assert r["result"] == "BROKE" and [x["step"] for x in r["refused"]] == ["types"] and len(r["cases"]) > 12, report.as_text(r)
+r = with_revit(one_size(False), panel["name"], ((bracket["name"], finished),))      # refused once only: set again after the others
+assert fine(r) and not r["refused"] and len([m for m in r["log"] if m["what"].startswith("Set after the others")]) == 1, report.as_text(r)
 print("FORMULA READ BACK PASSED (kept, set again, dropped, dropped in silence, and not readable)")
 
 
@@ -432,7 +447,7 @@ held = dict((l["id"], l["plane"]) for l in r["locks"] if " Dot/" in l["id"] and 
 assert held == {"Upper Dot/on": "Center (Left/Right)", "Upper Dot/Y": "Plate_Front", "Upper Dot/Z": "Bracket_Centre", "Side Dot/on": "Center (Left/Right)",
                 "Side Dot/Y": "Plate_Front", "Side Dot/Z": "Plate_Top", "Plan Dot/on": "Ref. Level", "Plan Dot/X": "Plate_Left", "Plan Dot/Y": "Plate_Front"}, held
 parts = holder_state.all("FamilyInstance")
-assert [(e.settings["FOREGROUND"], e.settings["GEOM_VISIBILITY_PARAM"]) for e in parts] == [(1, 49214)] * 3
+assert [(e.settings["FOREGROUND"], e.settings["GEOM_VISIBILITY_PARAM"]) for e in parts] == [(1, 49154)] * 3
 # in the view from the left its own left points to the back, so the middle of the one held by it lies 8 mm in front
 assert abs((parts[1].point[1] - parts[0].point[1]) * 304.8 + 8) < 1e-6, [e.point for e in parts]
 r = with_part(outer, loaded=((holder, holder_state),))[0]
@@ -465,9 +480,10 @@ for words in ("PLACE 3 2D PARTS", "Upper Dot: click Modify > Align, then the pla
               "Side Dot: click Modify > Align, then the plane Plate_Front, then the left side of the part.", "Plan Dot: open the view Ref. Level", "Placement Plane is Reference Plane : Center (Left/Right)", "Placement Plane is Level : Ref. Level",
               "tick only medium and fine", "Select all 3 and see that Draw in Foreground is ticked"):
     assert words.lower() in text.lower(), (words, text)
-own = copy.deepcopy(flat_part)                         # the 2D family hides itself at Coarse, so nobody has to do it again
-own["families"][0]["lines"][0]["detail"] = ["medium", "fine"]
-assert [p["detail"] for p in with_part(given=own, loaded=((dot, build_family.build(own, standards, dot)[1]),), flat_ways=())[0]["to_place"]] == [None] * 3
+own = copy.deepcopy(flat_part)                         # at every level: nothing to do
+for part in own["families"][1]["nested"]:
+    part.pop("detail")
+assert [p["detail"] for p in with_part(given=own, flat_ways=())[0]["to_place"]] == [None] * 3
 # an older 2D family is no reason to try another way, or to place it by hand
 older = copy.deepcopy(flat_part)
 older["sizes"]["Dot Width"]["value"] = 9
@@ -805,10 +821,65 @@ assert "Clip, side 4 keeps its line. Revit refused to hide it: " in report.as_te
 r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "FilledRegion.SetLineStyleId" else None))[0]
 assert fine(r) and not r["refused"] and drawn_as(r) == {"Clip": "<Invisible lines>, Sample Cut", "Skin": "Sample Cut, Sample Swing"}, report.as_text(r)
 r = draw_lined(lambda sim: setattr(sim, "not_offered", "Sample Cut"))[0]
-assert fine(r) and not r["refused"] and [1 for m in r["log"] if "It offers: " in m["what"] and "<Invisible lines>" in m["what"]], report.as_text(r)
+assert fine(r) and drawn_as(r)["Skin"] == "<Thin Lines>, Sample Swing" and "It offers: <Invisible lines>, " in r["refused"][0]["error"], report.as_text(r)
+assert "kept the line on <Thin Lines>" in r["refused"][0]["error"] and r["result"] == "INCOMPLETE", report.as_text(r)
+# our name can't be made under Lines, as before 2026-12-28: a hand step, never a clean pass. The pens are the standards'
+r = draw_lined(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m == "Category.GetCategory" else None))[0]
+assert fine(r) and r["result"] == "INCOMPLETE" and set(drawn_as(r)["Skin"].split(", ")) == {"<Thin Lines>"}, report.as_text(r)
+told = dict((q["asked"], q["answer"]) for q in r["learned"])
+assert told["making Sample Cut under Lines"].endswith(" No.") and told["one line in the sketch of Skin: the lines it accepts"] == "<Invisible lines>, <Thin Lines>", told
+assert told["one line in the sketch of Skin: its Subcategory in Properties"] == "no such setting" and "Sample Cut under Lines" in report.as_text(r), told
+# a family that has no Lines category at all is still built
+r = draw_lined(lambda sim: [setattr(c, "builtin", None) for c in sim.state.categories.values() if c.builtin == "OST_Lines"])[0]
+assert fine(r) and r["result"] == "INCOMPLETE" and "This family has no Lines category." in report.as_text(r), report.as_text(r)
+# Revit takes every line without a word and keeps its own: each one is a hand step
+r = draw_lined(lambda sim: setattr(sim, "silent_lines", True))[0]
+assert fine(r) and r["result"] == "INCOMPLETE" and any("without a word, but draws <Thin Lines>" in x["error"] or "kept the line on" in x["error"] for x in r["refused"]), report.as_text(r)
+r = draw_fills(lambda sim: setattr(sim, "silent_lines", True))
+assert fine(r) and [x for x in r["refused"] if x["call"] == "Leaf Swing, line" and "set its Subcategory to" in x["why"]], report.as_text(r)
+pens = lambda s, name: [(c.pens["Projection"], tuple(c.color), c.pattern) for c in s.categories.values() if c.name == name]
+assert len(pens(state, "Sample Cut")) == 2 and len(set(pens(state, "Sample Cut"))) == 1, pens(state, "Sample Cut")
 r = draw_lined(lambda sim: (setattr(sim, "not_offered", "Sample Cut"), setattr(sim, "one_outline", True)))[0]
 assert fine(r) and "pick its lines and give it the line style Sample Cut" in r["refused"][0]["why"], report.as_text(r)
 print("OUTLINES PASSED")
+
+# ---- 5b5b2. round corners whose radius follows the wall, outside and inside
+rounded = sample_recipe.round_tube()
+
+
+def draw_round(prepare=None):
+    return build_family.build(rounded, standards, rounded["main"], prepare=prepare)[0]
+
+
+r = draw_round()
+holds = [m["name"] for m in r["log"] if m["what"] == "One of the two holds of its centre is enough"]
+assert fine(r) and not r["refused"] and drawn_as(r) == {"Tube Wall": "Sample Cut"} and len(holds) == 8, report.as_text(r)
+assert len([m for m in r["log"] if m["what"] == "Extra hold taken by the end of an edge"]) == 16 and not [m for m in r["log"] if "refused" in m["what"]], r["log"]
+assert [l["held_by"] for l in r["locks"]] == ["fill_edge", "arc", "centre", "centre"] * 8 and all(l["held"] == l["tests"] for l in r["locks"]), r["locks"]
+assert [l["id"] for l in r["locks"]][16:20] == ["Tube Wall/hole 1 side 1", "Tube Wall/hole 1 side 2", "Tube Wall/hole 1 side 2 centre X", "Tube Wall/hole 1 side 2 centre Y"]
+radii = [(c["numbers"]["circle:Tube Wall:side 2:radius"], c["numbers"]["circle:Tube Wall:hole 1:side 2:radius"]) for c in r["cases"]]
+assert radii[0] == (12, 6) and (20, 10) in radii and (6, 3) in radii, radii
+assert R.outline(dict(rounded["families"][0]["fills"][0], kind="extrusion", along="Z", between=[], profile=rounded["families"][0]["fills"][0]["outline"]))[
+    "loops"][0]["corners"][1]["arc"] == (None, ("Corner_Right", "Corner_Front"))
+# the first plane is refused: the other one does. Neither: the arc keeps its radius while the wall changes, and the tests see it
+r = draw_round(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith("NewAlignment") and [
+    1 for a, b in ((args[1]._ref, args[2]._ref), (args[2]._ref, args[1]._ref)) if a[0] == "centre" and M.where(sim.state, b)[0] == 0] else None))
+assert fine(r) and len([m for m in r["log"] if "is enough" in m["what"] and m["name"].endswith("centre Y")]) == 8, report.as_text(r)
+r = draw_round(lambda sim: setattr(sim, "no_centre", "mark"))
+assert fine(r) and len([m for m in r["log"] if "Center Mark Visible had to be turned on" in m["what"]]) == 8, report.as_text(r)
+r = draw_round(lambda sim: setattr(sim, "no_centre", "ever"))
+assert r["result"] == "FAIL" and not r["break"] and "Tube Wall/side 2" in report.as_text(r), report.as_text(r)
+r = draw_round(lambda sim: setattr(sim, "deny", lambda m, args: "No." if m.endswith(("GetDependentElements", "Edge.GetEndPointReference")) else None))
+assert r["result"] == "FAIL" and not r["break"], report.as_text(r)
+# Revit may draw the family at every value on the way. A small tube with the thick wall of the first type can't be drawn
+rounded["sizes"] = {"Square Size": sample_recipe.size(90, 88, 100), "Square Wall": sample_recipe.size(20, 18, 21)}
+rounded["families"][0]["types"].append({"name": "Small", "set": {"Square Size": 40, "Square Wall": 6}})
+rounded["families"][0]["skip"] = [{"case": c, "reason": "no straight side is left"} for c in ("Square Wall max", "Square Size min", "all min")]
+easy, hard = draw_round(), draw_round(lambda sim: setattr(sim, "each_set", True))
+late = [m["name"] for m in hard["log"] if m["what"].startswith("Set after the others")]
+assert fine(easy) and fine(hard) and not hard["refused"] and late and not [m for m in easy["log"] if "Set after" in m["what"]], (late, report.as_text(hard))
+assert [c["numbers"] for c in easy["cases"]] == [c["numbers"] for c in hard["cases"]]
+print("ROUND CORNERS PASSED")
 
 # ---- 5b5c. Revit takes out the locks that are doubles, as it did with the first hatched tube on 2026-12-25
 tube_locks = lambda r: sorted(l.split("/")[1] for l in r["dropped"]["locks"])
@@ -1123,6 +1194,8 @@ r, rows, off = swap_run(both)
 assert fine(r) and len(rows) == 18 and not off, (len(rows), off, report.as_text(r))
 assert rows["after swapping to GEN_Second Bracket, the placed part"] == "GEN_Second Bracket"
 assert r["unused"] == ["GEN_Second Bracket"] and "take out before you save: GEN_Second Bracket" in report.as_text(r)
+assert not r["to_lock"] and "\nNothing to lock in Family Types" in report.as_text(dict(r, result="PASS")) and "to lock" not in report.as_text(r), report.as_text(r)
+r["to_lock"] = [{"group": "Dimensions", "names": ["Panel Height", "Panel Thickness", "First Offset"]}]
 steps = poche_family_run.summary({"report": dict(r, result="PASS"), "file": None, "catalog": None}, recipe, panel["name"])[1]
 assert steps[0] == "Tick Lock beside the 3 parameters listed above." and "right-click GEN_Second Bracket and pick Delete" in steps[1], steps
 assert steps[2] == "Look at it in the 3D view. Then save it as GEN_Sample Panel.rfa", steps
@@ -1188,7 +1261,7 @@ assert (hand["parameter"], hand["families"], hand["parts"]) == ("Bracket Type", 
 text = report.as_text(one)
 assert text.index("TIE THE 2 PARTS TO BRACKET TYPE (1 STEP)") < text.index("FAMILY TYPE PARAMETERS, READ BACK") and "pick Bracket Type" in text, text
 assert not [q for q in one["learned"] if "be swapped" in q["settles"]], "the trial is left out: the build itself answers it"
-assert {"what the type of Bracket 1 is tied to, according to Revit": "Bracket Type"}.items() <= dict((q["asked"], q["answer"]) for q in two["learned"]).items()
+assert [q["answer"] for q in two["learned"] if "what the type of Bracket 1 is tied to" in q["asked"]] == ["nothing"] and "expected Bracket Type" not in report.as_text(two)
 # the second report can pass in Revit, the first one never
 as_revit = lambda r: report.make_report("revit", name, "", {}, r["break"], r["refused"], r["log"], r["cases"], locks=r["locks"], by_hand=r["by_hand"])["result"]
 assert (as_revit(one), as_revit(two)) == ("INCOMPLETE", "PASS")
@@ -1347,11 +1420,13 @@ r = stubborn("asked twice")                         # late in the kept family to
 assert fine(r) and r["late"] and "NOT HELD" in r["late"][0]["first"], report.as_text(r)
 seen = report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"])
 assert seen["result"] == "INCOMPLETE" and seen["look"] == r["late"] and all(l["kept"] for l in r["late"]), seen["look"]
-seen["to_lock"] = r["to_lock"]
+seen["to_lock"] = [{"group": "Dimensions", "names": ["First Offset", "Panel Height"]}]
 words = poche_family_run.summary({"report": seen, "file": "r.json", "catalog": None, "problems": []}, recipe, panel["name"])
 assert "asked twice, so look at them first" in words[0] and words[1][0].startswith("Look at the") and "Tick Lock" in words[1][1] and "save it as" in words[1][2], words
 top = poche_family_page.page(seen, "GEN", words[0], words[1]).split("click a line to open it")[0]
 assert "1 step left" in top and "before you save" in top and "Then set it back: " in top and "Tick Lock beside these" in top and "What went wrong" not in top, top
+order = [top.index(w) for w in ("Tick Lock beside these parameters (2)", "Leave the others open", "Dimensions<", "<b>First Offset</b>", "<b>Panel Height</b>", "What to do now")]
+assert order == sorted(order), top
 assert "wasn't tested again" in report.as_text(dict(r, late=[dict(l, untested=True) for l in r["late"]]))
 assert "isn't ready" not in top and "LOOK AT" in report.as_text(seen)
 assert report.make_report("revit", "x", "", {}, cases=r["cases"], locks=r["locks"], late=r["late"], refused=[{"error": "No."}])["look"] == []
@@ -1392,6 +1467,13 @@ if in_ironpython.console():
             if name == holder:
                 asked = [q for q in theirs["learned"] if q["asked"].startswith(dot)]
                 assert len(asked) == 54 and all(q["answer"] == q["expected"] or q["expected"] is None or ", placing it " in q["asked"] for q in asked), asked
+    # no way works there either: the parts are placed by hand, and the second click finds them
+    for n in middles["families"][1]["nested"]:
+        n.pop("detail", None)
+    middles["families"][1]["nested"].pop()
+    one = in_ironpython.reports(middles, standards, flat_ways=[])[1]
+    assert len(one["to_place"]) == 2 and one["second"]["placed"] == ["Upper Dot", "Side Dot"] and not one["second"]["to_place"], one["to_place"]
+    assert compare.compare_cases(with_part(given=middles)[0]["cases"], one["second"]["cases"])[0] == [], report.as_text(one["second"])
     for (name, mine), theirs in zip(doors, in_ironpython.reports(house, standards)):
         assert not theirs["break"] and compare.compare_cases(mine["cases"], theirs["cases"])[0] == [], report.as_text(theirs)
         assert compare.compare_logs(mine["log"], theirs["log"]) == [], name

@@ -295,11 +295,14 @@ class Sim(object):
         self.grid_turn = 1                  # what Revit makes of the angle of a hatch, as a factor
         self.one_outline = False            # True = a single side of a fill can't have its own line style
         self.not_offered = None             # a line name that Revit doesn't offer for the outline of a fill
+        self.each_set = False               # True = Revit draws the family at every value that is set, and refuses one it can't
+        self.silent_lines = False           # True = Revit takes a line style without a word, and keeps its own
         self.no_invisible = False           # True = a fill can't have an invisible border
         self.no_edges = None                # "ever" or "border" = a fill gives nothing to lock, or not once its border is set
         self.no_centre = None               # "mark" or "ever" = a circle gives no centre until its mark is on, or never
         self.own_depth = None               # mm: Revit puts a 2D part there along its view, whatever a script asks
-        self.flat_ways = ("sketch",)        # how Revit takes a 2D part in a 3D family: view, sketch, datum, direction, own face, face, point, level
+        self.flat_ways = ("sketch", "datum", "direction", "face", "point", "level")      # how Revit took a 2D part in a 3D family on
+                                            # 2026-12-26. It refused "view" and "own face". Point and level lay it on the floor
         self.turned_2d = False              # True = it starts a quarter turn off
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
         self.all_ticked = None              # "first" or "always" = setting detail levels ticks all three, the first time or every time

@@ -141,8 +141,8 @@ try:
     assert "Test sizes 12" in shown[2][2] and "all 12 test sizes passed" in page, page[:1500]
     # open at the top: the parameters to lock, then what to do. Closed below: everything else, once
     top, below = page.split("click a line to open it")
-    assert "Tick Lock beside these parameters (3)" in top and "What went wrong" not in page and "held to planes" not in top, top
-    order = [top.index(w) for w in ("Dimensions<", "<b>Plate Height</b>", "<b>Plate Width</b>", "<b>Plate Thickness</b>", "What to do now", "Tick Lock beside the 3")]
+    assert "Nothing to lock in Family Types" in top and "Tick Lock" not in page and "What went wrong" not in page and "held to planes" not in top, top
+    order = [top.index(w) for w in ("Parameters to lock", "Nothing to lock", "What to do now")]
     assert order == sorted(order), top
     assert below.count("display:none") == below.count("onclick") > 4 and "Parts held to planes (12)" in below and "parameters to lock" not in below.lower(), below
     assert "Next: open a new Metric Generic Model.rft, load GEN_Sample Bracket, and build GEN_Sample Panel." in page
@@ -203,7 +203,7 @@ try:
     assert "all 12 test sizes passed" in page and "warning: Constraints are not satisfied. (Dimension " in page
     # a pass doesn't hide it: it is in the open part too, after the parameters to lock
     top = page.split("click a line to open it")[0]
-    assert top.index("Tick Lock beside these") < top.index("Look at this") < top.index("Revit said this when it kept the family: Constraints"), top
+    assert top.index("Nothing to lock") < top.index("Look at this") < top.index("Revit said this when it kept the family: Constraints"), top
 
     # a rollback never shows Revit's window, whatever went wrong before it
     seen = []
@@ -279,7 +279,7 @@ try:
     behaviours.tie_by_hand(stay["sim"].state, "Bracket Type")
     shown, page, files, _ = press(["check"], stay=stay, files=())
     top = page.split("click a line to open it")[0]
-    assert "PASS" in top and "Bracket Type swaps its parts, and all 42 test sizes passed." in top and "Tick Lock beside these parameters (" in top, top
+    assert "PASS" in top and "Bracket Type swaps its parts, and all 42 test sizes passed." in top and "Nothing to lock in Family Types" in top, top
     assert "pick each type and look at it in the 3D view. Then save it as GEN_Sample Panel.rfa" in top and "Tie the" not in page, top
     assert len([f for f in files if f.endswith(".json")]) >= 1 and "Check GEN_Sample Panel?" == shown[0][0]
     # somebody typed a size since, or wants to build something else
@@ -322,10 +322,10 @@ try:
         return page, told, dict((q["asked"].split("in the view ")[1], q["answer"]) for q in rows), [q for q in rows if q["answer"] != q["expected"]], state
     page, told, said, off, state = answers()
     odd = dict((q["asked"].split("in the view ")[1], q["answer"]) for q in off)
-    assert sorted(k.split(", ", 1)[1] for k in odd if k.startswith("Left")) == sorted(["its host", "its work plane"] + ["placing it " + w for w in ("in the view", "on the plane as its work plane", "on a work plane, with a direction",
+    assert sorted(k.split(", ", 1)[1] for k in odd if k.startswith("Left")) == sorted(["its host", "its work plane"] + ["placing it " + w for w in ("in the view", "on the plane as its work plane",
         "on that work plane as on a face", "on the plane as on a face", "at a point", "on the level")]), odd
     assert "test sizes passed" in page and not told["refused"] and not told["to_place"] and len(state.all("FamilyInstance")) == 3, (page, off)
-    assert page.index("Tick Lock beside") < page.index("Before you save: load it into a new, empty project") < page.index("Save it as %s.rfa" % name), page
+    assert page.index("Nothing to lock") < page.index("Before you save: load it into a new, empty project") < page.index("Save it as %s.rfa" % name), page
     assert "If Upper Dot and Side Dot can't be seen, don't save the family." in page.replace("&#39;", "'"), page
     assert len(said) == 54 and "swap" not in page and not [q for q in told["learned"] if "trial itself" in q["asked"]], said
     for view in ("Left", "Ref. Level"):
@@ -368,9 +368,11 @@ try:
         page = press(["check"], stay=stay, files=())[1]
         assert before == sorted(stay["sim"].state.elements)
         return page.split("click a line to open it")[0]
+    top = by_hand(type_name="Large", levels=49154)
+    assert "PASS" in top and "all 12 test sizes passed" in top and "Nothing to lock in Family Types" in top and "Save it as %s.rfa" % name in top, top
     top = by_hand(type_name="Large")
-    assert "PASS" in top and "all 12 test sizes passed" in top and "Tick Lock beside these parameters (" in top and "Save it as %s.rfa" % name in top, top
-    top = by_hand(type_name="Large", lock=False)
+    assert "Upper Dot shows at coarse, medium, fine." in top and "tick only medium and fine." in top and "Put right what is named above" in top, top
+    top = by_hand(type_name="Large", lock=False, levels=49154)
     assert "Upper Dot and Side Dot didn't follow at" in top.replace("&#39;", "'") and "close the padlock both times" in top and "Close the family without saving" not in top, top
     top = by_hand(type_name="Small")
     assert "Upper Dot has the type Small. Pick Large in the Type Selector." in top and "Put right what is named above" in top, top

@@ -24,7 +24,7 @@ NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
   FamilyParameter: Formula IsDeterminedByFormula CanAssignFormula IsReadOnly UserModifiable     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
-  Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId
+  Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId GetCategory
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
   A swap: FamilyManager.AddParameter(name, group, category, instance)  FamilyType.AsElementId  FamilyInstance.Symbol
@@ -61,7 +61,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"14"
+VERSION = u"15"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -77,6 +77,9 @@ ALL_ON = 57406                                       # Revit's own number when a
 NO_NUMBER = (u"material", u"text", u"family_type")    # kinds of parameter whose value isn't a number
 STEPS = report.STEPS
 TEMPLATE = report.TEMPLATE
+
+
+OUTLINE_BY_HAND = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
 
 
 class BuildError(Exception):
@@ -196,6 +199,7 @@ class Build(object):
         self.choices_read = []                       # what each type has picked, read back: {"parameter", "type", "now", "wanted"}
         self.by_hand = False                         # True once a person has tied the parts, so Revit has to do the swapping
         self.learned = []                            # answers from Revit worth keeping, as in poche_family_settle
+        self.outline_styles = {}                     # the line names again, under Lines, for the outlines of fills
         self.outlines = []                           # what Revit says of each fill's own outline
         self.doubles = []                            # locks Revit took out while another one of the same name is still there
         self.dropped = None                          # {"locks": [name], "not judged": [name], "sizes": tested again, "of": all} once it is kept
@@ -862,16 +866,36 @@ class Build(object):
                 name for f in self.family.get("fills", []) for _, _, name in R.side_lines(f) if name)):
             self.start(6, name)
             style = styles[name]
-            c = have.get(name) or self.new_subcategory(parent, name)
-            c.SetLineWeight(style["seen"], seen)
+            c = self.sub[name] = have.get(name) or self.new_subcategory(parent, name)
+            self.pens(c, style)
             if style["cut"]:
                 c.SetLineWeight(style["cut"], cut)
-            c.LineColor = DB.Color(*style["colour"])
-            c.SetLinePatternId(self.pattern(style["pattern"]), seen)
             if c.GetLineWeight(seen) != style["seen"] or style["cut"] and c.GetLineWeight(cut) != style["cut"]:
                 raise BuildError(u"The pens of '%s' read back different from what was set." % name)
-            self.sub[name] = c
             self.note(u"Subcategory", name, seen=style["seen"], cut=style["cut"] or 0)
+        for name in sorted(set(name for f in self.family.get("fills", []) for _, _, name in R.side_lines(f) if name)):
+            self.start(6, name)
+            try:
+                self.first_of([(u"Line style for outlines", lambda: self.outline_style(name, styles[name]))])
+                self.note(u"Line style for outlines", name, seen=styles[name]["seen"])
+            except BuildError as ex:                 # drawing the outline tells the person what to do
+                self.outline_styles.pop(name, None)
+                self.note(first_line(ex), name)
+                self.learn(u"whether a script can make a line style in a family", u"making %s under Lines" % name, first_line(ex))
+
+    def outline_style(self, name, style):
+        """the same name under Lines. Revit offers a fill's outline only the names there (seen on 2026-12-28)."""
+        lines = DB.Category.GetCategory(self.doc, DB.BuiltInCategory.OST_Lines)
+        if lines is None:
+            raise BuildError(u"This family has no Lines category.")
+        c = ([s for s in lines.SubCategories if name_of(s) == name] or [None])[0] or self.new_subcategory(lines, name)
+        self.pens(c, style)
+        self.outline_styles[name] = c
+
+    def pens(self, c, style):
+        c.SetLineWeight(style["seen"], DB.GraphicsStyleType.Projection)
+        c.LineColor = DB.Color(*style["colour"])
+        c.SetLinePatternId(self.pattern(style["pattern"]), DB.GraphicsStyleType.Projection)
 
     def new_subcategory(self, parent, name):
         """a category may have one built in that wasn't listed. Then making it is refused, and it is there after all."""
@@ -889,9 +913,10 @@ class Build(object):
         hit = DB.LinePatternElement.GetLinePatternElementByName(self.doc, name)
         if hit is None:
             sub = self.item
-            self.refused.append({"call": u"The line pattern of " + sub, "error": u"This template has no line pattern called '%s'." % name,
-                                 "line": None, "step": self.step, "why": u"'%s' was drawn solid. In Manage > Object Styles, set its line "
-                                 u"pattern to %s" % (sub, name)})
+            if u"The line pattern of " + sub not in [x["call"] for x in self.refused]:      # said once, for a fill's own line style too
+                self.refused.append({"call": u"The line pattern of " + sub, "error": u"This template has no line pattern called '%s'." % name,
+                                     "line": None, "step": self.step, "why": u"'%s' was drawn solid. In Manage > Object Styles, set its "
+                                     u"line pattern to %s" % (sub, name)})
             return DB.LinePatternElement.GetSolidPatternId()
         return hit.Id
 
@@ -1009,8 +1034,7 @@ class Build(object):
         """a fill draws its own outline. Revit has one call, for all its sides. A side on another line is changed in the
         fill's sketch, which nobody has seen Revit take in a family."""
         main = None if f.get("subcategory") in (None, u"none") else f["subcategory"]
-        by_hand = u"Select '%s', click Edit Boundary, pick %s and give it the line style %s"
-        called = lambda name: name or u"<Invisible lines>"
+        by_hand, called = OUTLINE_BY_HAND, lambda name: name or u"<Invisible lines>"
         self.one_of(f["name"] + u", outline", by_hand % (f["name"], u"its lines", called(main)), [
             (u"Outline drawn as " + called(main), lambda: region.SetLineStyleId(self.line_style(main, True))),
             (u"Outline drawn side by side as " + called(main), lambda: [
@@ -1024,14 +1048,40 @@ class Build(object):
                 if name is None and len(self.refused) > before:      # a line too many is only a remark, not work for a person
                     self.outlines.append(u"%s, %s keeps its line. Revit refused to hide it: %s" % (f["name"], side, self.refused.pop()["error"]))
 
+    def learn(self, settles, asked, answer):
+        self.learned.append({"settles": settles, "expected": None, "asked": asked, "answer": answer})
+
+    def learn_lines(self, f, region):
+        """only to learn from, when an outline didn't take its line: what does one line of the fill's sketch accept?"""
+        why = u"which line a person or a script can give the outline of a fill"
+        if why in [q["settles"] for q in self.learned]:
+            return
+
+        def subcategory(line):
+            p = line.LookupParameter("Subcategory")
+            return u"no such setting" if p is None else u"%s%s" % (p.AsValueString() or u"nothing", u", read only" if p.IsReadOnly else u"")
+        for asked, look in ((u"the lines it accepts", lambda line: u", ".join(sorted(name_of(self.doc.GetElement(i)) for i in line.GetLineStyleIds()))),
+                            (u"its Subcategory in Properties", subcategory)):
+            try:
+                answer = look(self.sketch_lines(f["name"], region)[0])
+            except Exception as ex:                  # an answer too, whatever it is
+                answer = first_line(ex)
+            self.learn(why, u"one line in the sketch of %s: %s" % (f["name"], asked), answer or u"nothing")
+
     def draw_side(self, f, loop, i, region, name):
+        line = self.side_line(f, loop, i, region)
+        line.LineStyle = self.doc.GetElement(self.line_style(name))
+        if name and name_of(line.LineStyle) != name:
+            raise BuildError(u"Revit said nothing, but kept the line on %s." % name_of(line.LineStyle))
+
+    def side_line(self, f, loop, i, region):
+        """the line in a fill's sketch that draws one side."""
         points = R.corner_points(loop, self.at)
         ends, bent = (points[i], points[(i + 1) % len(points)]), loop["corners"][i]["arc"] is not None
         for line in self.sketch_lines(f["name"], region):
             c = line.GeometryCurve
             if isinstance(c, DB.Arc) == bent and same_ends([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))], ends):
-                line.LineStyle = self.doc.GetElement(self.line_style(name))
-                return
+                return line
         raise BuildError(u"Its sketch gives no line for it.")
 
     def line_style(self, name, whole=False):
@@ -1039,7 +1089,7 @@ class Build(object):
         that Revit offers for that."""
         offered = [self.doc.GetElement(i) for i in DB.FilledRegion.GetValidLineStyleIdsForFilledRegion(self.doc)]
         if name:
-            style = self.sub[name].GetGraphicsStyle(DB.GraphicsStyleType.Projection)
+            style = self.outline_styles.get(name, self.sub[name]).GetGraphicsStyle(DB.GraphicsStyleType.Projection)
             if style is None:
                 raise BuildError(u"Revit gives no line style for %s." % name)
             hit = [s for s in offered if s.Id == style.Id] or [s for s in offered if name_of(s) == name]
@@ -1062,7 +1112,7 @@ class Build(object):
                 points.update(tuple(rounded(v * MM) for v in (p.X, p.Y)) for p in (c.GetEndPoint(0), c.GetEndPoint(1)))
                 if isinstance(c, DB.Arc):
                     m = c.Evaluate(0.5, True)
-                    bends.append((m.X * MM, m.Y * MM))
+                    bends.append((m.X * MM, m.Y * MM, c.Center.X * MM, c.Center.Y * MM, c.Radius * MM))
         goal = sum(len(l["sides"]) for l in shape["loops"])
         if count != goal:
             faults.append(u"%s has %d sides. It should have %d." % (name, count, goal))
@@ -1072,9 +1122,13 @@ class Build(object):
             corners = R.corner_points(loop, want)
             for i, c in enumerate(loop["corners"]):
                 if c["arc"]:                         # as far off as its ends, or as the middle of the curve
-                    m = R.arc_middle(corners[i], corners[(i + 1) % len(corners)], c["arc"], shape["flat"])
-                    miss = min([max(abs(p[0] - m[0]), abs(p[1] - m[1])) for p in bends] or [2.0 * c["arc"][0]])
-                    out[loop["sides"][i]["id"]] = max(miss, out[loop["sides"][i]["id"]])
+                    m, a, b = R.side_middle(loop, i, shape["flat"], want), corners[i], corners[(i + 1) % len(corners)]
+                    off, key = lambda p: max(abs(p[0] - m[0]), abs(p[1] - m[1])), loop["sides"][i]["id"]
+                    now = min(bends or [[(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]], key=off)
+                    out[key] = max(off(now), out[key])
+                    if R.about(c["arc"]) and bends:
+                        out.update((u"%s centre %s" % (key, axis), v) for axis, v in zip(shape["flat"], now[2:4]))
+                        numbers[u"circle:%s:%s%s:radius" % (name, u"hole %d:" % loop["hole"] if loop["hole"] else u"", u"side %d" % (i + 1))] = rounded(now[4])
         return out
 
     def make_lines(self):
@@ -1093,6 +1147,11 @@ class Build(object):
             else:
                 line = self.make.NewDetailCurve(self.plan, curve)
                 line.LineStyle = style
+                now = line.LineStyle
+                if now is None or now.Id != style.Id and name_of(now) != l["subcategory"]:
+                    self.refused.append({"call": l["name"] + u", line", "line": None, "step": self.step,
+                                         "error": u"Revit took %s without a word, but reads %s." % (l["subcategory"], u"nothing" if now is None else name_of(now)),
+                                         "why": u"Select '%s' and set its Subcategory to %s in Properties" % (l["name"], l["subcategory"])})
             self.lines[l["name"]] = (l, line)
         self.start(7, u"measuring the new lines")
         self.doc.Regenerate()
@@ -1222,7 +1281,7 @@ class Build(object):
         for i, c in enumerate(loop["corners"]):
             a, b = points[i], points[(i + 1) % len(points)]
             if c["arc"]:
-                out.append(DB.Arc.Create(on_sketch(a), on_sketch(b), on_sketch(R.arc_middle(a, b, c["arc"], shape["flat"]))))
+                out.append(DB.Arc.Create(on_sketch(a), on_sketch(b), on_sketch(R.side_middle(loop, i, shape["flat"], self.at))))
             else:
                 out.append(DB.Line.CreateBound(on_sketch(a), on_sketch(b)))
         return out
@@ -1351,6 +1410,8 @@ class Build(object):
                         ends = points[i], points[(i + 1) % len(points)]
                         self.attempt(u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_edge(edges, ends, side))
             self.hold_ends(f, shape, region, edges)
+            self.hold_rounds(f, shape, region)
+            refused = len(self.refused)
             self.draw_outline(f, shape, region)
             after, drawn = -1, []
             try:                                     # only to learn from: the locks are in
@@ -1363,6 +1424,14 @@ class Build(object):
             if f.get("subcategory"):
                 self.outlines.append(u"%s, drawn as %s" % (f["name"], u", ".join(sorted(set(
                     u"nothing" if s is None else name_of(s) for s in drawn))) or u"something Revit can't name"))
+            read = sorted(set(name_of(s) for s in drawn if s is not None))
+            lost = sorted(set(name for _, _, name in R.side_lines(f) if name and name not in read))
+            if lost and read and None not in drawn and len(self.refused) == refused:     # Revit raised nothing, and kept its own line
+                self.refused.append({"call": f["name"] + u", outline", "line": None, "step": self.step,
+                                     "error": u"Revit took %s without a word, but draws %s." % (u", ".join(lost), u", ".join(read)),
+                                     "why": OUTLINE_BY_HAND % (f["name"], u"its lines", u", ".join(lost))})
+            if len(self.refused) > refused:
+                self.learn_lines(f, region)
             self.note(u"Edges that can be locked", f["name"], after=after, before=len([e for e in edges if e[2] is not None]))
         for l, line in self.in_layer(self.lines, "lines"):
             self.start(8, l["name"])
@@ -1427,6 +1496,19 @@ class Build(object):
                     break
                 except Exception as ex:
                     self.not_held(ex, key, how)
+
+    def hold_rounds(self, f, shape, region):
+        """the centre of an arc that runs round a point, on one of its two planes, as for a drawn arc. With both ends held that
+        gives it its radius. The first fill with one shows whether Revit takes it."""
+        for loop, i, planes in [(loop, i, R.about(c["arc"])) for loop in shape["loops"] for i, c in enumerate(loop["corners"])]:
+            for k in (0, 1) if planes else ():
+                key = u"%s centre %s" % (loop["sides"][i]["id"], u"XY"[k])
+                try:
+                    self.lock_ways(u"XY"[k], planes[k], self.centre_mark(self.side_line(f, loop, i, region), key), key)
+                    self.note(u"One of the two holds of its centre is enough", key)
+                    break
+                except Exception as ex:
+                    self.not_held(ex, key)
 
     def not_held(self, ex, key, how=u"its centre"):
         if own_mistake(ex):
@@ -1664,9 +1746,9 @@ class Build(object):
                     self.lock_part(n, part, h, u"%s/%s" % (n["name"], h["axis"]))
                 trial.Commit()
             except Exception as ex:
+                trial.RollBack()                     # before anything else: the whole build can't be undone while this is open
                 if own_mistake(ex):
                     raise
-                trial.RollBack()
                 del self.kept[kept:], self.log[logged:]
                 self.adrift.discard(n["name"])
                 if old:
@@ -1683,13 +1765,10 @@ class Build(object):
     def by_a_person(self, n, view):
         """what a person needs to place it: also what the page and the report say."""
         words = {u"centre_lr": u"upright centre line", u"centre_fb": u"level centre line"}
-        inner = [f for f in self.recipe["families"] if f["name"] == n["family"]]
-        parts = [x.get("detail") or list(LEVELS) for key in ("lines", "fills", "nested") for x in (inner[0].get(key) or [])] if inner else [list(LEVELS)]
-        extra = [l for p in parts for l in p if l not in (n.get("detail") or LEVELS)]        # its own family may hide it there already
         return {"part": n["name"], "family": n["family"], "type": n["type"], "view": name_of(view),
                 "on": u"%s : %s" % (u"Level" if isinstance(self.plane[n["on"]], DB.Level) else u"Reference Plane", n["on"]),
                 "holds": [{"plane": h["plane"], "by": words.get(h["ref"], h["ref"] + u" side")} for h in n["holds"]],
-                "detail": list(n["detail"]) if extra else None, "visible": n.get("visible")}
+                "detail": list(n["detail"]) if len(n.get("detail") or LEVELS) < len(LEVELS) else None, "visible": n.get("visible")}
 
     def depth_of(self, n, part, goal):
         """how far along its view a 2D part lies. Where Revit gives it another place there than the recipe, it is written down and
@@ -1970,7 +2049,7 @@ class Build(object):
             self.fm.CurrentType = first              # a new type starts as a copy of the current one
             self.fm.NewType(t["name"])
             values = R.values(self.recipe, self.family, t["name"])
-            for name in sorted(set(own) | set(t["set"])):
+            for name in self.set_first([(name, values[name]) for name in sorted(set(own) | set(t["set"]))]):
                 self.attempt(u"%s, %s" % (t["name"], name), lambda name=name: self.set(name, values[name]))
             self.note(u"Type", t["name"])
         self.fm.CurrentType = first
@@ -1982,6 +2061,20 @@ class Build(object):
         wrong = self.read_choices() + self.wrong_sizes(u"")
         if wrong and not self.stopped:               # after a refusal it is only what follows from that
             raise BuildError(u" ".join(wrong))
+
+    def set_first(self, pairs):
+        """sets (name, value) pairs one by one, and gives the names that Revit refused. On the way to a size it can pass one that
+        can't be drawn, such as a small tube with a thick wall, so those are set again after the others."""
+        later = []
+        for name, value in pairs:
+            try:
+                self.set(name, value)
+            except Exception as ex:
+                if own_mistake(ex):
+                    raise
+                later.append(name)
+                self.note(u"Set after the others. Revit refused it at first: " + first_line(ex), u"%s, %s" % (self.item, name))
+        return later
 
     def wrong_sizes(self, advice):
         """what is typed in a type and isn't what the recipe says."""
@@ -2073,7 +2166,7 @@ class Build(object):
             trial.Start()
             try:
                 self.fm.CurrentType = types[case["type"]]
-                for name in [p["name"] for p in self.family["parameters"] if p["name"] in case["set"]]:
+                for name in self.set_first([(p["name"], case["set"][p["name"]]) for p in self.family["parameters"] if p["name"] in case["set"]]):
                     self.set(name, case["set"][name])
                 if not self.by_hand:
                     self.swap_parts()
@@ -2547,6 +2640,11 @@ class Build(object):
             front = part.LookupParameter(FRONT)
             if front is not None and front.AsInteger() != 1:
                 out.append(u"%s isn't drawn in front. Select it and tick %s in its Properties." % (name, FRONT))
+            want, levels = n.get("detail") or list(LEVELS), part.get_Parameter(DB.BuiltInParameter.GEOM_VISIBILITY_PARAM)
+            now = [l for l in (u"coarse", u"medium", u"fine") if levels.AsInteger() & LEVELS[l]] if levels is not None else want
+            if sorted(now) != sorted(want):
+                out.append(u"%s shows at %s. Select it, click Edit next to Visibility/Graphics Overrides and tick only %s." % (
+                    name, u", ".join(now) or u"no detail level", u" and ".join(want)))
         return out
 
     def lost(self):
@@ -2574,13 +2672,14 @@ class Build(object):
                 finally:
                     trial.RollBack()
         for n, part in [x for x in self.in_order(self.nested, "nested") if x[0].get("swap")]:
-            try:                                     # nice to know: the tests don't lean on it
+            try:                                     # nice to know: Revit said "nothing" for three tied parts (2026-12-26), so only a real swap shows it
                 p = self.fm.GetAssociatedFamilyParameter(part.get_Parameter(DB.BuiltInParameter.ELEM_TYPE_PARAM))
                 says = u"nothing" if p is None else p.Definition.Name
             except Exception as ex:
                 says = first_line(ex)
-            self.learned.append({"settles": u"whether a script can see that a part was tied by hand", "expected": n["swap"],
-                                 "asked": u"what the type of %s is tied to, according to Revit" % n["name"], "answer": says})
+            self.learned.append({"settles": u"whether a script can see that a part was tied by hand", "expected": None,
+                                 "asked": u"what the type of %s is tied to, according to Revit. It may say nothing for a part that is tied, and the tests show the "
+                                          u"real swap" % n["name"], "answer": says})
         return out
 
     def check_open(self, gone, rest):
@@ -2711,8 +2810,8 @@ def is_2d(family):
 
 def ways_in(doc, symbol, spot, view, on, level):
     """[(words, call)]: every way a script has to put a loaded 2D family in a view of a 3D family. Revit refused the first on
-    2026-12-26 ("its FamilyPlacementType is not ViewBased"), and by hand it offers Place on Face and Place on Work Plane there. Its own
-    words about each way are kept. on = the plane or level that
+    2026-12-26 ("its FamilyPlacementType is not ViewBased"): there a detail item is WorkPlaneBased. It took the second, and the fourth. The
+    third and sixth came out mirrored, the last two lay on the floor. Its own words about each way are kept. on = the plane or level that
     the view looks at."""
     make, right, plain = doc.FamilyCreate, view.RightDirection, DB.Structure.StructuralType.NonStructural
     facing = lambda: DB.SketchPlane.Create(doc, DB.Plane.CreateByOriginAndBasis(spot, right, view.UpDirection))

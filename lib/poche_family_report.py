@@ -165,7 +165,8 @@ def count_made(made):
     return u", ".join(u"%d %s" % (seen[w], w) for w in order)
 
 
-LOCK_HOW = u"In this family, click Create > Family Types. Tick the box in the Lock column beside each of these, then click OK."
+LOCK_HOW = u"In this family, click Create > Family Types. Tick the box in the Lock column beside each of these, then click OK. Leave the others open."
+NONE_TO_LOCK = u"Nothing to lock in Family Types: every size here starts at a plane that stays put."
 NOT_YET = u"Don't tick Lock beside any parameter yet. This family isn't ready."
 
 
@@ -173,6 +174,11 @@ def to_tick(r):
     """[(group, names)] of the parameters whose Lock box in Family Types is ticked by hand. Only after every test passed, or
     when a look at a few sizes is all that is left."""
     return [(g["group"], g["names"]) for g in r.get("to_lock") or []] if r["result"] == PASSED or r.get("look") else []
+
+
+def none_to_tick(r):
+    """True for a family that is ready and has no such parameter."""
+    return not r.get("to_lock") and (r["result"] == PASSED or bool(r.get("look")))
 
 
 def as_text(r):
@@ -213,6 +219,8 @@ def all_lines(r):
                 LOCK_HOW] + [u"- %s: %s" % (g, u", ".join(names)) for g, names in to_tick(r)]
     elif r.get("to_lock") and r["where"] == u"revit":
         out.append(NOT_YET)
+    elif none_to_tick(r):
+        out.append(NONE_TO_LOCK)
     if b:
         out += [u"", u"WHERE IT BROKE"]
         out.append(u"Step %s of %s, %s" % (b["step_number"], b["steps"], b["step"]) if b["step_number"] else u"Before step 1")

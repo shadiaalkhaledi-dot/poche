@@ -208,12 +208,40 @@ def values(recipe, family, type_name=None):
 
 
 def to_lock(family):
-    """[(group, [names])] of the sizes a person ticks under Lock in Revit's Family Types, so that dragging a plane can't
-    change them. Sizes that are typed and label a dimension: Revit greys out the ones with a formula, and the others have
-    no dimension to hold. A script can't set that tick (FamilyManager.SetParameterLocked refuses these categories)."""
-    labels, out = set(p.get("size") or p.get("distance") for p in family["planes"]), []
+    """[(group, [names])] of the sizes a person ticks under Lock in Revit's Family Types: the typed ones measured from a
+    plane that another size moves. Dragging that other plane then can't change them. A size from a pinned plane stays free,
+    and Revit greys out the ones with a formula. A script can't set that tick (FamilyManager.SetParameterLocked refuses
+    these categories)."""
+    params, where = dict((p["name"], p) for p in family["parameters"]), {}       # where = plane: (planes it hangs on, its size)
+    dims = []
+    for p in family["planes"]:
+        size = p.get("size") or p.get("distance")
+        start = p["midway_between"] if "midway_between" in p else [p.get("from") or p.get("centred_on")]
+        for name in p["pair"] if "pair" in p else [p.get("name") or p.get("template_plane")]:
+            where[name] = start, size
+        if size:
+            dims.append((size, start))
+    labels = set(size for size, _ in dims)
+    typed = lambda n: n in params and params[n]["kind"] in ("length", "angle") and params[n].get("formula") is None and not params[n].get("locked")
+
+    def behind(size, seen=()):
+        """the typed sizes on a dimension that a size comes from, itself or through its formula."""
+        if size in seen or size not in params:
+            return set()
+        if typed(size):
+            return set([size]) & labels
+        return set(n for word in reads(params[size].get("formula") or u"", list(params)) for n in behind(word, seen + (size,)))
+
+    def movers(plane, seen=()):
+        if plane not in where or plane in seen:
+            return set()
+        start, size = where[plane]
+        return behind(size).union(*[movers(n, seen + (plane,)) for n in start])
+
+    held = set(size for size, start in dims if typed(size) and any(movers(n) - set([size]) for n in start))
+    out = []
     for p in family["parameters"]:
-        if p["name"] in labels and p["kind"] in ("length", "angle") and p.get("formula") is None and not p.get("locked"):
+        if p["name"] in held:
             if p["group"] not in [g for g, _ in out]:
                 out.append((p["group"], []))
             [names for g, names in out if g == p["group"]][0].append(p["name"])
@@ -292,7 +320,8 @@ def outline(solid, sizes=None):
     """a box or an extrusion as one shape:
     {"along", "between", "flat": the two other axes,
      "loops": [{"hole": 0 for the outside or the number of the hole,
-                "corners": [{"at": [plane, plane], "offset": [mm, mm], "loose", "arc": None or (radius in mm, centre)}],
+                "corners": [{"at": [plane, plane], "offset": [mm, mm], "loose", "arc": None or (radius in mm, centre). An arc
+                             round a point has no radius of its own: (None, (plane, plane))}],
                 "sides": [{"id": lock id, "plane": plane or None, "held_by", "k": the flat axis it sits across}],
                 "circle": None or the radius in mm}]}. A circle has no corners, and its two "sides" are its centre.
     sizes = the recipe's sizes. Without them an arc has no radius."""
@@ -316,10 +345,14 @@ def outline(solid, sizes=None):
             continue
         corners = []
         for c in profile:
-            arc = c.get("arc")
+            arc, about = c.get("arc"), (c.get("arc") or {}).get("about")
+            if about:
+                arc = None, tuple(about[a.lower()] for a in flat)
+            elif arc:
+                arc = sizes[arc["radius"]]["value"] if sizes else None, arc["centre"]
             corners.append({"at": [c[a.lower()] for a in flat], "offset": c.get("offset") or [0, 0],
                             "loose": bool(c.get("unlocked")),
-                            "arc": arc and (sizes[arc["radius"]]["value"] if sizes else None, arc["centre"])})
+                            "arc": arc})
         sides = []
         for i, c in enumerate(corners):
             d = corners[(i + 1) % len(corners)]
@@ -363,6 +396,31 @@ def corner_points(loop, at):
 def centre(loop, at):
     """the centre of a round loop in mm, on the two flat axes."""
     return [at[side["plane"]][1] for side in loop["sides"]]
+
+
+def about(arc):
+    """the two planes that cross at the centre of an arc round a point, or None for an arc with a fixed radius."""
+    return arc[1] if arc and isinstance(arc[1], tuple) else None
+
+
+def round_point(c, a, b, name):
+    """(the point half way along the arc from a to b round the point c, the short way, and its radius)."""
+    far = [math.sqrt((p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2) for p in (a, b)]
+    way = [a[i] + b[i] - 2.0 * c[i] for i in (0, 1)]
+    long = math.sqrt(way[0] ** 2 + way[1] ** 2)
+    if abs(far[0] - far[1]) > 0.01 or long < 0.01:
+        raise RecipeError(u"The ends of the arc '%s' are %.3f and %.3f mm from its centre. They should be equally far, and "
+                          u"less than half a circle apart." % (name, far[0], far[1]))
+    return [c[i] + way[i] / long * far[0] for i in (0, 1)], far[0]
+
+
+def side_middle(loop, i, flat, at):
+    """the point half way along the arc that is one side of a loop, in mm."""
+    points, arc = corner_points(loop, at), loop["corners"][i]["arc"]
+    a, b = points[i], points[(i + 1) % len(points)]
+    if about(arc):
+        return round_point([at[p][1] for p in about(arc)], a, b, loop["sides"][i]["id"])[0]
+    return arc_middle(a, b, arc, flat)
 
 
 def arc_middle(a, b, arc, flat):
@@ -409,7 +467,7 @@ def reach(shape, at):
     for i, c in enumerate(loop["corners"]):
         if c["arc"]:
             a, b = points[i], points[(i + 1) % len(points)]
-            every += arc_reach(a, arc_middle(a, b, c["arc"], shape["flat"]), b)
+            every += arc_reach(a, side_middle(loop, i, shape["flat"], at), b)
     return [[min(p[k] for p in every), max(p[k] for p in every)] for k in (0, 1)]
 
 
@@ -449,8 +507,10 @@ def locks(family):
     for f in family.get("fills", []):
         shape = region(f)
         for loop in shape["loops"]:
-            for side in loop["sides"]:
+            for i, side in enumerate(loop["sides"]):
                 add(side["id"], side["plane"], side["held_by"], side["plane"] and shape["flat"][side["k"]])
+                for axis, plane in zip(shape["flat"], loop["corners"] and about(loop["corners"][i]["arc"]) or ()):
+                    add(u"%s centre %s" % (side["id"], axis), plane, u"centre", axis)
     for n in family.get("nested", []):
         if n.get("on"):                              # a 2D part lies in a view of its 3D family. The view holds it there, not a lock
             add(n["name"] + u"/on", n["on"], u"sketch_plane", [a for a in AXES if a not in [h["axis"] for h in n["holds"]]][0])
@@ -502,14 +562,8 @@ def line_shape(line, at, sizes):
         return {"ends": [], "middle": None, "centre": spot(line["circle"]["centre"]), "radius": sizes[line["circle"]["radius"]]["value"]}
     ends, arc = [spot(line["from"]), spot(line["to"])], line.get("arc")
     if arc and arc.get("about"):                     # round a point that sits on two planes, the short way
-        c = spot(arc["about"])
-        far = [math.sqrt((p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2) for p in ends]
-        way = [ends[0][i] + ends[1][i] - 2.0 * c[i] for i in (0, 1)]
-        long = math.sqrt(way[0] ** 2 + way[1] ** 2)
-        if abs(far[0] - far[1]) > 0.01 or long < 0.01:
-            raise RecipeError(u"The ends of the arc '%s' are %.3f and %.3f mm from its centre. They should be equally far, and "
-                              u"less than half a circle apart." % (line["name"], far[0], far[1]))
-        return {"ends": ends, "middle": [c[i] + way[i] / long * far[0] for i in (0, 1)], "centre": None, "radius": far[0]}
+        middle, radius = round_point(spot(arc["about"]), ends[0], ends[1], line["name"])
+        return {"ends": ends, "middle": middle, "centre": None, "radius": radius}
     radius = sizes[arc["radius"]]["value"] if arc else None
     return {"ends": ends, "middle": arc and arc_middle(ends[0], ends[1], (radius, arc["centre"]), both),
             "centre": None, "radius": radius}

@@ -3,6 +3,7 @@
 Error texts are Revit's own words only where a real run showed them. The rest are ours.
 
 edits=True means Revit needs an open transaction for it (that part is from the reference)."""
+import copy
 import math
 import os
 import sys
@@ -31,6 +32,7 @@ CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
 SKETCHED = ("ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
+            "DetailArc": {"ARC_CENTER_MARK": "Integer"},
             "Family": {"FAMILY_WORK_PLANE_BASED": "Integer", "FAMILY_ALWAYS_VERTICAL": "Integer",
                        "FAMILY_SHARED": "Integer", "FAMILY_ALLOW_CUT_WITH_VOIDS": "Integer"},
             "FamilyInstance": {"IS_VISIBLE_PARAM": "Integer", "GEOM_VISIBILITY_PARAM": "Integer", "ELEM_TYPE_PARAM": "ElementId",
@@ -603,11 +605,12 @@ def _(sim, e, key):
 @rule("call", "Element.LookupParameter", label="reference")
 def _(sim, e, name):
     rec = sim.rec(e)
+    if name == "Subcategory" and rec.cls in ("DetailLine", "DetailArc"):
+        return None                                  # nobody has read it on a line in a fill's sketch yet
     if rec.cls not in ("FamilyInstance", "FamilySymbol"):
         raise NotKnown("LookupParameter on a %s" % rec.cls, "Use get_Parameter with a built-in name")
     on_type = rec.cls == "FamilySymbol"
     if name == "Draw in Foreground" and not on_type:
-        sim.note("whether a placed 2D part has Draw in Foreground, and under that name", "The trial with a 2D part in a 3D family shows it")
         return sim.make("Parameter", _eid=rec.id, _key=("setting", "FOREGROUND"), _text=name) if known_front(sim, rec) else None
     p = (sim.state.elements[rec.family] if on_type else rec).nested.param_named(name)
     if p is None or p.instance == on_type:           # a type size sits on the symbol, not on the placed part
@@ -651,7 +654,7 @@ def setting(sim, p):
         return rec, kind, int(rec.origin)
     if name in ("ELEM_TYPE_PARAM", "ELEM_FAMILY_AND_TYPE_PARAM"):
         return rec, kind, rec.type
-    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1}.get(rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
+    return rec, kind, rec.settings.get(name, {"IS_VISIBLE_PARAM": 1, "GEOM_VISIBILITY_PARAM": {"FilledRegion": 0, "DetailCurve": -1, "2D part": 57344}.get("2D part" if hasattr(rec, "frame") else rec.cls, 57406)}.get(name, {"ElementId": -1, "Double": 0.0}.get(kind, 0)))
 
 
 def reads(want):
@@ -701,11 +704,14 @@ def _(sim, p, v):
         set_is_reference(sim, rec, v)
     else:
         if p._key[1] == "GEOM_VISIBILITY_PARAM":
-            sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
-                     "Autodesk's Building Coder says so for detail lines. The build report shows it")
+            if not hasattr(rec, "frame"):            # a 2D part in a 3D family took it on 2026-12-26
+                sim.note("whether the detail levels of a 2D line or a nested part can be set through the number behind them",
+                         "Autodesk's Building Coder says so for detail lines. The build report shows it")
             # seen in Revit 2025: -8193 became this number, all three levels on. all_ticked: a test lets the first number, or every one, do that
             if v < 0 or sim.all_ticked == "always" or (sim.all_ticked == "first" and "GEOM_VISIBILITY_PARAM" not in rec.settings):
                 v = 57406
+            elif rec.cls == "FamilyInstance" and hasattr(rec, "frame"):      # 32768 read 32770, and 49152 read 49154
+                v |= 2
         rec.settings[p._key[1]] = v._id if kind == "ElementId" else v
     sim.state.stale = True
     return True
@@ -960,14 +966,15 @@ def _(sim, o, view, a, b):
                  "The first build of a family without nested parts asks Revit")
         centre, plane = refs if refs[0][0] == "centre" else (refs[1], refs[0])
         other = M.where(sim.state, plane)
-        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2])[other[0]])] if other else [None, None]
+        at = [other, (other[0], M.centre_now(sim.state.elements[centre[1]], centre[2], sim.state)[other[0]])] if other else [None, None]
     else:
         at = [M.where(sim.state, r) for r in refs]
     if None in at:
         raise NotKnown("a lock on something slanted or curved")
     drawn = [sim.state.elements[r[1]] for r in refs if sim.state.elements[r[1]].cls == "SymbolicCurve"]
     if drawn:
-        sim.note("whether a symbolic line in a 3D family can be locked to planes from a script", "The first 3D family with one shows it")
+        if getattr(drawn[0], "mid", None) is not None:                          # a straight one took it on 2026-12-26
+            sim.note("whether a bent symbolic line in a 3D family can be locked to planes from a script", "The first 3D family with one shows it")
         if abs(M.dot(sim.rec(view).n, drawn[0].view_n)) < 0.999:
             sim.fail("ArgumentException", "The line doesn't show in this view.")
     if at[0][0] != at[1][0] or abs(at[0][1] - at[1][1]) > 1e-6:
@@ -1066,6 +1073,10 @@ def _(sim, e):
         if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")):
             return None
         return sim.make("Reference", _ref=("centre", rec.id, None))
+    if rec.cls == "DetailArc":                       # one side of a fill
+        sim.note("whether an arc in a fill's sketch gives its centre to a script, and whether a lock there holds",
+                 "The first fill with an arc round a point shows it")
+        return None if sim.no_centre and not (sim.no_centre == "mark" and rec.settings.get("ARC_CENTER_MARK")) else sim.make("Reference", _ref=("centre", rec.id, None))
     if rec.cls != "ModelArc":
         raise NotKnown("the centre of a %s" % rec.cls)
     sim.note("whether a circle in a sketch gives its centre to a script, and whether Center Mark Visible has to be on",
@@ -1166,6 +1177,10 @@ def _(sim, e, style):
         sim.note("whether one side of a fill can have its own line style", "The first fill with one shows it. Look at the side")
         if sim.one_outline:
             sim.fail("InvalidOperationException", "No.")
+        if style._id not in [i._id for i in offered(sim)]:
+            return                                   # Revit raised nothing, and the outline stayed <Thin Lines> (2026-12-28)
+    if sim.silent_lines:
+        return
     sim.rec(e).style = style._id
 
 
@@ -1196,7 +1211,8 @@ def new_region(sim, tid, view, loops):
     rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
     for k, loop in enumerate(rec.loops):
         for i, mid in enumerate(loop["mid"]):
-            line = sim.state.add(Rec("DetailLine" if mid is None else "DetailArc", owner=rec.id, loop=k, side=i, settings={}))
+            line = sim.state.add(Rec("DetailLine" if mid is None else "DetailArc", owner=rec.id, loop=k, side=i, settings={},
+                                     style=[r.id for r in sim.state.all("GraphicsStyle") if r.name == "<Thin Lines>"][0]))
             sim.state.elements[rec.sketch].arcs.append(line.id)
     return out
 
@@ -1215,15 +1231,26 @@ def _(sim, r):
 
 @rule("call", "FilledRegion.GetValidLineStyleIdsForFilledRegion", label="reference")
 def _(sim, o, doc):
-    """an empty template offers its own lines and Revit's invisible ones."""
-    return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and not (
+    return offered(sim)
+
+
+def offered(sim):
+    """the names under Lines, and Revit's invisible ones. Not the family's own subcategories (seen on 2026-12-28)."""
+    under = lambda r: sim.state.categories[r.category].parent
+    return [sim.eid(r.id) for r in sim.state.all("GraphicsStyle") if r.kind == "Projection" and (
+        r.name == "<Invisible lines>" or under(r) and sim.state.categories[under(r)].builtin == "OST_Lines") and not (
         sim.no_invisible and r.name == "<Invisible lines>" or r.name == sim.not_offered)]
+
+
+rule("call", "CurveElement.GetLineStyleIds", label="reference")(lambda sim, e: offered(sim))
 
 
 @rule("call", "FilledRegion.SetLineStyleId", label="reference", edits=True)
 def _(sim, r, i):
-    if sim.state.elements[i._id].cls != "GraphicsStyle":
+    if i._id not in [k._id for k in offered(sim)]:
         sim.fail("ArgumentException", "lineStyleId is not a valid line style Id for a filled region.")
+    if sim.silent_lines:
+        return
     rec = sim.rec(r)
     rec.style = i._id
     for line in fill_lines(sim, rec.id):
@@ -1419,6 +1446,11 @@ def _(sim, o, key):
         if r.parent is None and key in (r.name, r.builtin) or str(key) == r.builtin:
             return category(sim, k)
     raise NotKnown("the category %s" % key)
+
+
+@rule("call", "Category.GetCategory", label="reference")
+def _(sim, o, doc, key):
+    return next((category(sim, k) for k, r in sim.state.categories.items() if str(key).split(".")[-1] == r.builtin), None)
 
 
 @rule("call", "Categories.NewSubcategory", label="reference", edits=True)
@@ -1734,10 +1766,19 @@ def _(sim, fm, p, v):
         sim.fail("ArgumentException", "The value is the wrong kind for this parameter.")
     if q.kind == "yesno" and v not in (0, 1):
         sim.fail("ArgumentOutOfRangeException", "The value is out of range.")
-    sim.state.values[sim.state.current][q.id] = v
+    now = sim.state.values[sim.state.current]
+    was = now.get(q.id)
+    now[q.id] = v
     sim.state.unset.discard(q.id)
     sim.state.stale = True
     recalculate(sim)
+    if sim.each_set and was is not None:
+        try:
+            M.regenerate(copy.deepcopy(sim.state), sim.note)
+        except M.SizeError as ex:
+            now[q.id] = was
+            recalculate(sim)
+            sim.fail("InvalidOperationException", str(ex), "a size that breaks")
 
 
 def recalculate(sim):
@@ -1897,6 +1938,8 @@ def _(sim, fm, p, f):
 
 @rule("call", "FamilyManager.GetAssociatedFamilyParameter", label="reference")
 def _(sim, fm, p):
+    if p._key == ("setting", "ELEM_TYPE_PARAM"):     # Revit gave nothing for three parts that a person had tied (2026-12-26)
+        return None
     pid = sim.state.assoc.get((p._eid, p._key))
     return pid and sim.make("FamilyParameter", _id=pid)
 
@@ -1919,10 +1962,9 @@ rule("get", "Family.FamilyPlacementType", label="reference")(
 
 
 def placement_type(sim, fam):
-    """in a 3D family Revit said that a detail item is not ViewBased (2026-12-26). It hasn't said yet what it is."""
+    """in a 3D family a detail item is WorkPlaneBased. Read in Revit on 2026-12-26."""
     if not fam.nested.flat or sim.state.flat:
         return sim.value("FamilyPlacementType", "ViewBased" if fam.nested.flat else "OneLevelBased")
-    sim.note("which placement type a detail item has in a 3D family", "Revit's own report says it after the next build with a 2D part")
     return sim.value("FamilyPlacementType", "ViewBased" if "view" in sim.flat_ways else "WorkPlaneBased")
 
 
@@ -1957,8 +1999,7 @@ def _(sim, o, point, symbol, where, *more):
 
 
 def flat_in_3d(sim, first, *more):
-    """a 2D part in a 3D family. Revit refused the view with these words on 2026-12-26. Which other way it takes nobody knows yet:
-    sim.flat_ways says which ones it takes here."""
+    """a 2D part in a 3D family, as Revit did it on 2026-12-26, with its own words for the refusals. sim.flat_ways = the ways it takes."""
     if first._sim_type == "Reference":               # (reference, point, direction, symbol)
         point, right, symbol = more
         way, n = "face", sim.state.elements[first._ref[1]]
@@ -1979,10 +2020,9 @@ def flat_in_3d(sim, first, *more):
     if way not in sim.flat_ways:
         sim.fail("ArgumentException", {
             "view": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not ViewBased.",
+            "own face": "Failed to create family instance on face.",
             "face": "Family cannot be placed as hosted on an input face reference, because its FamilyPlacementType is not WorkPlaneBased."}.get(
-                way.split(" ")[-1], "The family symbol can't be placed this way."))
-    sim.note("whether a 2D part can be placed and locked in a view of a 3D family", "By hand Revit offers a face or a work plane for it "
-             "(2026-12-26). The first build with a 2D part in a 3D family shows whether a script can")
+                way, "The family symbol can't be placed this way."))
     fam = sim.state.elements[s.family]
     inner = fam.nested.copy()
     inner.current = s.type_id
@@ -2028,9 +2068,9 @@ def _(sim, i):
     return None
 
 
-def place_by_hand(state, family, points, turned=False, lock=True, type_name=None):
+def place_by_hand(state, family, points, lock=True, type_name=None, levels=None):
     """what a person does with Annotate > Detail Component and Align in the view from the left. points = [(point in mm, the names of the two planes)].
-    lock = with both padlocks closed."""
+    lock = with both padlocks closed. levels = the number behind its Visibility Settings."""
     fam = [f for f in state.all("Family") if f.name == family][0]
     s = [s for s in state.all("FamilySymbol") if s.family == fam.id and type_name in (None, s.name)][0]
     planes = dict((p.name, p) for p in state.all("ReferencePlane"))
@@ -2038,6 +2078,8 @@ def place_by_hand(state, family, points, turned=False, lock=True, type_name=None
         inner = fam.nested.copy()
         inner.current = s.type_id
         rec = Rec("FamilyInstance", name=s.name, point=[v / 304.8 for v in point], type=s.id, nested=inner, settings={"FOREGROUND": 1}, visibility=None)
+        if levels is not None:
+            rec.settings["GEOM_VISIBILITY_PARAM"] = levels
         rec.frame = ((1, -1), (2, 1), (0, -1))
         state.add(rec).fresh = False
         for kind, name in ((1, across), (4, up)):
@@ -2158,6 +2200,7 @@ def new_state(template):
     for sub in template["subcategories"]:
         add_category(s, sub["name"], s.family_category, None, sub["pens"], sub["color"], patterns.get(sub["pattern"], -3000010))
     lines = add_category(s, "Lines", None, "OST_Lines")
+    s.add(Rec("GraphicsStyle", name="<Thin Lines>", kind="Projection", category=add_category(s, "<Thin Lines>", lines)))
     s.add(Rec("GraphicsStyle", name="<Invisible lines>", kind="Projection",
               category=add_category(s, "<Invisible lines>", None, "OST_InvisibleLines")))
     for f in template["fill_patterns"]:

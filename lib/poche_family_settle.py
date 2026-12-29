@@ -437,7 +437,8 @@ def settings(doc, part, told):
             now, every = levels.AsInteger(), sum(LEVELS.values())
             told(u"its detail levels to begin with (Revit's number is %d)" % now, u"all three on", u"all three on" if now & every == every else now)
             for number, reads in switch_levels(doc, levels, LEVELS[u"fine"]):
-                told(u"its detail levels, set to %d for Fine only, read" % number, number, reads)
+                told(u"its detail levels, set to %d for Fine only (Revit made it %d)" % (number, reads), u"fine", u" and ".join(
+                    l for l in (u"coarse", u"medium", u"fine") if reads & LEVELS[l]) or u"none")
     with asking(told, u"can its Visible setting follow a parameter"):
         shown = part.get_Parameter(DB.BuiltInParameter.IS_VISIBLE_PARAM)
         told(u"can its Visible setting follow a parameter", u"yes", u"it has none" if shown is None else
