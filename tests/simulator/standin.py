@@ -322,6 +322,7 @@ class Sim(object):
         self.mirrored_ways = ()             # the ways, "view" too, in which it comes out mirrored in a 2D family
         self.turned_2d = False              # True = it starts a quarter turn off
         self.stays_in_plan = False          # True = a solid's visibility in a view can't be changed
+        self.vanishes = None                # vanishes(state, element) = True for what a plan doesn't show, see behaviours.shows
         self.no_mirror = False              # True = Revit doesn't mirror a placed part
         self.can_flip = False               # True = a placed part's hand can be flipped
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
