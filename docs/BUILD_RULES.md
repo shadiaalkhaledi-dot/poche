@@ -23,6 +23,7 @@ The rules marked **tested** are enforced by `tests/test_scripts.py`: a tool that
 
 - Check every API call against `sources\` (dll2llm Revit API 25.5) and list them in the script header with the file each was checked in.
 - Changes to the model: a preview first, then **one** transaction, one undo step. Roll back on any error and say "Nothing was changed".
+- Never call `script.exit()` after a commit: pyRevit then answers Revit with Cancelled, and Revit takes back everything the click did, also what was committed. Let the script run to its end (the plan swing, 29 Dec 2026).
 - Read-only tools never open a transaction (Sheet Clash Quick Check, Survey, Check Rooms).
 - Link documents are read-only. Key anything from a link by model identity + `UniqueId`.
 - Name models after their central file, never the local copy (its title ends in the user's name).

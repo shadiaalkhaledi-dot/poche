@@ -66,7 +66,10 @@ try:
     class Leave(Exception):
         """script.exit() inside pyRevit"""
 
+    left_early = []
+
     def leave():
+        left_early.append(True)
         raise Leave()
     CALLS, TEMPLATES = simulate.data()
 
@@ -105,11 +108,19 @@ try:
             window(title, message, **k)
             return left.pop(0)
         page, reports, opened = [], [], []
-        os.startfile = opened.append                 # Windows only
+
+        def startfile(path):                         # Windows only
+            opened.append(path)
+            if stay.get("no_folder"):
+                raise OSError("no such folder")
+        os.startfile = startfile
         sim = stay.get("sim") or hosts.new_sim(CALLS, TEMPLATES[template], "pyrevit", families)
         stay["sim"] = sim
         if prepare:
             prepare(sim)
+        before = sorted(sim.state.elements)
+        stay.pop("opened", None)
+        del left_early[:]
         fake = hosts.Plain
 
         def on_screen(path):
@@ -138,6 +149,8 @@ try:
         if result.error and not isinstance(result.error, Leave) and not page:      # a page = the button reached its end
             raise result.error
         assert not left, "these answers were never asked for: %s" % left
+        if left_early and "opened" not in stay:      # pyRevit answers Cancelled, so Revit takes it all back
+            assert sorted(sim.state.elements) == before, "it changed the open family, then left with script.exit(): Revit undoes it"
         if "shared" in answers:                      # that page has no report
             return shown, "".join(page), [], sim.state
         saved = os.path.join(home, "exchange", "families", "reports")
@@ -286,15 +299,18 @@ try:
     # a door leaf with its plan swing loaded: the button offers to place it, and asks which end the hinge is at
     import leaves
 
-    def in_a_leaf(answers, state=None):
+    def in_a_leaf(answers, state=None, stay=None):
         def prepare(sim):
             sim.state = state or leaves.leaf(TEMPLATES)
-        return press(answers, prepare=prepare)
+        return press(answers, prepare=prepare, stay=stay)
     shown, page, files, state = in_a_leaf(["swing", "end", "hide"])
     assert [s[0] for s in shown][:3] == ["Build a family", "Where is the hinge?", "Place the swing in Family1?"] and shown[0][3][0][1] == "Place the plan swing", shown
     assert "Edge_Far" in shown[2][1] and "Door Leaf, now 1000" in shown[2][1] and "it followed every test" in page and len(files) == 2 and files[0].startswith("Plan swing in Family1 revit "), (shown, files)
     assert len([i for i in state.all("FamilyInstance") if i.nested.flat]) == 1
     assert not [n for n in files if not n.endswith((".txt", ".json"))], files
+    # the folder doesn't open: said, and the swing stays
+    shown, page, files, kept = in_a_leaf(["swing", "end", "hide"], stay={"no_folder": True})
+    assert shown[-1][0] == "The folder didn't open" and [i for i in kept.all("FamilyInstance") if i.nested.flat], shown[-1]
     shown, page, files, state = in_a_leaf(["swing", True], state=state)
     assert shown[-1][0] == "The swing is in already" and "says that the plan shows the swing" in page and files[0].startswith("Plan swing check in Family1 revit "), (shown[-1], files)
     shown, page, files, state = in_a_leaf(["swing", False], state=state)
