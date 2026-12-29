@@ -192,14 +192,14 @@ odd = copy.deepcopy(recipe)
 odd["families"][1]["parameters"][6]["formula"] = "Show Brackets = Show Arms"
 breaks_with("", odd)
 odd = copy.deepcopy(recipe)
-odd["families"][1]["category"] = "Doors"
+odd["families"][1]["category"] = "Casework"
 odd_standards = copy.deepcopy(standards)
 call_list, templates = simulate.data()
 import hosts
 sim = hosts.new_sim(call_list, templates["Generic Models"], "pyrevit", [(bracket["name"], finished)])
 result = hosts.run_script(build_family.LAUNCH, sim, [build_family.LIB], {
     "DOC": sim.document, "RECIPE": odd, "STANDARDS": standards, "NAME": panel["name"], "WHEN": ""})
-assert "This recipe needs 'Doors'" in result.out["break"]["error"]
+assert "This recipe needs 'Casework'" in result.out["break"]["error"], result.out["break"]
 assert not sim.state.param_named("Panel Height") and not sim.open, "the build was not undone"
 print("WRONG STARTS PASSED")
 
@@ -372,6 +372,68 @@ wide = [c["numbers"] for c in r["cases"] if c["name"].endswith("Plate Width max"
 assert wide["corner:Cap:2:x"] - 30 == wide["plane:Plate_Right"] - n["plane:Plate_Right"] > 0 and wide["corner:Cap:2:y"] == n["corner:Cap:2:y"], wide
 assert [q for q in r["not_known"] if "that no lock holds moves with" in q["what"]], r["not_known"]
 print("HOLLOW AND ARC PASSED")
+
+# ---- 5b0. a door part starts in Metric Generic Model.rft: the engine switches the category itself, or names the step
+to_doors = json.loads(json.dumps(recipe).replace('"Generic Models"', '"Doors"'))
+switching = json.loads(json.dumps(standards).replace('"Generic Models"', '"Doors"'))
+switching["templates"]["Metric Generic Model.rft"].update(category="Generic Models", category_by_hand=["Doors"])
+
+
+def still_generic(sim, **how):
+    import behaviours
+    sim.state = behaviours.new_state(build_family.simulate.data()[1]["Generic Models"])
+    sim.__dict__.update(how)
+by_a_person = build_family.build(to_doors, switching, bracket["name"])[0]
+by_itself, state = build_family.build(to_doors, switching, bracket["name"], prepare=still_generic)
+assert fine(by_a_person) and fine(by_itself) and [c["numbers"] for c in by_itself["cases"]] == [c["numbers"] for c in by_a_person["cases"]], report.as_text(by_itself)
+assert state.kind == "Doors" and state.categories[state.family_category].name == "Doors" and "Category, was Generic Models" in [l["what"] for l in by_itself["log"]]
+for how, words in (({"category_switches": ()}, "not appropriate"), ({"category_stays": True}, "the category stayed 'Generic Models'")):
+    r, state = build_family.build(to_doors, switching, bracket["name"], prepare=lambda sim: still_generic(sim, **how))
+    assert r["break"] and words in r["break"]["error"] and "Change it by hand in Create > Family Category" in r["break"]["error"], r["break"]
+    assert state.kind == "Generic Models" and not state.all("Extrusion")
+not_allowed = copy.deepcopy(switching)               # only where the standards allow it
+not_allowed["templates"]["Metric Generic Model.rft"]["category_by_hand"] = []
+r = build_family.build(to_doors, not_allowed, bracket["name"], prepare=still_generic)[0]
+assert "This recipe needs 'Doors'" in r["break"]["error"] and "by hand" not in r["break"]["error"], r["break"]
+print("CATEGORY PASSED (switched by the engine, or named as a step)")
+
+# ---- 5b1. every reference plane gets the subcategory of its type, and a refusal costs nothing
+def typed(r, kind):
+    return [p["plane"] for p in r["plane_types"] if p["type"] == kind and p["read"] == p["wanted"] == "Sample " + kind.capitalize()]
+
+
+of_types = copy.deepcopy(recipe)
+of_types["families"][0]["planes"][-1]["type"] = "cut"
+cut_name = (of_types["families"][0]["planes"][-1].get("pair") or [of_types["families"][0]["planes"][-1]["name"]])
+r, state = build_family.build(of_types, standards, bracket["name"])
+assert fine(r) and typed(r, "cut") == cut_name and typed(r, "pinned") == ["Center (Left/Right)", "Center (Front/Back)"], report.as_text(r)
+assert len(r["plane_types"]) == len(state.all("ReferencePlane")) and all("CLINE_SUBCATEGORY" in p.settings for p in state.all("ReferencePlane"))
+colours = dict((c.name, c.color) for c in state.categories.values() if c.name.startswith("Sample "))
+assert tuple(colours["Sample Cut"]) == (230, 120, 0) and "Sample Curve" not in colours, colours
+r = build_family.build(recipe, standards, panel["name"], ((bracket["name"], state),))[0]
+assert typed(r, "part") == ["Bracket 1_Centre", "Bracket 2_Centre"], r["plane_types"]
+
+
+def no_type(sim):
+    sim.deny = lambda m, a: "No." if m == "Parameter.Set" and getattr(a[0], "_id", None) in sim.state.categories else None
+
+
+def no_style(sim):
+    sim.deny = lambda m, a: "No." if m.endswith("NewSubcategory") and a[-1] in ("Sample Pinned", "Sample Size") else None
+usual_run = build_family.build(recipe, standards, bracket["name"])[0]
+for prepare in (no_type, no_style):
+    r = build_family.build(recipe, standards, bracket["name"], prepare=prepare)[0]
+    assert fine(r) and not r["refused"] and not [p for p in r["plane_types"] if p["read"] != "No."], report.as_text(r)
+    assert "Not set to Sample Size: Plate_Left" in report.as_text(r) and [c["numbers"] for c in r["cases"]] == [c["numbers"] for c in usual_run["cases"]]
+bare = copy.deepcopy(standards)
+bare["object_styles"]["reference_planes"]["types"]["size"]["pattern"] = "Sample Dots"
+r = build_family.build(recipe, bare, bracket["name"])[0]
+assert fine(r) and len(typed(r, "size")) == 8 and "no line pattern called 'Sample Dots'" in report.as_text(r), report.as_text(r)
+older = copy.deepcopy(standards)                     # standards without the types: nothing is done or said
+del older["object_styles"]["reference_planes"]
+r = build_family.build(recipe, older, bracket["name"])[0]
+assert r["plane_types"] == [] and "TYPES OF THE REFERENCE" not in report.as_text(r)
+print("TYPES OF PLANES PASSED")
 
 # ---- 5b2. round parts and round holes follow the planes of their centre
 bolted = sample_recipe.bolted()
@@ -1349,6 +1411,42 @@ assert fine(r) and "Plate Height" in off["after swapping to GEN_Second Bracket, 
 r, rows, off = swap_run(both, lambda sim: setattr(sim.state, "swap_loses", "locks"))
 assert fine(r) and off["after swapping to GEN_Second Bracket, locks still there"] == 0
 print("SWAP TRIAL PASSED")
+
+# ---- 6d1. a material set once in the family reaches its parts. No test size changes one, so a lost link has to be looked for
+def materials_reach():
+    folder, loaded = tempfile.mkdtemp(), [(bracket["name"], finished)]
+    links = [(i, l["nested"], l["host"]) for i, n in enumerate(panel["nested"]) for l in n["links"]]
+    said = lambda r: [q["answer"] for q in r["learned"] if "whether a material set" in q["settles"]]
+    both = [{"part": "Bracket %d" % n, "nested": "Metal Finish", "host": "Metal Finish"} for n in (1, 2)]
+    try:
+        r = button_run(recipe, panel["name"], loaded)[0]["report"]
+        assert fine(r) and said(r) == ["2 of 2"] and not r["to_link"], report.as_text(r)
+        r, state = build_family.build(recipe, standards, panel["name"], loaded)
+        assert not state.all("Material"), "the trial's material was left behind"
+
+        def refused(sim):
+            sim.deny = lambda m, a: "No." if m.endswith("AssociateElementParameterToFamilyParameter") and a[0]._key[0] == "nested" else None
+        for how in (refused, lambda sim: setattr(sim, "loose_links", ("Metal Finish",))):
+            done, sim = button_run(recipe, panel["name"], loaded, how, folder)
+            r, silent = done["report"], how is not refused
+            assert r["result"] == "INCOMPLETE" and not [c for c in r["cases"] if c.get("faults")] and [l for l in r["to_link"] if l["host"] == "Metal Finish"] == both
+            assert said(r) == (["0 of 2"] if silent else []) and (not silent or r["to_link"] == both), r["to_link"]
+            sim.deny, sim.loose_links = None, ()
+            behaviours.link_by_hand(sim.state, [l for l in links if l[2] != "Metal Finish"])
+            r = button_run(recipe, panel["name"], (), None, folder, sim)[0]["report"]
+            assert r["to_link"] == both and not r["cases"] and "Metal Finish" in report.as_text(r), report.as_text(r)
+            behaviours.link_by_hand(sim.state, [l for l in links if l[2] == "Metal Finish"])
+            r = button_run(recipe, panel["name"], (), None, folder, sim)[0]["report"]
+            assert not r["to_link"] and r["cases"] and fine(r) and said(r) == ["2 of 2"], report.as_text(r)
+        no_material = lambda sim: setattr(sim, "deny", lambda m, a: "No." if m == "Material.Create" else None)
+        r = button_run(recipe, panel["name"], loaded, no_material)[0]["report"]
+        assert fine(r) and said(r) == ["No."] and not r["to_link"], report.as_text(r)      # it couldn't be tried: said, and nothing more
+    finally:
+        shutil.rmtree(folder)
+    print("MATERIALS REACH THE PARTS PASSED")
+
+
+materials_reach()
 
 # ---- 6d2. a part that swaps: built and tested by the engine, tied by a person, then checked with Revit doing the swapping
 swapping = sample_recipe.swapping()

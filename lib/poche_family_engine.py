@@ -17,13 +17,15 @@ A 2D part in a view of a 3D family is tried in every way that Revit has (ways_in
 built and tested without it. A person places it, and check() tests the family with it.
 
 NOT PROVEN IN REVIT YET. Calls checked against Poché's Revit 2025 reference:
-  Family.FamilyCategory  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
+  Family.FamilyCategory (read and set)  Element.get_Parameter  Element.LookupParameter  Element.Pinned  Parameter.Set / As...
   FamilyManager: NewType RenameCurrentType CurrentType Types AddParameter SetDescription Set SetFormula
     CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter get_Parameter
   Shared parameters: see poche_family_shared.py
   FamilyParameter: Formula IsDeterminedByFormula CanAssignFormula IsReadOnly UserModifiable     Options: ComputeReferences DetailLevel IncludeNonVisibleObjects
   FamilyItemFactory: NewReferencePlane NewDimension NewAlignment NewExtrusion NewFamilyInstance
   Dimension: FamilyLabel AreSegmentsEqual IsLocked     Level.GetPlaneReference  ReferencePlane.GetReference
+  A material passed on to a part: Material.Create, in a trial that is undone
+  A plane's type: BuiltInCategory.OST_CLines  BuiltInParameter.CLINE_SUBCATEGORY
   Categories.NewSubcategory  Category: SetLineWeight GetLineWeight LineColor SetLinePatternId GetCategory
   SketchPlane.Create GetPlane  Extrusion: StartOffset EndOffset  GenericForm: Subcategory SetVisibility
   View.ViewDirection  Element.IsValidObject  Reference(element)  Element.UniqueId  Document.GetElement(text)
@@ -61,7 +63,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"17"
+VERSION = u"18"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -201,6 +203,7 @@ class Build(object):
         self.choices = {}                            # {family type parameter: [(choice, loaded type)]}
         self.choices_read = []                       # what each type has picked, read back: {"parameter", "type", "now", "wanted"}
         self.by_hand = False                         # True once a person has tied the parts, so Revit has to do the swapping
+        self.plane_types = []                        # {"plane", "type", "wanted", "read"}: what Revit calls the plane, or why it refused
         self.learned = []                            # answers from Revit worth keeping, as in poche_family_settle
         self.outline_styles = {}                     # the line names again, under Lines, for the outlines of fills
         self.outlines = []                           # what Revit says of each fill's own outline
@@ -329,9 +332,7 @@ class Build(object):
         self.note(u"Revit's shortest edge", u"", value=doc.Application.ShortCurveTolerance * MM)
         if not doc.IsFamilyDocument:
             raise BuildError(u"The open file is not a family. Open the template '%s' first." % f["template"])
-        cat = doc.OwnerFamily.FamilyCategory
-        if name_of(cat) != f["category"]:
-            raise BuildError(u"The open family is a '%s'. This recipe needs '%s'." % (name_of(cat), f["category"]))
+        self.check_category(name_of(doc.OwnerFamily.FamilyCategory), f["category"])
         found = self.all(DB.ReferencePlane)
         planes = dict((name_of(p), p) for p in found)
         level = self.all(DB.Level)
@@ -371,6 +372,28 @@ class Build(object):
         asked = f.get("settings") or {}
         for key, setting, usual in [s for s in SWITCHES if f["kind"] == "3d" or s[0] in asked]:
             self.set_switch(setting, int(asked.get(key, usual)))
+
+    def check_category(self, now, wanted):
+        """the open family's category. Where the standards allow another one on a template, and the family still has the template's
+        own, it is switched here, as a person does in Family Category and Parameters."""
+        if now == wanted:
+            return
+        about = self.standards["templates"][self.family["template"]]
+        if now != about.get("category") or wanted not in about.get("category_by_hand", []):
+            raise BuildError(u"The open family is a '%s'. This recipe needs '%s'." % (now, wanted))
+        owner = self.doc.OwnerFamily
+        try:
+            owner.FamilyCategory = DB.Category.GetCategory(self.doc, getattr(DB.BuiltInCategory, "OST_" + wanted.replace(u" ", u"")))
+            self.doc.Regenerate()
+            said = None if name_of(owner.FamilyCategory) == wanted else u"it raised no error, and the category stayed '%s'" % name_of(owner.FamilyCategory)
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            said = first_line(ex)
+        if said:
+            raise BuildError(u"This family has to be a '%s', and Revit didn't let Poch\u00e9 change it: %s. Change it by hand in Create > Family Category "
+                             u"and Parameters, then click Build Family again." % (wanted, said))
+        self.note(u"Category, was %s" % now, wanted)
 
     def rename(self, plane, name):
         """one name for the same plane in every template. Without it the build still knows which one it is."""
@@ -889,6 +912,62 @@ class Build(object):
                 self.note(first_line(ex), name)
                 self.learn(u"whether a script can make a line style in a family", u"making %s under Lines" % name, first_line(ex))
 
+    def type_planes(self):
+        """give every reference plane the subcategory and colour of its type, so a person sees what it is for. Nothing hangs on it:
+        what Revit refuses is written down, and never costs the build anything."""
+        styles = (self.standards["object_styles"].get("reference_planes") or {}).get("types")
+        if not styles:
+            return
+        self.start(6, u"the types of the reference planes")
+        made, refused = {}, {}
+        for name, kind in R.plane_types(self.family, self.standards):
+            if kind not in styles or isinstance(self.plane[name], DB.Level):        # a level has no subcategory
+                continue
+            if kind not in made and kind not in refused:
+                try:
+                    self.first_of([(styles[kind]["subcategory"], lambda: made.update({kind: self.plane_style(styles[kind])}))])
+                except BuildError as ex:
+                    made.pop(kind, None)
+                    refused[kind] = first_line(ex).split(u": ", 1)[-1]
+            read = refused.get(kind)
+            if read is None:
+                try:
+                    self.first_of([(u"Subcategory", lambda: self.type_plane(self.plane[name], made[kind]))])
+                    read = styles[kind]["subcategory"]
+                except BuildError as ex:
+                    read = first_line(ex).split(u": ", 1)[-1]
+            self.plane_types.append({"plane": name, "type": kind, "wanted": styles[kind]["subcategory"], "read": read})
+        kept = []
+        for kind in sorted(made):
+            dashes = styles[kind].get("pattern")
+            if dashes and DB.LinePatternElement.GetLinePatternElementByName(self.doc, dashes) is None:
+                kept.append(u"%s keeps the dashes Revit gives it: this file has no line pattern called '%s'." % (styles[kind]["subcategory"], dashes))
+        said = sorted(set(p["read"] for p in self.plane_types if p["read"] != p["wanted"]))
+        wanted = u"set, and read back the same."
+        self.learn(u"whether a script can give a reference plane its subcategory", u"the subcategory of %d planes" % len(self.plane_types),
+                   u" ".join([u" ".join(said) or wanted] + kept), wanted)
+
+    def plane_style(self, style):
+        parent = DB.Category.GetCategory(self.doc, DB.BuiltInCategory.OST_CLines)
+        if parent is None:
+            raise BuildError(u"This family has no Reference Planes category.")
+        c = ([s for s in parent.SubCategories if name_of(s) == style["subcategory"]] or [None])[0] or self.new_subcategory(parent, style["subcategory"])
+        c.LineColor = DB.Color(*style["colour"])
+        dash = DB.LinePatternElement.GetLinePatternElementByName(self.doc, style["pattern"]) if style.get("pattern") else None
+        if dash is not None:                         # without it the plane keeps Revit's own dashes, and its colour is what counts
+            c.SetLinePatternId(dash.Id, DB.GraphicsStyleType.Projection)
+        if style.get("seen"):
+            c.SetLineWeight(style["seen"], DB.GraphicsStyleType.Projection)
+        return c
+
+    def type_plane(self, plane, c):
+        p = plane.get_Parameter(DB.BuiltInParameter.CLINE_SUBCATEGORY) or plane.LookupParameter("Subcategory")
+        if p is None or p.IsReadOnly:
+            raise BuildError(u"The plane has no Subcategory setting that a script can change.")
+        p.Set(c.Id)
+        if not p.AsElementId() == c.Id:
+            raise BuildError(u"It was set to '%s' and reads back as something else." % name_of(c))
+
     def outline_style(self, name, style):
         """the same name under Lines. Revit offers a fill's outline only the names there (seen on 2026-12-28)."""
         lines = DB.Category.GetCategory(self.doc, DB.BuiltInCategory.OST_Lines)
@@ -1054,8 +1133,8 @@ class Build(object):
                 if name is None and len(self.refused) > before:      # a line too many is only a remark, not work for a person
                     self.outlines.append(u"%s, %s keeps its line. Revit refused to hide it: %s" % (f["name"], side, self.refused.pop()["error"]))
 
-    def learn(self, settles, asked, answer):
-        self.learned.append({"settles": settles, "expected": None, "asked": asked, "answer": answer})
+    def learn(self, settles, asked, answer, expected=None):
+        self.learned.append({"settles": settles, "expected": expected, "asked": asked, "answer": answer})
 
     def learn_lines(self, f, region):
         """only to learn from, when an outline didn't take its line: what does one line of the fill's sketch accept?"""
@@ -1924,13 +2003,15 @@ class Build(object):
             kind, now, host = self.kinds[l["host"]], self.fm.CurrentType, self.params[l["host"]]
             value = (now.AsElementId(host) if kind == u"material" else now.AsString(host) or u"" if kind == u"text" else
                      now.AsDouble(host) if kind in (u"length", u"angle", u"number") else now.AsInteger(host))
-            self.nested[l["part"]][1].LookupParameter(l["nested"]).Set(value)
+            inner = self.nested[l["part"]][1].LookupParameter(l["nested"])
+            if not inner.IsReadOnly:
+                inner.Set(value)
 
     def not_linked(self):
         """the links that a person still has to make: a size of this family changes, and the part doesn't follow. A link whose
         size never changes in the tests can't be told apart, and counts as made."""
+        left = self.stray(self.to_link)
         self.doc.Regenerate()
-        left = []
         for l in self.to_link:
             kind = self.kinds[l["host"]]
             if kind in NO_NUMBER:
@@ -1956,6 +2037,38 @@ class Build(object):
                     left += [] if same else [l]
                     break
         return left
+
+    def stray(self, links):
+        """the links of a material or a text that don't reach their part. No test size changes one, so all are given a new value at once,
+        every part is read, and that is undone. A link that Revit names itself counts too, and so does one that couldn't be tried."""
+        links = [l for l in links if self.kinds[l["host"]] in (u"material", u"text") and l["part"] in self.nested]
+        if not links:
+            return []
+        inner = lambda l: self.nested[l["part"]][1].LookupParameter(l["nested"])
+        left, said, trial = [], None, DB.SubTransaction(self.doc)
+        trial.Start()
+        try:
+            new = {u"material": DB.Material.Create(self.doc, u"Poche test"), u"text": u"Poche test"}
+            for name in sorted(set(l["host"] for l in links)):
+                if self.params[name].Formula is None:
+                    self.fm.Set(self.params[name], new[self.kinds[name]])
+            self.doc.Regenerate()
+            for l in links:
+                kind = self.kinds[l["host"]]
+                now = inner(l).AsElementId() if kind == u"material" else inner(l).AsString()
+                if self.params[l["host"]].Formula is None and not now == new[kind]:
+                    left.append(l)
+        except Exception as ex:
+            if own_mistake(ex):
+                raise
+            left, said = [], first_line(ex)
+        finally:
+            trial.RollBack()
+        self.doc.Regenerate()
+        self.learn(u"whether a material set in a family reaches the parts placed in it", u"a new material or text here, and the parts that took it",
+                   said or u"%d of %d" % (len(links) - len(left), len(links)), u"%d of %d" % (len(links), len(links)))
+        tied = lambda l: self.fm.GetAssociatedFamilyParameter(inner(l))
+        return [l for l in left if tied(l) is None or tied(l).Definition.Name != l["host"]]
 
     def link(self, setting, name, what):
         """tie a setting of a part to a family parameter."""
@@ -2844,6 +2957,7 @@ class Build(object):
         self.make_planes()
         self.make_dimensions()
         self.make_subcategories()
+        self.type_planes()
         self.make_fill_types()
         self.make_solids()
         for self.layer in self.layers:
@@ -2858,6 +2972,9 @@ class Build(object):
         self.make_visibility()
         self.make_formulas()
         self.make_types()
+        waits = [(l["part"], l["nested"]) for l in self.to_link]
+        self.to_link += self.stray([{"part": n["name"], "nested": l["nested"], "host": l["host"]} for n in self.family.get("nested", [])
+                                    for l in n.get("links", []) if (n["name"], l["nested"]) not in waits])
         self.test()
         self.lock_fixed_sizes()
 
@@ -3146,6 +3263,7 @@ def report_on(b, broke, where, name, when, versions, about, by_hand):
     r["outlines"] = b.outlines if b else []
     r["formulas"] = b.formulas if b else []
     r["shared"] = b.shared if b else []
+    r["plane_types"] = b.plane_types if b else []
     r["found_hidden"] = sorted(b.found_hidden) if b else []
     r["angles"] = angle_names(b) if b else []
     r["choices"] = b.choices_read if b else []
