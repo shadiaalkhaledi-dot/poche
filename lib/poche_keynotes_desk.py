@@ -399,15 +399,15 @@ class Desk(object):
         return K.changes(self.rows)
 
     def _keep(self):
-        self._undo = (self._undo + [(list(self.rows), [(r.code, r.text, r.under, r.gone) for r in self.rows],
+        self._undo = (self._undo + [(list(self.rows), [(r.code, r.text, r.under, r.gone, r.asked) for r in self.rows],
                                      list(self.page), self.open)])[-60:]
 
     def undo(self):
         if self._undo:
             rows, was, self.page, self.open = self._undo.pop()
             self.rows, self._typing = rows, None
-            for r, (code, text, under, gone) in zip(rows, was):
-                r.code, r.text, r.under, r.gone = code, text, under, gone
+            for r, (code, text, under, gone, asked) in zip(rows, was):
+                r.code, r.text, r.under, r.gone, r.asked = code, text, under, gone, asked
             self.look()
 
     def can_undo(self):
@@ -477,19 +477,22 @@ class Desk(object):
         self._typing = None
         if self.is_new(r):
             text = r.text
-            asked = r.was is None and (r.code in self.uses or self.finish_of(r.code))
-            self._lift(r)
-            self._place(group, text, r.code if asked else None)
+            held = r.was is None and (r.code in self.uses or self.finish_of(r.code))
+            words = self._lift(r)
+            self._place(group, text, r.code if held else None)
+            self.open.asked = words
         else:
             r.under = group
             self.look()
 
     def _lift(self, r):
-        """takes a new note off its row, which goes away or waits for a note again."""
+        """takes a new note off its row, which goes away or waits for a note again. Returns what another tool asked for."""
+        words, r.asked = r.asked, u""
         if r.was is None:
             self.rows = [x for x in self.rows if x is not r]
         else:
             r.text, r.under = r.was
+        return words
 
     def recode(self, typed):
         """the third step: a code of their own for a new note, kept as typed. Returns what to say about it, and a code to offer.
@@ -498,7 +501,7 @@ class Desk(object):
         text, group, before = r.text, r.under, r.code
         if self._typing != u"code":
             self._keep()
-        self._lift(r)
+        words = self._lift(r)
         code, said, offer = K.own_code(self.rows, group, typed)
         if code and not K.clean(typed):
             code = self._free(group)
@@ -508,6 +511,7 @@ class Desk(object):
         if offer and (offer in self.uses or self.finish_of(offer)):
             offer = None
         self._place(group, text, code or before)
+        self.open.asked = words
         self._typing = u"code"
         return said if code else u"%s This note still has %s." % (said, before), offer
 
@@ -542,6 +546,9 @@ class Desk(object):
         n = self.page[i]
         want = n.get(u"group")
         group = [g.code for g in self.groups() if want and (g.code == want or want in re.findall(u"[0-9]+", g.code))]
+        if not group:                                                # beside the closest note, when there is one
+            alike = K.closest(n[u"text"], [(r.under, r.text) for r in self.notes() if r.text and not r.gone], 1)
+            group = [a[2] for a in alike if a[2] in [g.code for g in self.groups()]]
         self.new(group[0] if group else None, n[u"text"])
         if self.open is not None and n.get(u"prefix"):
             self._typing = u"code"                                   # one undo takes both back
@@ -550,6 +557,30 @@ class Desk(object):
                 self.recode(offer)                                   # AHU is taken, so AHU1
             self._typing = None
         self.page = [x for j, x in enumerate(self.page) if j != i]
+
+    def want(self, notes):
+        """notes another tool needs in this project: [{"text", "group", "prefix"}]. The ones that are missing are added."""
+        have = [K.plain(t) for t in self.wanted(notes)]
+        page, self.page = self.page, []
+        for n in notes:
+            if K.plain(n[u"text"]) and K.plain(n[u"text"]) not in have and self.groups():
+                have.append(K.plain(n[u"text"]))
+                self.page = [n]
+                self.add_page(0)
+                self.open.asked = n[u"text"]
+        self.pick(None)
+        self.page, self._undo = page, []
+
+    def wanted(self, notes):
+        """{its text as asked: code} for the ones this project has."""
+        out, titles = {}, K.titles(self.rows)
+        live = [r for r in self.rows if r.code and r.text and not r.gone and r.code not in titles]
+        for n in notes:
+            words = K.plain(n[u"text"])
+            some = [r for r in live if r.asked and K.plain(r.asked) == words] or [r for r in live if K.plain(r.text) == words]
+            if words and some:
+                out[n[u"text"]] = some[0].code
+        return out
 
     def nearest(self):
         """[(in words, note, row or None)] for the note that is open."""
@@ -595,10 +626,13 @@ class Desk(object):
         count = {}
         for r in self.rows:
             if r.text and r.code:
-                count[r.code] = count.get(r.code, 0) + 1
+                count.setdefault(r.code.upper(), []).append(r.code)
         out = []
         for r in self.rows:
-            if r.change() and count.get(r.code, 0) > 1:
+            alike = count.get(r.code.upper(), ())
+            if r.change() and not r.gone and len(alike) > 1 and len(set(alike)) > 1:
+                out.append(u"%s (the list also has %s, so use one way of writing it)" % (r.code, [c for c in alike if c != r.code][0]))
+            elif r.change() and len(alike) > 1:
                 out.append(u"%s (used twice, so give one of them another code in the file itself)" % r.code)
             elif r.change() and not r.gone and [f for f in self.faults.get(r, ()) if f.level == K.STOP]:
                 out.append(r.code or u"a note without a code")
