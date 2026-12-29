@@ -338,6 +338,14 @@ try:
                 sim.template_files[os.path.join(work, "templates", f["template"])] = TEMPLATES["Generic Models"]
     page, made, sim = [press_set([0, all_of_them, True] + picks, {}, prepare=generic)[i] for i in (1, 2, 4)]
     assert "All 3 parts are built, tested and saved." in page and sorted(s.kind for s in sim.saved.values()) == ["Detail Items", "Detail Items", "Doors"], page[:1500]
+    # Revit refuses the switch: the step says how to do that one part by hand, and the others are kept
+
+    def refuses(sim):
+        generic(sim)
+        sim.category_switches = ()
+    page, made = [press_set([0, all_of_them, True] + picks, {}, prepare=refuses)[i] for i in (1, 2)]
+    assert "2 of 3 parts are built and saved." in page and "GEN_Sample Bracket: use File > New > Family and pick Metric Generic Model.rft. In Create > Family Category and Parameters pick Doors." in page, page[:2500]
+    assert "Wait for a new file" not in page and len(made[label]) == 2, page[:2500]
     many = keep_many
     standards.clear(); standards.update(keep_standards)
     # the second time it knows the templates, asks about what passed before, and never writes over the first folder

@@ -21,7 +21,8 @@ import poche_family_report as report
 import poche_family_run as run
 
 FORMAT = u"dlg-report-set/1"
-DRAWN_SINCE = 17                                     # the first engine that draws every part as this one does. Raise it with any
+CATEGORY = u"Revit didn't let Poch\u00e9 change it"   # in the engine's words when a part has to become a door and can't
+DRAWN_SINCE = 18                                     # the first engine that draws every part as this one does. Raise it with any
                                                      # change to how a part is drawn, or an older one is taken for the same
 
 
@@ -181,7 +182,15 @@ def summary(out, recipe, left=None):
         steps.append(u"The parts are in this folder: %s" % out["folder"])
     steps += open_yet + by_hand
     if len(kept) < len(rows):
-        steps.append(u"The parts that went wrong were not saved. Wait for a new file for them.")
+        stuck = [r["family"] for r in rows if r["done"] and CATEGORY in ((r["done"]["report"]["break"] or {}).get("error") or u"")]
+        other = [r["family"] for r in rows if not r["saved"] and r["family"] not in stuck]
+        for n in stuck:                              # nothing to wait for: a person makes the file and switches it, and builds that one part
+            f = R.family_of(recipe, n)
+            steps.append(u"%s: use File > New > Family and pick %s. In Create > Family Category and Parameters pick %s. Then click Build Family, pick %s and save it." % (
+                n, f["template"], f["category"], n))
+        if other:
+            steps.append(u"%s went wrong and %s not saved. Wait for a new file for %s." % (
+                u" and ".join(other), u"was" if len(other) == 1 else u"were", u"it" if len(other) == 1 else u"them"))
         return u"%d of %d parts are built and saved.%s" % (len(kept), len(rows), u" %d of those isn't finished." % len(open_yet) if len(open_yet) == 1 else
                                                            u" %d of those aren't finished." % len(open_yet) if open_yet else u""), steps
     if open_yet:
