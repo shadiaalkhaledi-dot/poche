@@ -17,13 +17,14 @@ NOT PROVEN IN REVIT YET: mirroring a detail item in a 3D family, its locks after
 Settings. Calls checked against Poch\u00e9's Revit 2025 reference: ElementTransformUtils: MirrorElements(doc, ids, plane, copies) MoveElement,
 FamilyInstance: GetTransform GetReferences CanFlipHand flipHand Location, ItemFactoryBase.NewAlignment, Dimension: References FamilyLabel IsLocked,
 FamilyManager: Set CurrentType CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter GetAssociatedFamilyParameter,
-FamilyParameter: Formula Definition, GenericForm: GetVisibility SetVisibility IsSolid, FamilyElementVisibility: IsShownInTopBottom IsShownInPlanRCPCut. The ways to
+FamilyParameter: Formula Definition StorageType, FamilyType.AsDouble (nothing for an empty size), GenericForm: GetVisibility SetVisibility IsSolid, FamilyElementVisibility: IsShownInTopBottom IsShownInPlanRCPCut. The ways to
 place it come from poche_family_engine.ways_in.
 """
 import hashlib
 import io
 import os
 import re
+import sys
 import time
 
 from pyrevit import DB
@@ -127,13 +128,37 @@ class Leaf(object):
         now = self.fm.CurrentType
         if now is None:
             raise BuildError(u"The family has no type yet. Make one in Family Types.")
-        return now.AsDouble(p) * MM
+        v = now.AsDouble(p)
+        if v is None:                                # Revit gives nothing for a size that was never filled in
+            raise BuildError(u"'%s' has no value." % p.Definition.Name)
+        return v * MM
 
 
 def guess(title):
     """the end that the hinge is at, by the last word of the family's name. Only where the window begins."""
     words = re.findall(r"[a-z]+", re.sub(r"\.rfa$", u"", title.lower()))
     return END if u"right" in words and u"left" not in words else START
+
+
+def named_in(formula, parameters):
+    """the parameters that a formula reads. The longest name goes first and is taken out: 'Front Thickness' doesn't read a door's own 'Thickness'."""
+    out = []
+    for q in sorted(parameters, key=lambda q: -len(q.Definition.Name)):
+        left = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(q.Definition.Name), u"|", formula, flags=re.U)
+        if left != formula:
+            out.append(q)
+            formula = left
+    return out
+
+
+def lines_of(tb):
+    """line numbers in this file, outermost first, for the report."""
+    out = []
+    while tb is not None:
+        if u"poche_family_swing" in (u"%s" % tb.tb_frame.f_code.co_filename):
+            out.append(tb.tb_lineno)
+        tb = tb.tb_next
+    return out
 
 
 def this_code():
@@ -353,12 +378,12 @@ class Work(object):
         """the lengths that a person types and that p is made of, the largest first."""
         if not p.Formula:
             return [p]
-        name, out = p.Definition.Name, []
-        for q in self.doc.FamilyManager.Parameters:
-            other = q.Definition.Name
-            if other != name and other not in seen and re.search(r"(?<!\w)%s(?!\w)" % re.escape(other), p.Formula, re.U):
-                out += [i for i in self.inputs(q, tuple(seen) + (name,)) if i not in out]
-        lengths = [q for q in out if u"%s" % q.StorageType == u"Double"]
+        name, out, now = p.Definition.Name, [], self.doc.FamilyManager.CurrentType
+        for q in named_in(p.Formula, self.doc.FamilyManager.Parameters):
+            if q.Definition.Name != name and q.Definition.Name not in seen:
+                have = [i.Definition.Name for i in out]
+                out += [i for i in self.inputs(q, tuple(seen) + (name,)) if i.Definition.Name not in have]
+        lengths = [q for q in out if u"%s" % q.StorageType == u"Double" and now.AsDouble(q) is not None]
         return sorted(lengths, key=lambda q: -self.leaf.size(q))
 
     def changes(self, p, by):
@@ -389,6 +414,7 @@ class Work(object):
         self.case(u"as it is", [], when)
         for p, steps in ((l.width, WIDER), (l.thickness, THICKER)):
             for by in steps:
+                self.item = u"finding what changes %s by %+g" % (p.Definition.Name, by)
                 sizes = self.changes(p, by)
                 if sizes is None:
                     raise BuildError(u"'%s' could not be changed, so the swing can't be tested." % p.Definition.Name)
@@ -447,10 +473,8 @@ class Work(object):
             out = work()
             change.Commit()
             return True, out
-        except Exception as ex:
+        except Exception as ex:                      # a fault of our own too: hiding never costs the swing
             change.RollBack()
-            if own_mistake(ex):
-                raise
             return False, first_line(ex)
 
     def hide_solid(self, solid):
@@ -516,9 +540,10 @@ def put_in(doc, symbol, end, hide, folder, how, listen=None, where=u"revit"):
         w.start(5)
         w.after(listen)
     except Exception as ex:
+        lines = lines_of(sys.exc_info()[2])          # before the undo, which can put another error in its place
         if change.GetStatus() == DB.TransactionStatus.Started:
             undone = undo(change)
-        broke = report.make_break(STEPS[w.step], first_line(ex), type(ex).__name__, None, u"", w.item, undone=undone and not kept, words=whole_text(ex))
+        broke = report.make_break(STEPS[w.step], first_line(ex), type(ex).__name__, None, u"poche_family_swing.py" if lines else u"", w.item, lines, undone=undone and not kept, words=whole_text(ex))
         broke.update(step_number=w.step + 1, steps=len(STEPS))
     title = doc.Title[:-4] if doc.Title.lower().endswith(u".rfa") else doc.Title
     r = report.make_report(where, u"%s in %s" % (NAME, title), when, versions, broke, cases=w.cases)

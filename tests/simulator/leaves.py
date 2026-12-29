@@ -45,8 +45,10 @@ def leaf(templates, swings=(SWING,), formula=True, solids=2, parts=2):
     """a leaf that runs right from the middle: a front and a core, a strip along each edge, and the swing loaded."""
     s = family(templates["Generic Models"])
     width = size(s, "Door Leaf", 1000)
-    front, core = size(s, "Front", 20), size(s, "Core", 50)
-    deep = size(s, "Depth", 70, formula="Front + Core" if formula else None)
+    front, core = size(s, "Front Thickness", 20), size(s, "Core Thickness", 50)
+    deep = size(s, "Depth", 70, formula="Front Thickness + Core Thickness" if formula else None)
+    for name in ("Thickness", "Rough Width"):        # a family that was switched to Doors gets these, empty
+        s.empty.add(size(s, name, 0, instance=False).id)
     plane(s, "Edge_Far", 0, 1000, width)
     plane(s, "Front_Back", 1, 20, front)
     plane(s, "Core_Back", 1, 70, deep)
