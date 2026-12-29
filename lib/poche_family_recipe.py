@@ -388,6 +388,15 @@ def loose_ends(loop):
     return [(i, k) for i in range(n) for k in (0, 1) if k not in (sides[i]["k"], sides[i - 1]["k"])]
 
 
+def slant_ends(loop):
+    """the same for a solid, but only where a slanted side meets a straight one with both on planes. A bent plate built well in
+    Revit with the ends of its arcs left alone, so those stay as they are."""
+    sides = loop["sides"]
+    plain = lambda c: not (c["loose"] or c["arc"] or any(c["offset"]))
+    return [(i, k) for i, k in loose_ends(loop) if plain(loop["corners"][i]) and
+            u"corners" in (sides[i]["held_by"], sides[i - 1]["held_by"]) and u"arc" not in (sides[i]["held_by"], sides[i - 1]["held_by"])]
+
+
 def corner_points(loop, at):
     """the corners of one loop in mm, on the two flat axes."""
     return [[at[c["at"][k]][1] + c["offset"][k] for k in (0, 1)] for c in loop["corners"]]

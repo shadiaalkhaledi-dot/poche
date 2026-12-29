@@ -29,7 +29,7 @@ GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Con
           "GroupTypeId.Materials": "Materials and Finishes"}
 SOLIDS = ("Extrusion", "Revolution")
 CURVES = ("DetailCurve", "SymbolicCurve", "ModelCurve")
-SKETCHED = ("ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
+SKETCHED = ("ModelLine", "ModelArc", "DetailLine", "DetailArc")           # the lines of a solid's or a fill's sketch
 # settings an element has: {class: {built-in name: storage}}
 SETTINGS = {"ReferencePlane": {"ELEM_REFERENCE_NAME": "Integer", "DATUM_PLANE_DEFINES_ORIGIN": "Integer"}, "ModelArc": {"ARC_CENTER_MARK": "Integer"},
             "DetailArc": {"ARC_CENTER_MARK": "Integer"},
@@ -1052,15 +1052,14 @@ def _(sim, e):
         rec.sketch = sim.state.add(Rec("Sketch", owner=rec.id, arcs=[])).id
         for k, loop in enumerate(rec.loops):
             for i in [0, 0] if loop.get("circle") else range(len(loop["mid"])):       # Revit listed two arcs for one circle, 2026-12-25
-                if loop["mid"][i] is not None:
-                    arc = sim.state.add(Rec("ModelArc", owner=rec.id, loop=k, side=i, settings={}))
-                    sim.state.elements[rec.sketch].arcs.append(arc.id)
+                line = sim.state.add(Rec("ModelLine" if loop["mid"][i] is None else "ModelArc", owner=rec.id, loop=k, side=i, settings={}))
+                sim.state.elements[rec.sketch].arcs.append(line.id)
     return sim.proxy(sim.state.elements[rec.sketch])
 
 
 @rule("call", "Sketch.GetAllElements", label="reference")
 def _(sim, s):
-    sim.note("which lines a sketch lists from a script", "Only its arcs are listed here")
+    sim.note("which lines a sketch lists from a script", "One arc of a hole was seen on 2026-12-25. The straight ones are our guess")
     return [sim.eid(i) for i in sim.rec(s).arcs]
 
 
@@ -1359,7 +1358,8 @@ rule("get", "Edge.Reference", label="assumed")(lambda sim, e: e._ref and sim.mak
 @rule("call", "Edge.GetEndPointReference", label="assumed")
 def _(sim, e, i):
     if e._ref is None or e._ref[0] != "fill":
-        raise NotKnown("the end of a solid's edge")
+        sim.note("whether the end of a solid's edge can be locked", "It is only tried where Revit refuses the end of the sketch line")
+        return None
     sim.note("whether the end of a fill's edge can be locked", "The first fill with an arc or a slanted side shows it")
     _, owner, k, side = e._ref
     return sim.make("Reference", _ref=("end", fill_lines(sim, owner, k, side)[0].id, i))

@@ -201,9 +201,20 @@ assert not sim.state.param_named("Panel Height") and not sim.open, "the build wa
 print("WRONG STARTS PASSED")
 
 # ---- 5. a slanted side has no known lock, so it must never look held
-r = build_family.build_all(sample_recipe.slanted(), standards)[0][1]
+def no_sketch_ends(sim):
+    sim.deny = lambda member, args: "No." if member == "Line.GetEndPointReference" else None
+slant = sample_recipe.slanted()
+r = build_family.build(slant, standards, slant["families"][0]["name"], prepare=no_sketch_ends)[0]
 assert r["result"] == "FAIL" and "Arm/side 5" in [l["id"] for l in r["locks"] if l["held"] < l["tests"]], report.as_text(r)
-print("SLANTED SIDE PASSED (reported as not held)")
+assert [m for m in r["log"] if m["what"].startswith("Extra hold refused, by the end of an edge")], report.as_text(r)
+# held at both its ends, it follows
+r = build_family.build(slant, standards, slant["families"][0]["name"])[0]
+taken = [m["name"] for m in r["log"] if m["what"] == "Extra hold taken by the end of a line in the sketch"]
+assert not r["break"] and not [c for c in r["cases"] if c.get("faults")] and all(l["held"] == l["tests"] for l in r["locks"]), report.as_text(r)
+assert taken == ["Arm/corner 1, Y", "Arm/corner 5, Z"], taken
+# an arc between held corners and a corner that is left loose stay as they built in Revit
+assert not [e for s in tube["families"][0]["solids"] for l in R.outline(s, tube["sizes"])["loops"] for e in R.slant_ends(l)]
+print("SLANTED SIDE PASSED (held by its ends, and reported as not held without them)")
 
 # ---- 5a. what Revit might do that nobody has seen yet
 def with_revit(prepare, name=bracket["name"], loaded=()):

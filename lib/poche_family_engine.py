@@ -61,7 +61,7 @@ import poche_family_report as report
 import poche_family_shared as office
 from poche_names import name_of
 
-VERSION = u"15"
+VERSION = u"16"
 MM = 304.8                                           # mm in a foot, Revit's own unit
 NEAR = 0.01                                          # mm. Closer than this counts as held
 LOOK_AGAIN = 12                                      # how many failing sizes are tried a second and third time
@@ -175,6 +175,9 @@ NOT_READABLE = u"not readable"
 FRONT = u"Draw in Foreground"                        # a setting of a placed 2D part that only Revit's Properties show
 IN_VIEW = u"in the view"
 MIDDLE = (u"centre_lr", u"centre_fb")
+
+
+BY_EDGE, BY_SKETCH = u"the end of an edge", u"the end of a line in the sketch"      # how a corner can be held
 
 
 def own_mistake(ex):
@@ -1399,6 +1402,7 @@ class Build(object):
                 spots = self.allow(loop["sides"][0]["id"], loop["sides"][0]["id"], lambda: self.centres_of(loop, shape, solid))
                 for side in loop["sides"] if spots else []:
                     self.allow(side["id"], u"%s to %s" % (side["id"], side["plane"]), lambda: self.lock_centre(shape, side, spots))
+            self.hold_slants(s, shape, solid)
         for f, shape, region in self.in_layer(self.fills, "fills"):
             self.start(8, f["name"])
             self.doc.Regenerate()
@@ -1460,12 +1464,18 @@ class Build(object):
         o = DB.Options()
         o.ComputeReferences = True
         o.View = self.plan
+        return self.edges_in(region, o)              # nobody has seen what a fill with an invisible border gives
+
+    def edges_in(self, element, options, flat=(0, 1)):
         out = []
-        for g in region.get_Geometry(o) or []:       # nobody has seen what a fill with an invisible border gives
+        for g in element.get_Geometry(options) or []:
             for e in g.Edges if isinstance(g, DB.Solid) else []:
                 c = e.AsCurve()
-                out.append([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))] + [e.Reference, e])
+                out.append(self.ends_flat(c, flat) + [e.Reference, e])
         return out
+
+    def ends_flat(self, c, flat=(0, 1)):
+        return [tuple([p.X * MM, p.Y * MM, p.Z * MM][i] for i in flat) for p in (c.GetEndPoint(0), c.GetEndPoint(1))]
 
     def lock_edge(self, edges, ends, side):
         hit = [e for e in edges if same_ends(e, ends)]
@@ -1477,25 +1487,46 @@ class Build(object):
         """the ends of a fill's arcs and slanted sides, held by the end of an edge or of a line in its sketch. Nobody has
         seen Revit take either, so a refusal is only noted: the tests show whether the corner follows without it."""
         for loop, i, k in [(loop, i, k) for loop in shape["loops"] for i, k in R.loose_ends(loop)]:
-            key, want = u"%s, %s" % (R.corner_id(f["name"], loop["hole"], i), u"XY"[k]), R.corner_points(loop, self.at)[i]
-            meets = lambda ends: [n for n in (0, 1) if max(abs(v - w) for v, w in zip(ends[n], want)) <= NEAR]
+            curves = lambda: [e.GeometryCurve for e in self.sketch_lines(f["name"], region)]
+            self.hold_corner(f["name"], shape, loop, i, k, [BY_EDGE, BY_SKETCH], curves, lambda: edges)
 
-            def by_edge():
-                return [e[3].GetEndPointReference(n) for e in edges for n in meets(e)]
+    def hold_slants(self, s, shape, solid):
+        """each end of a slanted side of a solid, on the plane that no straight side holds it to. A circle's centre in a solid's
+        sketch took such a lock in Revit on 2026-12-25. Nobody has seen it take the end of a line there."""
+        flat = [R.AXES.index(a) for a in shape["flat"]]
+        facing = {u"X": self.side, u"Y": self.front, u"Z": self.plan}[shape["along"]]
 
-            def by_sketch():
-                return [c.GetEndPointReference(n) for c in [e.GeometryCurve for e in self.sketch_lines(f["name"], region)]
-                        for n in meets([(p.X * MM, p.Y * MM) for p in (c.GetEndPoint(0), c.GetEndPoint(1))])]
-            for how, find in ((u"the end of an edge", by_edge), (u"the end of a line in the sketch", by_sketch)):
-                try:
-                    spots = [r for r in find() if r is not None]
-                    if not spots:
-                        raise BuildError(u"Revit gives no reference for it.")
-                    self.lock_ways(u"XY"[k], loop["corners"][i]["at"][k], spots[0], key)
-                    self.note(u"Extra hold taken by " + how, key)
-                    break
-                except Exception as ex:
-                    self.not_held(ex, key, how)
+        def curves():
+            return [e.GeometryCurve for e in [self.doc.GetElement(i) for i in solid.Sketch.GetAllElements()] if isinstance(e, DB.CurveElement)]
+
+        def edges():
+            o = DB.Options()
+            o.ComputeReferences = True
+            o.IncludeNonVisibleObjects = True
+            o.DetailLevel = DB.ViewDetailLevel.Fine
+            return self.edges_in(solid, o, flat)
+        for loop, i, k in [(loop, i, k) for loop in shape["loops"] for i, k in R.slant_ends(loop)]:
+            self.item = u"%s, %s" % (R.corner_id(s["name"], loop["hole"], i), shape["flat"][k])
+            self.hold_corner(s["name"], shape, loop, i, k, [BY_SKETCH, BY_EDGE], curves, edges, [facing, None] if facing is not None else [None])
+
+    def hold_corner(self, name, shape, loop, i, k, ways, curves, edges, views=(None,)):
+        """one corner on one plane, by the first way that Revit takes. A refusal is only noted: the tests show if it follows."""
+        axis, flat = shape["flat"][k], [R.AXES.index(a) for a in shape["flat"]]
+        key, want = u"%s, %s" % (R.corner_id(name, loop["hole"], i), axis), R.corner_points(loop, self.at)[i]
+        meets = lambda ends: [n for n in (0, 1) if max(abs(v - w) for v, w in zip(ends[n], want)) <= NEAR]
+        for how, view in [(how, view) for how in ways for view in views]:
+            try:
+                if how == BY_EDGE:
+                    spots = [e[3].GetEndPointReference(n) for e in edges() for n in meets(e) if not same_ends(e, (e[0], e[0]))]
+                else:
+                    spots = [c.GetEndPointReference(n) for c in curves() for n in meets(self.ends_flat(c, flat))]
+                spots = [r for r in spots if r is not None]
+                if not spots:
+                    raise BuildError(u"Revit gives no reference for it.")
+                self.lock_ways(axis, loop["corners"][i]["at"][k], spots[0], key, view)
+                return self.note(u"Extra hold taken by " + how, key)
+            except Exception as ex:
+                self.not_held(ex, key, how)
 
     def hold_rounds(self, f, shape, region):
         """the centre of an arc that runs round a point, on one of its two planes, as for a drawn arc. With both ends held that
