@@ -24,7 +24,15 @@ class List(list):
     def Add(s, x): s.append(x)
 class Lists(object):
     def __getitem__(s, t): return List
-class Family(F.Thing): pass
+class Family(F.Thing): IsInPlace, IsEditable = False, True
+class Copy(object):
+    """what EditFamily opens"""
+    def __init__(s, name): s.name = name
+    def SaveAs(s, path):
+        if TROUBLE[0] == "save": raise Exception("disk full")
+        with io.open(path, "w") as f: f.write(u"" + s.name)
+    def Close(s, keep): assert keep is False; OPEN.remove(s)
+OPEN = []
 class Options(object):
     def SetDuplicateTypeNamesHandler(s, h): s.handler = h
 class Transaction(object):
@@ -109,8 +117,30 @@ def made(path, fill):
     F.DOC = d = F.Doc()
     d.IsReadOnly, d.IsLinked, d.log = False, False, []
     d.GetWorksharingCentralModelPath = lambda: path
+    def edit(family):
+        assert not d.log or d.log[-1] != "start", "a change is open"
+        OPEN.append(Copy(family._name)); return OPEN[-1]
+    d.EditFamily = edit
     fill()
     return d
+PHASES = []
+def later():
+    """a second phase: one more wall type, the deck, and doors"""
+    old, new, none = F.EID(1), F.EID(2), F.EID(3)
+    F.DOC.Phases = [F.Thing(1, u"Before"), F.Thing(2, u"Now \u00e9"), F.Thing(3, u"Nothing in it")]
+    F.WallType(26, u"X9a", cs=F.Structure((u"Structure", 11, 92)))
+    F.Wall(41, cat="OST_Walls", type=26, CreatedPhaseId=new); F.Wall(42, cat="OST_Walls", type=22, CreatedPhaseId=new)
+    F.FloorType(27, u"Not placed", cs=F.Structure((u"Structure", 11, 92)))
+    F.Thing(43, cat="OST_Floors", type=25, CreatedPhaseId=new)
+    there = F.DOC
+    def door(i, family, kind, phase, subs=(), above=None):
+        F.FamilyInstance(i, cat="OST_Doors", type=0, CreatedPhaseId=phase, SuperComponent=above, Symbol=F.Thing(1000 + i, kind, Family=family),
+                         GetSubComponentIds=lambda: [F.EID(x) for x in subs])
+    one, two, leaf, shared, odd = [Family(500 + i, n) for i, n in enumerate((u"Door 1/2", u"Door old", u"Leaf", u"Ours too", u"Odd"))]
+    odd.IsInPlace = True
+    door(60, one, u"T10", new, [62]); door(61, one, u"T2", new, [63]); door(62, leaf, u"Leaf", new, above=1); door(63, leaf, u"Leaf", new, above=1)
+    door(64, two, u"T1", old); door(65, shared, u"T1", new); door(66, odd, u"T1", new)
+    F.FamilyInstance(67, cat="OST_Doors", type=0, SuperComponent=None)      # no Symbol: can't be read
 def theirs():
     F.Material(10, u"Board \u00e9"); F.Material(11, u"Stud"); F.Material(12, u"Only for the old one")
     two = lambda m=11: F.Structure((u"Finish1", 10, 15.9), (u"Structure", m, 92))
@@ -124,6 +154,7 @@ def theirs():
     F.FloorType(25, u"Deck", cs=deck)
     F.CeilingType(30, u"C9", cs=two())
     F.Wall(40, cat="OST_Walls", type=20)
+    if PHASES: later()
 def ours():
     F.Material(50, u"Stud"); F.Material(51, u"Board \u00e9")
     two = lambda w=92: F.Structure((u"Finish1", 51, 15.9), (u"Structure", 50, w))
@@ -137,7 +168,8 @@ D.pick = pick
 D.notice = lambda title, message, detail=None, **k: F.SAID.append((title, message, detail))
 D.confirm = lambda title, message, **k: ASKED.append((title, message, k["detail"])) or ANSWER.pop(0)(None)
 everything = lambda rows: [r[0] for r in rows]
-walls, yes, no = (lambda o: u"Walls"), (lambda _: True), (lambda _: None)
+every = lambda rows: rows[-1][0]
+walls, yes, no = (lambda o: [u"Walls"]), (lambda _: True), (lambda _: None)
 
 
 def press(answers, others=True, fill=ours, **change):
@@ -182,6 +214,42 @@ try:
         assert not press([walls, everything, yes]) and HERE.log == ["start", "undo"] and same(), HERE.log
         assert u"Nothing was changed" in F.SAID[0][0] and words in F.SAID[0][2]
     TROUBLE[0] = None
+
+    # ---- one phase, with its doors ----
+    PHASES.append(1)
+    def with_door():
+        ours(); Family(70, u"Ours too")
+    phase_press = lambda answers: press(answers, fill=with_door)
+    now = lambda rows: rows[0][0]
+    assert not phase_press([now, no]) and same()
+    assert [(r[2], r[3]) for r in ASKED[0][1]] == [
+        (u"Now \u00e9", u"2 wall types \u00b7 0 ceiling types \u00b7 3 door families"),
+        (u"Before", u"1 wall type \u00b7 0 ceiling types \u00b7 1 door family"), (u"Any phase", u"also what is not placed")], ASKED[0][1]
+    assert ASKED[1][1] == [(u"Walls", None, u"Walls", u"1 new here"), (u"Doors", None, u"Doors", u"2 new here")]
+    assert phase_press([now, everything, everything, everything, yes]) and HERE.log == ["start", "commit"] and not OPEN, F.SAID
+    assert [r[2:] for r in ASKED[2][1]] == [(u"X9a", u"92 mm \u00b7 1 layer \u00b7 1 placed")]
+    assert [r[2:] for r in ASKED[3][1]] == [(u"Door 1/2", u"2 placed \u00b7 T2, T10"), (u"Leaf", u"a part inside 2 doors")]
+    assert ASKED[4][0] == u"Bring in 1 type, and save 2 door families?" and u"Door families to save:" in ASKED[4][2]
+    assert sorted(e._name for k, e in HERE.all.items() if k not in HERE.before) == [u"X9a"], "no family goes in"
+    base = os.path.join(F.work, "families", "from projects")
+    where = os.listdir(base)
+    assert len(where) == 1 and where[0].startswith(u"There, Now \u00e9 ") and sorted(os.listdir(os.path.join(base, where[0]))) == [u"Door 1_2.rfa", u"Leaf.rfa"]
+    page = F.PAGES[0]
+    assert where[0] in page and u"Insert &gt; Load Family" in page and u"saved, now load it" in page
+    assert u"Ours too: a family with this name is already here." in page and u"Odd: made in place" in page
+    assert u"Deck: has a deck" in page and u"With a sweep" not in page and u"Changed: already here" in page
+    assert u"1 placed door could not be read" in page
+
+    shutil.rmtree(base)
+    assert phase_press([now, lambda rows: [u"Doors"], lambda rows: [rows[0][0]], yes]) and HERE.log == [] and same(), "only doors: no change at all"
+    assert ASKED[-1][0] == u"Save 1 door family?" and u"One undo" not in F.PAGES[0]
+    TROUBLE[0] = "save"
+    assert phase_press([now, everything, everything, everything, yes]) and HERE.log == ["start", "commit"] and not OPEN
+    assert u"disk full" in F.PAGES[0] and u"Load Family" not in F.PAGES[0], "the types stay when a door can't be saved"
+    TROUBLE[0] = None
+    assert phase_press([every, everything, everything, everything, everything, everything, yes]), "any phase"
+    assert [r[0] for r in ASKED[1][1]] == [u"Walls", u"Ceilings", u"Floors", u"Doors"] and u"Door old" in [r[2] for r in ASKED[5][1]]
+    del PHASES[:]
 
     # ---- from a list ----
     sheet = lambda **k: dict({"set": u"Rated", "group": u"Walls", "name": u"X9zR2", "function": u"Interior", "fire_rating": u"120",
@@ -248,7 +316,7 @@ try:
     assert u"Type Comments says \u201cULC X123?\u201d, not \u201cULC X123\u201d" in F.PAGES[0]
     poche_types_make._write = write
     check, T.checked = T.checked, None
-    assert not list_press([first, everything, first, yes]) and HERE.log == ["start", "commit"] and not F.PAGES
+    assert list_press([first, everything, first, yes]) and HERE.log == ["start", "commit"] and not F.PAGES, "no exit after a commit"
     assert u"The types are in, but not checked" == F.SAID[0][0] and u"2 types came in" in F.SAID[0][1] and u"X9zR2" in F.SAID[0][2]
     T.checked = check
     TROUBLE[0] = "make"
