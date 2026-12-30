@@ -48,7 +48,11 @@ assert (u"XX Fire Reference", u"ULC X1") in L.rest(rated) and L.rest(dict(bare, 
 assert [L.group(t) for t in (rated, shaft, block, template, wall(u"P", two), bare)] == [L.ORDER[i] for i in (0, 1, 2, 6, 4, 5)]
 marks = {u"P9": 2}
 assert L.faults(wrong, marks) == [u"Name says 2 hours", u"P9 is used twice"] and L.faults(rated, marks) == [] and L.faults(smoke, {}) == []
-assert L.faults(wall(u"n", two, u"P2"), {}) == [u"Stud 92, P2 is 42"] and L.faults(wall(u"n", two, u"P4b"), {}) == [] and L.faults(wall(u"X9R0", two, u"P4", u"60", N=u"ULC X1"), {}) == [u"Name says smoke separation"]
+assert L.faults(wall(u"n", two, u"P2"), {}) == [u"Stud 92, P2 is 42", u"Layers don\u2019t fit P2"] and L.faults(wall(u"n", two, u"P4e"), {}) == [] and L.faults(wall(u"X9R0", two, u"P4e", u"60", N=u"ULC X1"), {}) == [u"Name says smoke separation"]
+soft = dict(XX_Wall_Assembly=u"ACOUSTIC INSULATION")
+assert not L.wrong_layers(wall(u"n", two, u"P4fR1", **soft)) and L.wrong_layers(wall(u"n", two, u"P4f")) == u"P4f has insulation" and L.wrong_layers(wall(u"n", two, u"P4e", **soft)) == u"P4e has no insulation"
+assert not L.wrong_layers(wall(u"n", two[1:], u"P4a")) and L.wrong_layers(wall(u"n", two, u"P4a")) == u"Layers don\u2019t fit P4a" and not L.wrong_layers(wall(u"n", two, u"P4l"))
+assert not L.wrong_layers(wall(u"n", two[:1] + two + two[2:], u"P4jR2")) and not L.wrong_layers(wall(u"n", two, u"P9"))
 assert L.faults(block, {}) == [u"Note says 200 mm"] and L.faults(template, {u"W#": 4}) == []
 assert L.faults(wall(u"MT-## 1 Hour", two), {}) == [u"No fire rating filled in", u"Name isn\u2019t finished"]
 assert L.faults(wall(u"X9zR1", two, rating=u"60"), {}) == [u"No ULC number"]
@@ -78,7 +82,7 @@ assert L.after([(u"a", [])], [])[0] == u"1 wall is in" and u"look at 1 of them" 
 # ---- which ones belong ----
 L.SHOW = SHOW
 solid = lambda name, mark, rating=u"": wall(name, [(u"Structure", u"Concrete", 200)], mark, rating)
-main = [wall(u"a", two, u"P5eR1"), wall(u"b", two, u"W3"), wall(u"c", two, u"S5R1"), wall(u"d", two, u"PT1"), wall(u"e", two, u"W#"), wall(u"f", two), wall(u"FIN_g", two, u"P1"),
+main = [wall(u"a", two, u"P4eR1"), wall(u"b", two, u"W3"), wall(u"c", two, u"S5R1"), wall(u"d", two, u"PT1"), wall(u"e", two, u"W#"), wall(u"f", two), wall(u"FIN_g", two, u"P1"),
         wall(u"h", [(u"Structure", u"Concrete Block", 190)], u"B7"), wall(u"m", [(u"Structure", u"Concrete Block", 240)], u"B4R2", u"120"), wall(u"n", two, u"B2"), solid(u"i", u"W1"), solid(u"j", u"W11", u"120"), solid(u"k", u""),
         wall(u"l", [(u"Structure", u"Concrete", 200), (u"Finish1", BOARD, 16)], u"W4")]
 some, left = L.rows([], [(u"Main", 1, main)], [])
@@ -95,6 +99,8 @@ aged = [dict(main[0], used={"count": 1, "phases": {u"New": 1}}), dict(main[1], u
 some, left = L.rows([main[2]], [(u"Main", 1, L.of_phase(aged, u"New"))], [])
 assert [(r.name, r.state) for r in some] == [(u"a", L.NEW), (u"c", L.SAME)] and left == 1, "an old one is not offered, but still compared"
 assert len(L.rows([], [(u"Main", 1, L.of_phase(aged, u""))], [])[0]) == 3
+old = wall(u"old", two, u"P2")
+assert [r.name for r in L.rows([], [(u"Main", 1, [old, wall(u"new", two, u"P4e")])], [])[0]] == [u"new"] and len(L.rows([old], [], [])[0]) == 1
 L.SHOW = None
 
 work = tempfile.mkdtemp()

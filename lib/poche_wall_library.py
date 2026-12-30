@@ -20,7 +20,7 @@ OK, LOOK, NONE = u"ok", u"check", u""                           # the dots of th
 SURVEY = re.compile(r"^Types (.+) \d{4}-\d\d-\d\d \d{4,6}\.json$")
 ORDER = [u"Fire and smoke partitions", u"Shaft walls", u"Concrete and block", u"Exterior walls", u"Partitions, no rating",
          u"Generic", u"Templates, not filled in"]
-KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
+KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel|\bfurring", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
          (r"air space|air gap", u"air"), (r"membrane|barrier|roofing|flashing", u"membrane"), (r"brick", u"brick"),
          (r"block|\bcmu\b", u"block"), (r"fib(?:re|er)[- ]cement|cladding", u"cladding"), (r"concrete", u"concrete"), (r"plywood", u"plywood"),
          (r"gypsum|\bboard\b|\bgyp\b|sheathing", u"board"), (r"tile|porcelain", u"tile"), (r"stone|marble|granite", u"stone"),
@@ -33,7 +33,9 @@ LEFT_OUT = re.compile(r"FIN(?![A-Za-z])|.*(?<![A-Za-z])existing(?![A-Za-z])", re
 SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*mm", re.I)
 HIDDEN = set([u"Category", u"Design Option"])         # the same on every wall type
 TITLES = {u"S": u"Shaft walls", u"W": u"W walls", u"block": u"Block wall", u"concrete": u"Concrete wall"}
-STUDS = {2: 42, 3: 64, 4: 92, 5: 152, 6: 203}        # how a mark reads: P partition, the number its stud in mm, R the rating in hours, R0 smoke
+STUDS = {1: 22, 2: 42, 3: 64, 4: 92, 5: 152, 6: 203}        # how a mark reads: P partition, the number its stud in mm, R the rating in hours, R0 smoke
+BOARDS = {u"": (0, 0), u"a": (1, 0), u"c": (2, 0), u"e": (1, 1), u"g": (2, 1), u"j": (2, 2)}    # the letter after it goes up with the layers:
+PLAIN = {u"b": u"a", u"d": u"c", u"f": u"e", u"h": u"g", u"k": u"j"}       # boards on each side of the stud, and the next one adds insulation
 RANK = [u"P", u"S", u"W", u"block", u"concrete"]
 
 
@@ -163,14 +165,36 @@ def what(t):
     return u", ".join(parts + ([rating(t)] if rating(t) else []))
 
 
+def wrong_stud(t):
+    """what is wrong with the stud for this mark, or an empty text"""
+    m, studs = re.match(r"P(\d+)", (t.get("type_mark") or u"").strip()), [x["mm"] for x in t["layers"] if material_kind(x["material"]) == u"stud"]
+    size = STUDS.get(int(m.group(1))) if m else None
+    if not size or not studs or [x for x in studs if abs(x - size) <= 2]:
+        return u""
+    return u"Stud %s, P%s is %d" % (T.number(max(studs)), m.group(1), size)
+
+
+def wrong_layers(t):
+    """what is wrong with the layers for the letter in this mark, or an empty text. A letter that is not in the table says nothing"""
+    m = re.match(r"P(\d+)([a-z]?)(?:R\d)?$", (t.get("type_mark") or u"").strip())
+    kinds = [material_kind(x["material"]) for x in t["layers"]]
+    if not m or int(m.group(1)) not in STUDS or u"stud" not in kinds or (m.group(2) not in BOARDS and m.group(2) not in PLAIN):
+        return u""
+    letter, at = m.group(2), kinds.index(u"stud")
+    boards = tuple(sorted((kinds[:at].count(u"board"), kinds[at:].count(u"board")), reverse=True))
+    soft = insulated(t) or u"insulation" in kinds
+    if boards != BOARDS[PLAIN.get(letter, letter)] or u"plywood" in kinds or u"metal" in kinds:
+        return u"Layers don\u2019t fit %s" % m.group(0)
+    return u"" if soft == (letter in PLAIN) else u"%s has insulation" % m.group(0) if letter in PLAIN else u"%s has no insulation" % m.group(0)
+
+
 def faults(t, marks):
     """what doesn't agree inside this type. marks = {mark: how many types have it}. Poche only says it, a person decides."""
     out, named, rated = [], named_hours(t), rated_hours(t)
     mark = (t.get("type_mark") or u"").strip()
-    letter, studs = re.match(r"P(\d+)", mark), [x["mm"] for x in t["layers"] if material_kind(x["material"]) == u"stud"]
-    size = STUDS.get(int(letter.group(1))) if letter else None
-    if size and studs and not [x for x in studs if abs(x - size) <= 2]:
-        out.append(u"Stud %s, P%s is %d" % (T.number(max(studs)), letter.group(1), size))
+    for wrong in (wrong_stud(t), wrong_layers(t)):
+        if wrong:
+            out.append(wrong)
     if named is not None and rated is None:
         out.append(u"No fire rating filled in")
     elif named is not None and abs(named - rated) > 0.01:
@@ -239,11 +263,12 @@ def _solid(r):
 
 
 def chosen(some):
-    """the rows that belong in the library: marks like SHOW, but only one plain concrete wall and one plain block wall. That
-    is one with a fire rating, and this project's own before another's."""
+    """the rows that belong in the library: marks like SHOW, but only one plain concrete wall and one plain block wall. A wall
+    of another project whose stud doesn't fit its mark is an old type that only has the same mark, so it is left out.
+    The one concrete or block wall is one with a fire rating, and this project's own before another's."""
     if SHOW is None:
         return some
-    fits = [r for r in some if SHOW.match(r.mark) and (_solid(r) == u"block" or r.mark[0] != u"B")]
+    fits = [r for r in some if SHOW.match(r.mark) and (r.is_here or not wrong_stud(r.t)) and (_solid(r) == u"block" or r.mark[0] != u"B")]
     best = {}
     for r in sorted(fits, key=lambda r: (not rating(r.t), not r.is_here, r.state == KEPT, T.natural(r.mark), T.natural(r.name))):
         best.setdefault(_solid(r), r)
