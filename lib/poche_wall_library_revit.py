@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Reads the wall types for the Walls tab of the library, brings the ticked ones into this project, and makes a missing one.
+"""Reads the wall types for the Walls tab of the library, brings the ticked ones into this project, and makes missing ones.
 
 Reading changes nothing. Bringing is one undo step, also from two projects at once, and the copying itself is
 poche_types_bring.bring: only new names, never a family, and everything undone when something is wrong.
@@ -110,39 +110,47 @@ def _structure(doc, t):
     return cs
 
 
-def make(doc, r):
-    """r = the Row of poche_wall_new.make. None when the type is made, else why nothing was changed. t["stayed"] = what Revit would not empty"""
+def _make(doc, r):
+    """one type, inside the change that make opened. t["stayed"] = what Revit would not empty"""
     t = r.t
-    change = DB.Transaction(doc, u"Poch\u00e9: make a wall type")
+    new = doc.GetElement(r.start.t["element"]).Duplicate(t["name"])
+    new.SetCompoundStructure(_structure(doc, t))
+    t["stayed"] = []
+    for p in new.Parameters:
+        name = p.Definition.Name
+        if not N.LEFT_EMPTY.search(name) or not p.HasValue or p.Id.ToString() in R.not_settings():
+            continue
+        if p.StorageType != DB.StorageType.String:
+            if N.RATED.search(name):                   # a number can't be emptied, so it is named afterwards
+                t["stayed"].append(name)
+        elif p.AsString() and not p.IsReadOnly:
+            p.Set(u"")
+            if p.AsString():
+                t["stayed"].append(name)
+    K._write(new, "ALL_MODEL_TYPE_MARK", t["type_mark"])
+    for name in sorted(r.write):                       # the note, and the STC when the code has one
+        p, why = C._parameter(new, name)
+        if why:
+            raise ValueError(why)
+        if not p.Set(r.write[name]):
+            raise ValueError(u"Revit didn't take the %s" % name)
+
+
+def make(doc, rows):
+    """rows = the Rows of poche_wall_new.make. None when all of them are made, in one undo step, else why nothing was changed"""
+    change, at = DB.Transaction(doc, u"Poch\u00e9: make a wall type" if len(rows) == 1 else u"Poch\u00e9: make %d wall types" % len(rows)), u""
     change.Start()
     try:
-        new = doc.GetElement(r.start.t["element"]).Duplicate(t["name"])
-        new.SetCompoundStructure(_structure(doc, t))
-        t["stayed"] = []
-        for p in new.Parameters:
-            name = p.Definition.Name
-            if not N.LEFT_EMPTY.search(name) or not p.HasValue or p.Id.ToString() in R.not_settings():
-                continue
-            if p.StorageType != DB.StorageType.String:
-                if N.RATED.search(name):               # a number can't be emptied, so it is named afterwards
-                    t["stayed"].append(name)
-            elif p.AsString() and not p.IsReadOnly:
-                p.Set(u"")
-                if p.AsString():
-                    t["stayed"].append(name)
-        K._write(new, "ALL_MODEL_TYPE_MARK", t["type_mark"])
-        for name in sorted(r.write):                   # the note, and the STC when the code has one
-            p, why = C._parameter(new, name)
-            if why:
-                raise ValueError(why)
-            if not p.Set(r.write[name]):
-                raise ValueError(u"Revit didn't take the %s" % name)
+        for r in rows:
+            at = u"%s: " % r.mark
+            _make(doc, r)
+        at = u""
         if change.Commit() != DB.TransactionStatus.Committed:
             return u"Revit did not keep the change."
     except Exception as ex:
         if change.HasStarted() and not change.HasEnded():
             change.RollBack()
-        return u"%s" % ex
+        return u"%s%s" % (at, ex)
     return None
 
 

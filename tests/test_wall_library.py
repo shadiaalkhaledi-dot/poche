@@ -189,16 +189,22 @@ coded = [dict(mine[0]), own(u"In_P4e_16 X_92SS_16 X", u"P4e", 1, 92, 1, XX_STC_R
 coded = [dict(t, empty=[u"XX Fire Reference"] + [k for k in (u"XX STC Rating", u"XX STC Reference") if k not in t["params"]]) for t in coded]
 r, _ = N.make(here(coded), 4, u"h")
 assert r.t["params"][u"XX STC Rating"] == u"52" and r.t["params"][u"XX STC Reference"] == u"NBC2023(AE) [S5b] TABLE 9.10.3.1.-A" and r.empty == [u"XX Fire Reference"] and len(r.write) == 3
-assert u"STC:    52, from row S5b" in N.preview(r)[2] and u"Type X board on every layer, and insulation that fills the stud space (89 mm)." in N.preview(r)[2] and u"no STC" not in N.preview(r)[1]
+assert u"STC:    52, from row S5b" in N.preview([r])[2] and u"Type X board on every layer, and insulation that fills the stud space (89 mm)." in N.preview([r])[2] and u"no STC" not in N.preview([r])[1]
 r, _ = N.make(here(coded), 4, u"c")
-assert r.sound is None and list(r.write) == [u"XX Wall Assembly"] and u"XX STC Rating" in r.empty and u"no STC" in N.preview(r)[1], "no row in the code, so nothing is filled in"
+assert r.sound is None and list(r.write) == [u"XX Wall Assembly"] and u"XX STC Rating" in r.empty and u"no STC" in N.preview([r])[1], "no row in the code, so nothing is filled in"
 wide = [dict(t, params=dict(t["params"], **{u"XX Wall Assembly": t["params"][u"XX Wall Assembly"].replace(u"406", u"610")})) for t in coded]
 assert N.make(here(wide), 4, u"g")[0].sound is None, "the rows are for studs at 400 mm"
 assert N.make(L.rows([], [(u"Main", 1, mine)], [])[0], 4, u"c")[0] is None, "only from this project's own walls"
 r, _ = N.make(here(mine), 4, u"g")
-ask, words, detail = N.preview(r)
+ask, words, detail = N.preview([r])
 assert ask == u"Make P4g in this project?" and u"no fire rating and no STC" in words and u"In_P4g_2x16 X_92SS_16 X" in detail and u"Left empty" in detail and u"XX STC Rating" in detail
-assert N.after(r, [(r.name, [])])[1].startswith(u"Poch\u00e9 read it again: it is as") and u"odd" in N.after(r, [(r.name, [u"odd"])])[2]
+assert N.after([r], [(r.name, [])])[1].startswith(u"Poch\u00e9 read it again: it is as") and u"odd" in N.after([r], [(r.name, [u"odd"])])[2]
+trio = [N.make(here(coded), *k)[0] for k in ((4, u"c"), (4, u"h"), (5, u"a"))]
+ask, words, detail = N.preview(trio)
+assert ask == u"Make these 3 walls in this project?" and u"None gets a fire rating" in words and u"P4h   In_P4h_2x16 X_92SS_16 X_Soft Insul\n   Layers: 16 %s" % BOARD in detail, detail
+assert u"= 140 mm\n   With insulation, in the note\n   STC: 52, code row S5b" in detail and u"STC: left empty" in detail and u": 89 mm in a 92 stud." in detail and u"XX STC Rating" in detail
+title, words, detail = N.after(trio, [(trio[0].name, []), (trio[1].name, [u"odd"]), (trio[2].name, [])])
+assert title == u"3 walls are made" and u"the 1 marked" in words and u"LOOK   In_P4h" in detail and detail.count(u"\nOK   ") == 1, detail
 print("WALL WORDS PASSED")
 if sys.version_info[0] < 3:
     sys.exit()
@@ -309,7 +315,31 @@ T.SCRIPT.append(gap)
 answer, new = WW.show(gaps, u"Mine")
 assert answer == WW.MAKE and new[0].name == u"In_P4c_2x16 X_92SS"
 T.SCRIPT.append(lambda w: (None if w.gap == (4, u"c") and not w.bring_b.IsEnabled and u"read-only" in w.help_g.Child else 1 / 0, T.press(w, T.Key.Escape)))
-assert WW.show(gaps, u"Mine", one=(4, u"c"), changes=False) == (None, None)
+assert WW.show(gaps, u"Mine", one=[(4, u"c")], changes=False) == (None, None)
+
+
+def several(w):
+    T.click(w.help_b); T.click(w.stud_4)
+    assert not seen(w, "clear_b")
+    T.click(w.many_4_c); T.click(w.many_4_g); T.click(w.stud_5); T.click(w.many_5_c); T.click(w.stud_2); T.click(w.many_2_a)
+    assert sorted(w.marked) == [(4, u"c"), (4, u"g"), (5, u"c")] and w.many_2_a.Tag != u"on" and u"no P2 wall" in w.help_g.Child, "one that can't be made gets no tick"
+    assert w.bring_b.Content == u"Make 3 walls" and w.bring_b.IsEnabled and w.foot_tb.Text.startswith(u"Ticked: P4c, P4g, P5c.") and seen(w, "clear_b")
+    T.click(w.stud_4); T.click(w.picture_4_e)
+    assert w.bring_b.Content == u"Make 3 walls" and w.many_4_c.Tag == u"on"
+    T.click(w.every_b)
+    assert w.bring_b.Content == u"Bring in walls" and not w.bring_b.IsEnabled and u"Ticked" not in w.foot_tb.Text
+    T.click(w.help_b); T.click(w.many_4_g); T.click(w.many_5_c)
+    assert w.bring_b.Content == u"Make P4c" and w.many_4_g.Tag == u""
+    T.click(w.clear_b)
+    assert not w.marked and not seen(w, "clear_b") and w.many_4_c.Tag == u""
+    T.click(w.many_5_c); T.click(w.many_4_c); T.click(w.bring_b)
+
+
+T.SCRIPT.append(several)
+answer, new = WW.show(gaps, u"Mine")
+assert answer == WW.MAKE and [r.mark for r in new] == [u"P4c", u"P5c"]
+T.SCRIPT.append(lambda w: (None if sorted(w.marked) == [(4, u"c"), (5, u"c")] and w.gap == (4, u"c") and w.many_5_c.Tag == u"on" else 1 / 0, T.press(w, T.Key.Escape)))
+assert WW.show(gaps, u"Mine", one=[(4, u"c"), (5, u"c")]) == (None, None), "after a preview that was left, the ticks are still there"
 rated_only = here([mine[2]])
 T.SCRIPT.append(lambda w: (T.click(w.help_b), T.click(w.gap_4_e), None if w.gap_4_e.Tag == u"on" and w.place_4_e.BorderBrush == WW.ACCENT else 1 / 0, T.press(w, T.Key.Escape)))
 assert WW.show(rated_only, u"Mine") == (None, None)
@@ -426,6 +456,7 @@ try:
         B.HERE = made_before(path, fill)
         return B.HERE
     B.made = remembered
+    import poche_types_make as B_write
     gap_c = lambda w: (T.click(w.help_b), T.click(w.stud_4), T.click(w.gap_4_c), T.click(w.bring_b))
     YES = [False]
     doc = press([over, gap_c, lambda w: (None if w.gap == (4, u"c") else 1 / 0, shut(w))])
@@ -438,6 +469,20 @@ try:
     assert len(new) == 1 and new[0]._name == u"In_P4c_2x16 X_92SS" and [(x.MaterialId.v, round(x.Width / F.FT)) for x in new[0].cs.rows] == [(51, 16), (51, 16), (50, 92)]
     assert value(u"XX STC Rating") == u"" and value(u"XX Include") == u"yes" and value(u"XX Wall Assembly") == u"2 LAYERS 16mm BOARD\r\n92mm STUD" and new[0].built["ALL_MODEL_TYPE_MARK"].value == u"P4c"
     assert new[0].cs.shells == {"Exterior": 2, "Interior": 0} and doc.all[60].Parameters[1].value == u"38", "the wall it starts from stays as it was"
+    two = lambda w: (T.click(w.help_b), T.click(w.stud_4), T.click(w.many_4_c), T.click(w.many_4_g), T.click(w.bring_b))
+    doc = press([over, two])
+    new = sorted(e._name for k, e in doc.all.items() if k not in doc.before)
+    assert doc.log == ["start", "commit"] and new == [u"In_P4c_2x16 X_92SS", u"In_P4g_2x16 X_92SS_16 X"] and ASKED[0][0] == u"Make these 2 walls in this project?" and SAID[0][0] == u"2 walls are made" and u"all are as" in SAID[0][1], (doc.log, SAID)
+    write, done = B_write.__dict__["_write"], []
+    def second_fails(*a):
+        done.append(1)
+        if len(done) == 2:
+            raise ValueError(u"no room")
+        return write(*a)
+    B_write._write = second_fails
+    doc = press([over, two])
+    B_write._write = write
+    assert doc.log == ["start", "undo"] and doc.all == doc.before and SAID[0][0] == u"Nothing was changed" and SAID[0][2] == u"P4g: no room", "one that fails takes the others back"
     B.TROUBLE[0] = "make"
     doc = press([over, gap_c])
     assert doc.log == ["start", "undo"] and doc.all == doc.before and SAID[0][0] == u"Nothing was changed"

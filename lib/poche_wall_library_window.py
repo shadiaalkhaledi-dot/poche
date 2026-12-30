@@ -5,7 +5,7 @@ It only shows what lib/poche_wall_library.py worked out. It changes nothing: it 
 
 It has two views: All walls, and Help me choose for someone who doesn't know the marks (lib/poche_wall_marks.py has its words).
 
-    show(rows, project) -> (BRING, [Row]) | (ONE, [Row]) from Help me choose | (MAKE, [Row]) for a gap there | (FAMILIES, None) | (PHASE, None) | (None, None)
+    show(rows, project) -> (BRING, [Row]) | (ONE, [Row]) from Help me choose | (MAKE, [Row]) for the gaps there | (FAMILIES, None) | (PHASE, None) | (None, None)
 """
 import poche_dialogs as D
 import poche_family_library_window as F
@@ -147,19 +147,24 @@ def ghost(n, letter, most):
 def cell(rows, some, n, letter, at, most):
     """one place of the table: the walls that are built this way, or a gap"""
     name = u'<TextBlock Text="P%d%s" FontFamily="Jost, Segoe UI" FontSize="16" FontWeight="Medium" Foreground="%s" Margin="9,6,6,3"/>'
-    if not some:
-        return (u'<Button x:Name="gap_%d_%s" Style="{StaticResource Picture}" %s><Grid MinHeight="186"><Rectangle x:Name="line_%d_%s" Stroke="#BDB6AA" StrokeThickness="1.2" StrokeDashArray="3,2.5" RadiusX="8" RadiusY="8"/>'
-                u'<StackPanel>%s%s%s%s</StackPanel></Grid></Button>' % (n, letter, at, n, letter, ghost(n, letter, most), name % (n, letter, u"#6B6F76"),
-                                                             text(M.short(n, letter), 11, u"#5D6168", u'Margin="9,0,6,5"'), text(u"None found", 11, u"#9A5B12", u'Margin="9,0,6,8"')))
+    tick = (u'<Button x:Name="many_%d_%s" Style="{StaticResource Tick}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,%s,2,0" '
+            u'ToolTip="Tick several, also with other studs, and make them together"/>')
+    if not some:                                       # the tick lies over the button, not in it: a click on it would count for both
+        return (u'<Grid %s><Button x:Name="gap_%d_%s" Style="{StaticResource Picture}"><Grid MinHeight="186"><Rectangle x:Name="line_%d_%s" Stroke="#BDB6AA" StrokeThickness="1.2" StrokeDashArray="3,2.5" RadiusX="8" RadiusY="8"/>'
+                u'<StackPanel>%s%s%s%s</StackPanel></Grid></Button>%s</Grid>' % (at, n, letter, n, letter, ghost(n, letter, most), name % (n, letter, u"#6B6F76"),
+                                                             text(M.short(n, letter), 11, u"#5D6168", u'Margin="9,0,6,5"'), text(u"None found", 11, u"#9A5B12", u'Margin="9,0,6,8"'), tick % (n, letter, 83)))
+    lacks, title = N.missing(some, rows), name % (n, letter, u"#1B2430")
+    if lacks:
+        title = u"<Grid>%s%s</Grid>" % (title, tick % (n, letter, 2))
     ways = u"".join(
         u'<Button x:Name="way_%d" Style="{StaticResource Way}" ToolTip="%s"><StackPanel Orientation="Horizontal">%s<TextBlock Text="%s" FontSize="11"/></StackPanel></Button>'
         % (i, say(rows[i].name), dot(L.LOOK if rows[i].checks else L.OK, u'Margin="0,4,5,0"') if rows[i].checks or rows[i].is_here else u"", say(M.way(rows[i].t))) for i in some)
-    if N.missing(some, rows):
+    if lacks:
         ways += u'<Button x:Name="gap_%d_%s" Style="{StaticResource Way}" ToolTip="No wall is built this way without a rating"><TextBlock Text="+ No rating" FontSize="11"/></Button>' % (n, letter)
     return (u'<Border x:Name="place_%d_%s" %s MinHeight="186" Background="#FFFDF9" BorderBrush="#E2DCD2" BorderThickness="1.5" CornerRadius="8"><StackPanel>'
             u'<Button x:Name="picture_%d_%s" Style="{StaticResource Picture}"><Border Background="#FFFFFF" CornerRadius="7,7,0,0" BorderBrush="#F0EBE3" BorderThickness="0,0,0,1">%s</Border></Button>'
             u'%s<StackPanel Margin="8,0,4,5">%s</StackPanel></StackPanel></Border>'
-            % (n, letter, at, n, letter, canvas(rows[some[0]].t, 104, 82, 8, 74, most, 96), name % (n, letter, u"#1B2430"), ways))
+            % (n, letter, at, n, letter, canvas(rows[some[0]].t, 104, 82, 8, 74, most, 96), title, ways))
 
 
 def chooser(rows, places, others, height):
@@ -185,7 +190,7 @@ def chooser(rows, places, others, height):
         tables += (u'<Grid x:Name="table_%d"><Grid.ColumnDefinitions><ColumnDefinition Width="72"/>%s</Grid.ColumnDefinitions><Grid.RowDefinitions>%s</Grid.RowDefinitions>%s</Grid>'
                    % (n, u'<ColumnDefinition Width="*"/>' * len(M.COLUMNS), u'<RowDefinition Height="Auto"/>' * 4, inside))
     legend = u'<Grid Margin="0,2,0,4">%s%s</Grid>' % (dot(L.OK, u'Margin="0,5,0,0"'), small(
-        u"In this project. A dashed box is a gap: no open project or saved list has that wall. Click it to see how Poch\u00e9 would make it.", u'Margin="14,0,0,0"'))
+        u"In this project. A dashed box is a gap: no open project or saved list has that wall. Click it to see how Poch\u00e9 would make it, or tick several to make them together.", u'Margin="14,0,0,0"'))
     return (
         u'<Grid x:Name="choose_g" Grid.Row="1" Grid.RowSpan="2"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>'
         u'<Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
@@ -280,12 +285,13 @@ class _Walls(D.PocheWindow):
         self.places, self.others = M.table(rows)
         self.at = dict((i, (n, letter)) for n, cells in self.places.items() for letter, some in cells.items() for i in some)
         self.helping, self.one, self.stud, self.rate = False, None, None, M.ANY
-        self.gap, self.new, self.changes = None, None, changes
+        self.gap, self.new, self.changes, self.marked = None, None, changes, {}
         width, height = F._room()
         if [r for r in rows if r.can_come]:
             foot = u"The materials come along. You see a preview first. A wall type that is already here never changes."
         else:
             foot = u"To bring walls in, open the project that has them in this same Revit." if project else u"To bring walls in, open your project first."
+        self.foot = foot
         D.PocheWindow.__init__(self, u"Your library", body(rows, height, families, left, phase, self.places, self.others),
                                [(u"clear_b", u"Clear", u"secondary"), (u"bring_b", u"Bring in walls", u"primary")],
                                message=L.top(rows, project), eyebrow=u"Library", section="families", width=width, foot=foot,
@@ -311,9 +317,11 @@ class _Walls(D.PocheWindow):
         self._ready()
         start = [i for i, r in enumerate(rows) if one is r and i in self.at]
         self.view(bool(start), start[0] if start else None)
-        if isinstance(one, tuple):
+        if isinstance(one, list):
             self.view(True)
-            self.choose_gap(*one)
+            for n, letter in one if len(one) > 1 else []:
+                self._mark(n, letter)(None, None)
+            self.choose_gap(*one[0])
         self.search_tb.Focus()
 
     def _ready(self):
@@ -328,6 +336,7 @@ class _Walls(D.PocheWindow):
             for letter in list(L.BOARDS) + list(L.PLAIN):
                 if N.missing(self.places[n].get(letter), self.rows):
                     getattr(self, "gap_%d_%s" % (n, letter)).Click += self._gap(n, letter)
+                    getattr(self, "many_%d_%s" % (n, letter)).Click += self._mark(n, letter)
         for k, _ in M.RATINGS:
             getattr(self, "rate_%s" % k).Click += self._rate(k)
         self.every_b.Click += lambda s, a: self.view(False)
@@ -339,7 +348,7 @@ class _Walls(D.PocheWindow):
         """All walls, or Help me choose. The second one starts at the wall that was open"""
         self.helping = helping
         self.every_b.Tag, self.help_b.Tag = u"" if helping else u"on", u"on" if helping else u""
-        for control, yes in ((self.find_g, not helping), (self.every_g, not helping), (self.clear_b, not helping), (self.choose_g, helping)):
+        for control, yes in ((self.find_g, not helping), (self.every_g, not helping), (self.choose_g, helping)):
             F._see(control, yes)
         if helping:
             one = one if one is not None else self.open if self.open in self.at else self.one
@@ -407,6 +416,16 @@ class _Walls(D.PocheWindow):
     def _gap(self, n, letter):
         return lambda s, a: self.choose_gap(n, letter)
 
+    def _mark(self, n, letter):
+        """tick a gap, or take the tick off. It shows the wall too, and one that can't be made gets no tick"""
+        def click(sender, args):
+            self.choose_gap(n, letter)
+            if self.marked.pop((n, letter), None) is None and self.new:
+                self.marked[(n, letter)] = self.new
+            getattr(self, "many_%d_%s" % (n, letter)).Tag = u"on" if (n, letter) in self.marked else u""
+            self.count()
+        return click
+
     def _choose(self, i):
         def click(sender, args):
             if not M.FITS[self.rate](M.hours(self.rows[i].t)):
@@ -454,6 +473,13 @@ class _Walls(D.PocheWindow):
         F._see(self.none_tb, not kept)
 
     def count(self):
+        marks = [u"P%d%s" % k for k in sorted(self.marked)] if self.helping else []
+        self.foot_tb.Text = u"Ticked: %s. You see one preview, and one undo takes them all back." % u", ".join(marks) if marks else self.foot
+        F._see(self.clear_b, bool(marks) or not self.helping)
+        if marks:                                      # the ticks go before the wall that is shown
+            self.bring_b.Content = u"Make %s" % (marks[0] if len(marks) == 1 else u"%d walls" % len(marks))
+            self.bring_b.IsEnabled = self.clear_b.IsEnabled = True
+            return
         if self.helping and self.gap:
             self.bring_b.Content = u"Make P%d%s" % self.gap
             self.bring_b.IsEnabled = bool(self.new)
@@ -488,6 +514,12 @@ class _Walls(D.PocheWindow):
         return click
 
     def _clear(self, sender, args):
+        if self.helping:
+            for k in self.marked:
+                getattr(self, "many_%d_%s" % k).Tag = u""
+            self.marked = {}
+            self.count()
+            return
         for i in self.ticked:
             getattr(self, "tick_%d" % i).Tag = u""
         self.ticked = set()
@@ -500,7 +532,9 @@ class _Walls(D.PocheWindow):
         return click
 
     def _bring(self):
-        if self.helping and self.gap:
+        if self.helping and self.marked:
+            self.done((MAKE, [self.marked[k] for k in sorted(self.marked)]))
+        elif self.helping and self.gap:
             if self.new:
                 self.done((MAKE, [self.new]))
         elif self.helping:
@@ -513,7 +547,7 @@ class _Walls(D.PocheWindow):
 def show(rows, project, families=None, left=0, ticked=(), phase=u"", others=False, one=None, changes=True):
     """project = the name of the open project, or None. families = how many the other tab has. left = wall types that are left out.
     ticked = the rows that start with a tick. phase = whose walls of other projects are offered, others = True to offer another phase.
-    one = the row to start at in Help me choose, or (stud, letter) for a gap. changes = False when nothing can be made here"""
+    one = the row to start at in Help me choose, or [(stud, letter)] for gaps: several of them start with a tick. changes = False when nothing can be made here"""
     w = _Walls(rows, project, families, left, ticked, phase, others, one, changes)
     w.ShowDialog()
     return w.result or (None, None)
