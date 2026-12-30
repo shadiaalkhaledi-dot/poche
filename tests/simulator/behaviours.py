@@ -894,6 +894,8 @@ def _(sim, i):
     frame = getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))
     if sim.odd_ways and hasattr(sim.rec(i), "frame"):
         return sim.make("Transform", _ways=[[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0]])
+    if getattr(sim.rec(i), "over", False):           # the mirroring is left out, and a half turn is all it shows (Revit, 2026-12-29)
+        frame = sim.mirror_reads or tuple((axis, sign if k == 0 else -sign if k == 1 else sign) for k, (axis, sign) in enumerate(frame))
     return sim.make("Transform", _ways=[[sign if k == axis else 0.0 for k in range(3)] for axis, sign in frame])
 
 
@@ -2260,6 +2262,7 @@ def _(sim, o, doc, eid, axis, angle):
 def turned_over(rec):
     """left and right swapped, about the part's own point."""
     rec.frame = tuple((k, -sign if k == 0 else sign) for k, sign in getattr(rec, "frame", ((0, 1), (1, 1), (2, 1))))
+    rec.over = not getattr(rec, "over", False)
 
 
 @rule("call", "ElementTransformUtils.MirrorElements", label="reference", edits=True)
@@ -2278,6 +2281,11 @@ def _(sim, o, doc, ids, plane, copies):
     return list(ids)
 
 
+rule("get", "FamilyInstance.Mirrored", "FamilyInstance.FacingFlipped", label="assumed")(lambda sim, i: getattr(sim.rec(i), "over", False))
+rule("get", "FamilyInstance.HandFlipped", label="assumed")(lambda sim, i: False)
+for _n, _k in (("HandOrientation", 0), ("FacingOrientation", 1)):
+    rule("get", "FamilyInstance." + _n, label="assumed")(lambda sim, i, k=_k: sim.xyz([sign if a == axis else 0.0 for axis, sign in [
+        getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))[k]] for a in range(3)]))
 rule("get", "FamilyInstance.CanFlipHand", label="reference")(lambda sim, i: sim.can_flip)
 
 

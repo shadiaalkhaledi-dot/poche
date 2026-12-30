@@ -29,6 +29,9 @@ def swing(templates, leave_out=()):
     for name, value, instance in (("Leaf Width", 900, True), ("Leaf Thickness", 60, True), ("Pivot Offset", 150, False), ("Pivot Depth", 30, False)):
         if name not in leave_out:
             size(s, name, value, instance)
+    # the open leaf and the ends of its two arcs. They don't follow the sizes here
+    for a, b in (((150, 150), (150, -750)), ((210, 150), (210, -750)), ((900, 0), (150, -750)), ((0, 0), (150, 150))):
+        s.add(Rec("DetailCurve", a=[v * M.MM for v in a] + [0.0], b=[v * M.MM for v in b] + [0.0], mid=None, circle=None, view_n=[0, 0, 1], settings={}, style=None, visibility=None))
     return s
 
 

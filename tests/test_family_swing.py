@@ -78,6 +78,28 @@ try:
         assert [e.visibility["_IsShownInTopBottom"] or e.visibility["_IsShownInPlanRCPCut"] or not e.visibility.get("_IsShownInFrontBack", True) for e in state.all("Extrusion")] == [False, False]
         assert [i.settings["GEOM_VISIBILITY_PARAM"] for i in state.all("FamilyInstance") if not i.nested.flat] == [57406 - 18] * 2
         assert "it followed every test" in page and "Nothing to lock" not in page and "Look at this" not in page and "save the family" in page, page
+    # a mirrored swing goes by its lines in the plan, whatever GetTransform says about it (Revit refused a good one on 2026-12-29)
+    r, page, state, _ = go("end")
+    way = "placed on a work plane that faces the view, mirrored"
+    said = dict((k[len("placed "):] if k.startswith("placed ") else k, v) for k, v in told(r).items())
+    before, after = [said["%s, %s" % (way[len("placed "):], w)] for w in ("before", "after")]
+    assert told(r)[way] == "yes" and "X (1, 0, 0); Y (0, 1, 0); mirrored False" in before and "X (-1, 0, 0); Y (0, -1, 0); mirrored True" in after, (before, after)
+    assert "box from (1000, -750, 0) to (1900, 150, 0)" in before and "box from (100, -750, 0) to (1000, 150, 0)" in after, (before, after)
+    for reads in (((0, 1), (1, 1), (2, 1)), ((0, -1), (1, 1), (2, 1))):
+        r, page, state, _ = go("end", mirror_reads=reads)
+        assert r["result"] == "PASS" and in_it(state)[0].frame[:2] == ((0, -1), (1, 1)), r["break"]
+    # but not one whose lines stay as they were, or end up at the back
+    real = behaviours.turned_over
+    for frame, words in ((((0, 1), (1, 1), (2, 1)), "still runs the wrong way"), (((0, -1), (1, -1), (2, 1)), "opens to the back")):
+        behaviours.turned_over = lambda rec: rec.__dict__.update(frame=frame, over=True)
+        try:
+            r, page, state, _ = go("end")
+        finally:
+            behaviours.turned_over = real
+        assert r["result"] == "BROKE" and untouched(state) and words in r["break"]["words"] and [k for k in told(r) if k.endswith("mirrored, after")], r["break"]
+    # a left one never gets there
+    assert not [k for k in told(go()[0]) if "mirrored" in k]
+
     # Revit won't mirror: the hand is flipped instead, or nothing stays
     r, page, state, _ = go("end", no_mirror=True, can_flip=True)
     assert r["result"] == "PASS" and "yes" in [v for k, v in told(r).items() if "hand flipped" in k], told(r)

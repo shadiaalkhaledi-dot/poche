@@ -186,6 +186,13 @@ def corners(rec):
         out = []
         for inner in rec.nested.all("Extrusion", "Revolution", "FamilyInstance"):
             out += corners(inner)
+        if rec.nested.flat:                          # its lines, turned the way it lies
+            lines = [p for inner in rec.nested.all("DetailCurve") for p in corners(inner)]
+            for p in lines:
+                q = [0.0, 0.0, 0.0]
+                for k, (axis, sign) in enumerate(getattr(rec, "frame", ((0, 1), (1, 1), (2, 1)))):
+                    q[axis] += sign * p[k]
+                out.append(q)
         return [[p[i] + rec.point[i] for i in range(3)] for p in out]
     if rec.cls in ("DetailCurve", "SymbolicCurve", "ModelCurve"):
         if rec.circle:
