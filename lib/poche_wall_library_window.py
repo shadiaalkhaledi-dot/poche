@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+"""The Walls tab of the library: every wall type drawn to one scale, in groups, and all that is known about the one you pick.
+
+It only shows what lib/poche_wall_library.py worked out. It changes nothing: it gives back what was ticked.
+
+    show(rows, project) -> (BRING, [Row]) | (FAMILIES, None) | (None, None)
+"""
+import poche_dialogs as D
+import poche_family_library_window as F
+import poche_wall_library as L
+
+BRING, FAMILIES = u"bring", u"families"
+SCALE, WIDE, HIGH = 0.4, 144, 112                   # pixels for a millimetre on a tile, and the room there
+MARK = u"#C9C4BB"
+DOTS = {L.OK: u"#9FB8A3", L.LOOK: u"#E0960F"}
+NS = u'xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"'
+TICK = u"""
+<Style x:Key="Tick" TargetType="Button">
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="Transparent" Padding="6"><Border x:Name="b" Width="18" Height="18" CornerRadius="5" Background="#FFFFFF" BorderBrush="#BDB6AA" BorderThickness="1.4">
+      <Path x:Name="p" Data="M3,7.5 L6.3,10.8 L12,4.5" Stroke="#FFFFFF" StrokeThickness="1.8" Visibility="Hidden"/></Border></Border>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/></Trigger>
+      <Trigger Property="Tag" Value="on"><Setter TargetName="b" Property="Background" Value="@ACCENT@"/>
+        <Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/><Setter TargetName="p" Property="Visibility" Value="Visible"/></Trigger>
+    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style>"""
+say = F.plain
+
+
+def text(words, size=12.5, colour=u"#1B2430", more=u""):
+    return u'<TextBlock Text="%s" FontSize="%s" Foreground="%s" TextWrapping="Wrap" %s/>' % (say(words), size, colour, more)
+
+
+def small(words, more=u""):
+    return text(words, 11.5, u"#5D6168", more)
+
+
+def dot(mark, more=u""):
+    return u'<Ellipse Width="7" Height="7" Fill="%s" HorizontalAlignment="Left" VerticalAlignment="Top" %s/>' % (DOTS.get(mark, MARK), more)
+
+
+def canvas(t, wide, high, top, bottom, most, room, named=False):
+    s = L.scale(t, room, most)
+    width = (t.get("width") or 0) * s
+    left = (wide - width) / 2.0
+    shapes, bands = L.drawing(t, left, top, bottom, s)
+    out = [u'<Path Data="%s"%s%s StrokeThickness="%s"/>' % (path, u' Fill="%s"' % fill if fill else u"", u' Stroke="%s"' % line if line else u"", thick)
+           for path, fill, line, thick in shapes if path]
+    if named:
+        middle = u'<TextBlock Text="%s" FontSize="%s" Foreground="%s" Width="60" TextAlignment="Center" Canvas.Left="%.1f" Canvas.Top="%.1f"/>'
+        out.append(u'<Path Data="M%.1f,20 H%.1f M%.1f,16 V24 M%.1f,16 V24" Stroke="#1B2430" StrokeThickness="0.9"/>' % (left, left + width, left, left + width))
+        out.append(middle % (u"%s mm" % L.T.number(t.get("width") or 0), 11.5, u"#1B2430", left + width / 2 - 30, 1))
+        for x, w, layer in bands:
+            if w >= 14:                                # a thinner one has no room for a number. The list below has them all
+                out.append(u'<Path Data="M%.1f,%d V%d" Stroke="#8A8E95" StrokeThickness="0.8"/>' % (x + w / 2, bottom + 2, bottom + 8))
+                out.append(middle % (L.T.number(layer["mm"]), 11, u"#5D6168", x + w / 2 - 30, bottom + 9))
+    return u'<Canvas Width="%d" Height="%d" HorizontalAlignment="Center" ClipToBounds="True">%s</Canvas>' % (wide, high, u"".join(out))
+
+
+def tile(i, r):
+    mark, words = L.state(r)
+    pills = u"".join(u'<Border Background="#EAF0EC" CornerRadius="4" Padding="6,1,6,2" Margin="0,0,5,0">%s</Border>' % text(w, 11)
+                     for w in (L.rating(r.t), L.sound(r.t) and u"STC %s" % L.sound(r.t)) if w)
+    tick = (u'<Button x:Name="tick_%d" Style="{StaticResource Tick}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,14,0" ToolTip="Bring this one in"/>' % i
+            if r.can_come else u"")
+    return (u'<Grid x:Name="cell_%d"><Button x:Name="tile_%d" Style="{StaticResource Tile}" Width="164" ToolTip="%s"><StackPanel>'
+            u'<Border Background="#FFFFFF" CornerRadius="8,8,0,0" Height="%d" BorderBrush="#F0EBE3" BorderThickness="0,0,0,1">%s</Border>'
+            u'<StackPanel Margin="10,7,8,10"><Grid><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="15" FontWeight="Medium" Margin="0,0,52,0" TextTrimming="CharacterEllipsis"/>'
+            u'<TextBlock Text="%s mm" FontSize="12" Foreground="#5D6168" HorizontalAlignment="Right" VerticalAlignment="Bottom"/></Grid>'
+            u'<TextBlock Text="%s" FontSize="11.5" Foreground="#5D6168" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Height="32" Margin="0,2,0,4"/>'
+            u'<StackPanel Orientation="Horizontal" Height="20">%s</StackPanel><Grid Margin="0,6,0,0">%s'
+            u'<TextBlock Text="%s" FontSize="11.5" Margin="14,0,0,0" TextTrimming="CharacterEllipsis"/></Grid></StackPanel></StackPanel></Button>%s</Grid>'
+            % (i, i, say(r.name), HIGH, canvas(r.t, 158, HIGH - 1, 9, HIGH - 10, SCALE, WIDE), say(r.mark or u"No mark"), L.T.number(r.t.get("width") or 0),
+               say(L.layers(r.t)), pills, dot(mark, u'Margin="0,5,0,0"'), say(words), tick))
+
+
+def line(label, inside):
+    return (u'<Border BorderBrush="#F0EBE3" BorderThickness="0,1,0,0" Padding="0,7"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="92"/>'
+            u'<ColumnDefinition Width="*"/></Grid.ColumnDefinitions>%s<StackPanel Grid.Column="1">%s</StackPanel></Grid></Border>'
+            % (text(label, 12, u"#6B6F76"), inside))
+
+
+def side(r):
+    """all about one wall, as a piece of a window of its own"""
+    t = r.t
+    out = [line(u"What it is", text(L.what(t)))]
+    if r.checks:
+        out.append(line(u"To check", u"".join(u"<Grid>%s%s</Grid>" % (dot(L.LOOK, u'Margin="0,6,0,0"'), text(c, more=u'Margin="14,0,0,2"')) for c in r.checks)))
+    rows = u"".join(
+        u'<Grid Margin="0,4,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
+        u'<Border Width="13" Height="13" CornerRadius="2" Background="%s" BorderBrush="#1B2430" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,2,0,0"/>'
+        u'<TextBlock Grid.Column="1" Text="%s" FontSize="12.5"/><StackPanel Grid.Column="2">%s%s</StackPanel></Grid>'
+        % (L.FILLS[L.material_kind(x["material"])], L.T.number(x["mm"]) if x["mm"] else u"\u2013", text(x["material"] or u"No material set"),
+           text(L.T.function_words(x), 11, u"#6B6F76")) for x in t["layers"])
+    if L.insulated(t):
+        rows += small(u"Insulation is only in the note, not a layer.", u'Margin="0,3,0,2"')
+    out.append(u'<Border BorderBrush="#F0EBE3" BorderThickness="0,1,0,0" Padding="0,7"><StackPanel>%s%s</StackPanel></Border>' % (text(u"Layers and materials", 12, u"#6B6F76"), rows))
+    out += [line(label, text(words) + (small(more) if more else u"")) for label, words, more in L.facts(t)]
+    mark, words, more = L.here_words(r)
+    out.append(line(u"This project", u"<Grid>%s%s</Grid>%s" % (dot(mark, u'Margin="0,6,0,0"'), text(words, more=u'Margin="14,0,0,0"'), small(more, u'Margin="0,2,0,0"') if more else u"")))
+    rest = L.rest(t)
+    if rest:
+        out.append(u'<Border BorderBrush="#F0EBE3" BorderThickness="0,1,0,0" Padding="0,7"><StackPanel>%s%s</StackPanel></Border>' % (
+            text(u"All its other data", 12, u"#6B6F76"), u"".join(text(k, 11, u"#6B6F76", u'Margin="0,6,0,0"') + text(v, 12) for k, v in rest)))
+    return (u'<StackPanel %s><Border Background="#FFFFFF" CornerRadius="12,12,0,0" BorderBrush="#F0EBE3" BorderThickness="0,0,0,1">%s</Border>'
+            u'<StackPanel Margin="18,12,18,16"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" TextWrapping="Wrap"/>%s%s</StackPanel></StackPanel>'
+            % (NS, canvas(t, 300, 184, 28, 150, 1.25, 270, True), say(r.mark or u"No mark"), small(r.name, u'Margin="0,2,0,10"'), u"".join(out)))
+
+
+def groups(rows):
+    """[(title, [index of a row])], in the order of the rows."""
+    return F.groups(rows)
+
+
+def body(rows, height, families, left):
+    chips = u"".join(u'<Button x:Name="%s_b" Style="{StaticResource Chip}"/>' % n for n in (u"all", u"new", u"here", u"rated", u"check"))
+    lists = u"".join(
+        u'<StackPanel x:Name="group_%d"><Grid Margin="0,4,14,8"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="12" FontWeight="Medium" Foreground="#6B6F76"/>'
+        u'<TextBlock x:Name="many_%d" FontSize="12" Foreground="#6B6F76" HorizontalAlignment="Right"/></Grid><WrapPanel>%s</WrapPanel></StackPanel>'
+        % (g, D.esc(D.spaced(title)), g, u"".join(tile(i, rows[i]) for i in some)) for g, (title, some) in enumerate(groups(rows)))
+    if rows:
+        lists += small(u"Finish walls (FIN) and walls with Existing in their name are left out. They belong to their own project.", u'Margin="2,6,20,4"')
+    if left:
+        lists += small(u"%s not shown: curtain and stacked walls, and walls with a profile. Bring those in by hand." % (
+            u"1 other wall type is" if left == 1 else u"%d other wall types are" % left), u'Margin="2,6,20,8"')
+    return (
+        u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>%s'
+        u'<Grid Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
+        u'<TextBox x:Name="search_tb" VerticalAlignment="Center"/><TextBlock x:Name="hint_tb" Text="Search a mark or a material" Foreground="#A4A7AC" Margin="13,0,0,0" '
+        u'VerticalAlignment="Center" IsHitTestVisible="False"/><WrapPanel Grid.Column="1" Margin="14,6,0,0">%s</WrapPanel></Grid>'
+        u'<Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="326"/></Grid.ColumnDefinitions>'
+        u'<ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,14,0"><StackPanel><TextBlock x:Name="none_tb" Foreground="#5D6168" TextWrapping="Wrap" Margin="2,10,20,8"/>%s'
+        u'</StackPanel></ScrollViewer>'
+        u'<Border Grid.Column="1" Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" CornerRadius="12" VerticalAlignment="Top"><Grid MaxHeight="%d">'
+        u'<TextBlock x:Name="pick_tb" Text="Pick a wall to see more." Foreground="#5D6168" Margin="18"/>'
+        u'<ScrollViewer x:Name="side_sv" VerticalScrollBarVisibility="Auto"><Border x:Name="side_g"/></ScrollViewer></Grid></Border></Grid></Grid>'
+        % (height, F.LOOK + TICK, F.tabs(u"walls", families, len(rows)), chips, lists, height - 104))
+
+
+def parse(xaml):
+    """a piece of a window from its text"""
+    from System.Windows.Markup import XamlReader
+    return XamlReader.Parse(xaml)
+
+
+class _Walls(D.PocheWindow):
+    def __init__(self, rows, project, families, left, ticked):
+        self.rows, self.project, self.what, self.open, self.ticked = rows, project, L.ALL, None, set()
+        width, height = F._room()
+        if [r for r in rows if r.can_come]:
+            foot = u"The materials come along. You see a preview first. A wall type that is already here never changes."
+        else:
+            foot = u"To bring walls in, open the project that has them in this same Revit." if project else u"To bring walls in, open your project first."
+        D.PocheWindow.__init__(self, u"Your library", body(rows, height, families, left),
+                               [(u"clear_b", u"Clear", u"secondary"), (u"bring_b", u"Bring in walls", u"primary")],
+                               message=L.top(rows, project), eyebrow=u"Library", section="families", width=width, foot=foot)
+        self.groups = groups(rows)
+        for i, r in enumerate(rows):
+            getattr(self, "tile_%d" % i).Click += self._pick(i)
+            if r.can_come:
+                getattr(self, "tick_%d" % i).Click += self._tick(i)
+        for button, what in self._chips():
+            button.Click += self._show(what)
+        self.tab_families.Click += lambda s, a: self.done((FAMILIES, None))
+        self.search_tb.TextChanged += lambda s, a: self.refresh()
+        self.clear_b.Click += self._clear
+        self.bring_b.Click += lambda s, a: self._bring()
+        self.refresh()
+        for i in [i for i, r in enumerate(rows) if r in ticked]:
+            self._tick(i)(None, None)
+        self.count()
+        self.pick((sorted(self.ticked) + [i for i, r in enumerate(rows) if r.can_come] + list(range(len(rows))) + [None])[0])
+        self.search_tb.Focus()
+
+    def _chips(self):
+        return ((self.all_b, L.ALL), (self.new_b, L.NEW), (self.here_b, L.HERE), (self.rated_b, L.RATED), (self.check_b, L.CHECK))
+
+    def refresh(self):
+        """what the filter and the search leave"""
+        words = self.search_tb.Text or u""
+        F._see(self.hint_tb, not words)
+        kept = L.shown(self.rows, self.what, words)
+        names = {L.ALL: u"All", L.NEW: u"Not here yet", L.HERE: u"In this project", L.RATED: u"Fire or smoke", L.CHECK: u"To check"}
+        for button, what in self._chips():
+            button.Content = u"%s %d" % (names[what], len(L.shown(self.rows, what)))
+            button.Tag = u"on" if what == self.what else u""
+            F._see(button, bool(self.project) or what not in (L.HERE, L.NEW))
+        for g, (_, some) in enumerate(self.groups):
+            fits = [i for i in some if self.rows[i] in kept]
+            for i in some:
+                F._see(getattr(self, "cell_%d" % i), i in fits)
+            getattr(self, "many_%d" % g).Text = u"%d" % len(fits)
+            F._see(getattr(self, "group_%d" % g), bool(fits))
+        self.none_tb.Text = u"" if kept else u"Nothing fits. Try another word or another button above." if self.rows else (
+            u"No wall types found. Open a project that has them, or run Survey Types in it once.")
+        F._see(self.none_tb, not kept)
+
+    def count(self):
+        n = len(self.ticked)
+        self.bring_b.Content = u"Bring in %s" % (L.many(n, u"wall") if n else u"walls")
+        self.bring_b.IsEnabled = self.clear_b.IsEnabled = bool(n)
+
+    def pick(self, i):
+        self.open = i
+        for n in range(len(self.rows)):
+            getattr(self, "tile_%d" % n).Tag = u"on" if n == i else u""
+        F._see(self.side_sv, i is not None)
+        F._see(self.pick_tb, i is None)
+        if i is not None:
+            self.side_g.Child = parse(side(self.rows[i]))
+            self.side_sv.ScrollToTop()
+
+    def _pick(self, i):
+        return lambda s, a: self.pick(i)
+
+    def _tick(self, i):
+        def click(sender, args):
+            self.ticked ^= set([i])
+            getattr(self, "tick_%d" % i).Tag = u"on" if i in self.ticked else u""
+            self.count()
+        return click
+
+    def _clear(self, sender, args):
+        for i in self.ticked:
+            getattr(self, "tick_%d" % i).Tag = u""
+        self.ticked = set()
+        self.count()
+
+    def _show(self, what):
+        def click(sender, args):
+            self.what = what
+            self.refresh()
+        return click
+
+    def _bring(self):
+        if self.ticked:
+            self.done((BRING, [self.rows[i] for i in sorted(self.ticked)]))
+
+
+def show(rows, project, families=None, left=0, ticked=()):
+    """project = the name of the open project, or None. families = how many the other tab has. left = wall types that can't be shown.
+    ticked = the rows that start with a tick"""
+    w = _Walls(rows, project, families, left, ticked)
+    w.ShowDialog()
+    return w.result or (None, None)

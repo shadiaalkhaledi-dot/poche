@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Families > Family Library.
+"""Families > Family Library. Two halves: Families and Walls.
 
 All the families Poché built, and the ones in the folders you add: a picture, the version, whether it passed its tests and is
 saved, and whether the open project holds an older version. It only looks. It never loads a family, because loading from a
 script crashed Revit: it opens the folder, and a person loads.
+
+The Walls half (lib/poche_wall_library*.py) shows wall types drawn to scale, and copies the ticked ones from another open project
+into this one: a preview first, one undo, and a type that is already here never changes.
 
 What it says comes from the reports, the files and the open model every time. No list is kept, so nothing can go out of date.
 
@@ -14,9 +17,13 @@ API used, checked against the Revit API 2025 reference:
 __title__ = "Family\nLibrary"
 __doc__ = (u"Shows all your families in one place: a picture, the version, and whether each one passed its tests and is saved. "
            u"It also shows when this project holds an older version.\n\nUse when: you want to find a family, or see whether a project "
-           u"is up to date.\nChanges in the model: none. It only looks. You load a family yourself.")
+           u"is up to date. Its Walls tab shows wall types with their layers, materials and ratings.\nChanges in the model: Families only looks, and "
+           u"you load a family yourself. Walls adds the wall types you tick, with their materials, after a preview. One undo step.")
 
+import io
+import json
 import os
+import time
 
 from pyrevit import DB, forms, revit, script
 from poche_names import name_of
@@ -75,9 +82,86 @@ def read():
     return L.rows(said, files, in_model(set(said) | set(files)), [built])
 
 
+# ---- the Walls half -------------------------------------------------------------------------------
+def read_walls():
+    """([Row], the open project's name or None, how many types can't be shown)"""
+    import poche_types_revit as R                    # here, so the Families half opens without them
+    import poche_wall_library as WL
+    import poche_wall_library_revit as WR
+    ours, others, left, project, names = [], [], 0, None, []
+    if kind == u"project":
+        project = R.model_name(doc)
+        ours, left = WR.walls(doc)
+        names.append(project)
+        for other, name, _ in WR.B.sources(doc):
+            types, more = WR.walls(other)
+            others.append((name, None if doc.IsReadOnly else other, types))
+            left += more
+            names.append(name)
+    return WL.rows(ours, others, WL.kept(os.path.join(ui.exchange_dir(__file__), "types"), names), project), project, left
+
+
+def report(picked, checked, fresh):
+    """the same file Bring In Types saves, so one reader is enough. Its path, or None"""
+    import poche_types as T
+    folder = os.path.join(ui.exchange_dir(__file__), "types")
+    path = os.path.join(folder, T.file_name(u"brought into " + picked[0].into, time.strftime("%Y-%m-%d %H%M%S")))
+    try:
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps({"format": u"poche-types-brought", "version": 1, "from": u", ".join(sorted(set(r.of for r in picked))),
+                                      "types": [{"name": n, "wrong": w} for n, w in checked], "new_materials": fresh,
+                                      "notes": [u"%s: %s" % (r.name, c) for r in picked for c in r.checks]},
+                                     indent=1, sort_keys=True, ensure_ascii=False))
+        return path
+    except (IOError, OSError):
+        return None
+
+
+def walls(families):
+    """the Walls window until it is left: True = back to the families. Never script.exit() here: after a change pyRevit would
+    answer Cancelled, and Revit would take the walls out again."""
+    import poche_wall_library as WL
+    import poche_wall_library_window as WW
+    global many_walls
+    rows, project, left = read_walls()
+    many_walls, ticked = len(rows), []
+    while True:
+        answer, ticked = WW.show(rows, project, families, left, ticked or [])
+        if answer != WW.BRING:
+            return answer == WW.FAMILIES
+        import poche_wall_library_revit as WR
+        have = WR.materials(doc)
+        ask, words, detail = WL.preview(ticked, have)
+        if not D.confirm(ask, words, yes=u"Bring them in", detail=detail, eyebrow=u"Library", section=SEC, width=640):
+            continue
+        error = WR.bring(doc, ticked)
+        if error:
+            D.notice(u"Nothing was changed", u"The walls were not brought in. Everything was undone.", detail=error, eyebrow=u"Library", section=SEC, ok=u"Close")
+            return False
+        try:
+            checked, fresh = WR.checked(doc, ticked), sorted(WR.materials(doc) - have)
+            title, words, detail = WL.after(checked, fresh)
+            for r in ticked:
+                r.into = project
+            path = report(ticked, checked, fresh)
+            detail += u"\n\n" + (u"Report: %s" % path if path else u"The report could not be saved.")
+        except Exception as ex:                      # they are in by now, so say it whatever happens here
+            title, words, detail = u"The walls are in, but not checked", u"The check stopped, so look at them yourself. One undo takes them back.", u"%s" % ex
+        D.notice(title, words, detail=detail, eyebrow=u"Library", section=SEC, ok=u"Close", width=640)
+        return False
+
+
 kind = None if doc is None else u"family" if doc.IsFamilyDocument else u"project"
+many_walls = None
 while True:
-    answer, path = W.show(read(), kind)
+    found = read()
+    answer, path = W.show(found, kind, many_walls)
+    if answer == W.WALLS:
+        if walls(len(found)):
+            continue
+        break
     if answer != W.FOLDER:
         break
     folder = forms.pick_folder(title=u"Pick a folder with families")       # Windows' own window: Poché has none for folders
