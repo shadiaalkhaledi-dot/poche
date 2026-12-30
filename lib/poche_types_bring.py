@@ -9,7 +9,7 @@ API used, checked against the Revit API 2025 reference:
   ElementTransformUtils.CopyElements(Document, ICollection<ElementId>, Document, Transform, CopyPasteOptions)
   CopyPasteOptions.SetDuplicateTypeNamesHandler, IDuplicateTypeNamesHandler, DuplicateTypeAction
   CompoundStructure: GetWallSweepsInfo, HasStructuralDeck; WallSweepType; WallSweepInfo.ProfileId
-  Application.Documents, Document: IsLinked, IsFamilyDocument, IsReadOnly; Transaction
+  Element.CreatedPhaseId; Application.Documents, Document: IsLinked, IsFamilyDocument, IsReadOnly; Transaction
 """
 from System.Collections.Generic import List
 
@@ -53,7 +53,7 @@ def by_hand(group, t):
 
 
 def read(doc):
-    """(types this button can bring, [(name, why not)])"""
+    """(types this button can bring, [the others, each with why not])"""
     rows, left = [], []
     for group, cls, _ in R.KINDS:
         for t in DB.FilteredElementCollector(doc).OfClass(getattr(DB, cls)):
@@ -62,7 +62,7 @@ def read(doc):
             except Exception as ex:
                 why = u"could not be read: %s" % ex
             if why:
-                left.append((R.name_of(t), why))
+                left.append({"group": group, "id": t.Id.ToString(), "name": R.name_of(t), "why": why, "used": {"count": 0}})
                 continue
             row = R._read_type(doc, group, t, {})
             row["element"] = t.Id
@@ -71,7 +71,7 @@ def read(doc):
 
 
 def used(doc, rows):
-    """how often each of these types is placed in its own project"""
+    """how often each of these types is placed in its own project, in all and by the phase it is built in"""
     here = dict((r["id"], r) for r in rows)
     for _, _, categories in R.KINDS:
         for category in categories:
@@ -79,6 +79,12 @@ def used(doc, rows):
                 row = here.get(e.GetTypeId().ToString())
                 if row is not None:
                     row["used"]["count"] += 1
+                    R._bump(row["used"].setdefault("built", {}), e.CreatedPhaseId.ToString())
+
+
+def of_phase(rows, phase):
+    """only the types with something built in this phase, counted for this phase alone"""
+    return [dict(r, used={"count": r["used"]["built"][phase]}) for r in rows if phase in r["used"].get("built", {})]
 
 
 def families(doc):
