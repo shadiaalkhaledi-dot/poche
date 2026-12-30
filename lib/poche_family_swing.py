@@ -17,9 +17,11 @@ A person said on 2026-12-29 that a swing which passed every test didn't show in 
 with the leaf hidden, kept, and after the last undo. When it goes with the leaf, the hiding is undone. The answers and a picture of the plan go in the report.
 check_it() asks the same about a swing that is there already, and changes nothing.
 
-NOT PROVEN IN REVIT YET: mirroring a detail item in a 3D family, its locks after that, and hiding nested parts through the number behind their Visibility
-Settings. Calls checked against Poch\u00e9's Revit 2025 reference: ElementTransformUtils: MirrorElements(doc, ids, plane, copies) MoveElement,
-FamilyInstance: GetTransform GetReferences CanFlipHand flipHand Location, ItemFactoryBase.NewAlignment, Dimension: References FamilyLabel IsLocked,
+A mirrored swing is judged by the box around its lines in the plan. GetTransform leaves the mirroring out (Revit refused a right-hand swing for it on
+2026-12-29), so it can't say which way a mirrored one runs. What Revit says about it goes in the report, before and after.
+
+NOT PROVEN IN REVIT YET: the locks of a mirrored detail item in a 3D family. Calls checked against Poch\u00e9's Revit 2025 reference: ElementTransformUtils: MirrorElements(doc, ids, plane, copies) MoveElement,
+FamilyInstance: GetTransform GetReferences CanFlipHand flipHand Location Mirrored HandFlipped FacingFlipped HandOrientation FacingOrientation, ItemFactoryBase.NewAlignment, Dimension: References FamilyLabel IsLocked,
 FamilyManager: Set CurrentType CanElementParameterBeAssociated AssociateElementParameterToFamilyParameter GetAssociatedFamilyParameter,
 FamilyParameter: Formula Definition StorageType, FamilyType.AsDouble (nothing for an empty size), GenericForm: GetVisibility SetVisibility IsSolid, FamilyElementVisibility: IsShownInTopBottom IsShownInPlanRCPCut. The ways to
 place it come from poche_family_engine.ways_in. For what the plan shows: FilteredElementCollector(document, viewId), Element: IsHidden get_BoundingBox,
@@ -179,6 +181,7 @@ class Work(object):
         self.step, self.item = 0, u""
         self.told, self.cases, self.said, self.by_hand = [], [], [], []
         self.part, self.locks, self.hidden = None, [], 0
+        self.turned = False                          # was it mirrored or flipped after it was placed?
         self.shown, self.id = None, None             # does the plan show it, as Revit answered last. None = no answer
 
     def start(self, k):
@@ -220,7 +223,7 @@ class Work(object):
             for turn, flip in ((u"", None), (u", mirrored", self.mirror), (u", its hand flipped", self.flip)):
                 trial = DB.SubTransaction(self.doc)
                 trial.Start()
-                self.item, lies = how + turn, None
+                self.item, lies, self.turned = how + turn, None, False
                 try:
                     self.part = put_down(self.doc, put)
                     upright(self.doc, self.part, l.plan)
@@ -228,7 +231,10 @@ class Work(object):
                     if flip is None and lies != self.side:
                         raise BuildError(u"Its leaf runs the wrong way there.")
                     if flip is not None:
+                        self.tell(u"%s, before" % self.item, self.ways())
                         flip()
+                        self.turned = True
+                        self.tell(u"%s, after" % self.item, self.ways())
                         if self.lies() != self.side:
                             raise BuildError(u"Its leaf still runs the wrong way.")
                     self.link()
@@ -254,11 +260,40 @@ class Work(object):
 
     def lies(self):
         """1 when its leaf runs to the right in plan and it opens to the front, -1 when it is the mirror image of that."""
+        if self.turned:
+            return self.drawn()
         ways = self.part.GetTransform()
         x, y = ways.BasisX.X, ways.BasisY.Y
         if y < 1 - 1e-6 or abs(x) < 1 - 1e-6:
             raise BuildError(u"It doesn't lie straight in the plan.")
         return 1 if x > 0 else -1
+
+    def drawn(self):
+        """the same, by the box around its lines. From the hinge the leaf runs far to one side, and its long end swings further to the front
+        than its short end to the back."""
+        box, p = self.part.get_BoundingBox(self.leaf.plan), self.part.Location.Point
+        if box is None:
+            raise BuildError(u"Revit gives no box around its lines in the plan.")
+        left, right, front, back = p.X - box.Min.X, box.Max.X - p.X, p.Y - box.Min.Y, box.Max.Y - p.Y
+        if front <= back:
+            raise BuildError(u"It opens to the back in the plan.")
+        if max(left, right) < 3 * min(left, right):
+            raise BuildError(u"Its lines don't show which way the leaf runs.")
+        return 1 if right > left else -1
+
+    def ways(self):
+        """how it lies, in Revit's own answers on one line. An answer that doesn't come never stops the work."""
+        part, t = self.part, []
+        spot = lambda v: u"(%s)" % u", ".join(u"%g" % (round(c, 3) + 0.0) for c in (v.X, v.Y, v.Z))
+        for word, ask in ((u"X", lambda: spot(part.GetTransform().BasisX)), (u"Y", lambda: spot(part.GetTransform().BasisY)),
+                          (u"mirrored", lambda: part.Mirrored), (u"hand flipped", lambda: part.HandFlipped), (u"facing flipped", lambda: part.FacingFlipped),
+                          (u"hand", lambda: spot(part.HandOrientation)), (u"facing", lambda: spot(part.FacingOrientation)),
+                          (u"at", lambda: spot(part.Location.Point.Multiply(MM))), (u"box", lambda: self.box(self.leaf.plan))):
+            try:
+                t.append(u"%s %s" % (word, ask()))
+            except Exception as ex:
+                t.append(u"%s: no answer, %s" % (word, first_line(ex)))
+        return u"; ".join(t)
 
     def mirror(self):
         before = self.part.Id.ToString()
