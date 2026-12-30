@@ -20,7 +20,7 @@ OK, LOOK, NONE = u"ok", u"check", u""                           # the dots of th
 SURVEY = re.compile(r"^Types (.+) \d{4}-\d\d-\d\d \d{4,6}\.json$")
 ORDER = [u"Fire and smoke partitions", u"Shaft walls", u"Concrete and block", u"Exterior walls", u"Partitions, no rating",
          u"Generic", u"Templates, not filled in"]
-KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
+KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel|\bfurring|\bhat (?:track|channel)", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
          (r"air space|air gap", u"air"), (r"membrane|barrier|roofing|flashing", u"membrane"), (r"brick", u"brick"),
          (r"block|\bcmu\b", u"block"), (r"fib(?:re|er)[- ]cement|cladding", u"cladding"), (r"concrete", u"concrete"), (r"plywood", u"plywood"),
          (r"gypsum|\bboard\b|\bgyp\b|sheathing", u"board"), (r"tile|porcelain", u"tile"), (r"stone|marble|granite", u"stone"),
@@ -31,8 +31,12 @@ HOURS = [re.compile(r"\d[a-z]?R(\d)(?![A-Za-z0-9])"), re.compile(r"(\d(?:\.\d)?)
 LEFT_OUT = re.compile(r"FIN(?![A-Za-z])|.*(?<![A-Za-z])existing(?![A-Za-z])", re.I)      # a finish drawn as a wall, or a wall of one building:
                                                      # they belong to their own project
 SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*mm", re.I)
-UP_TO = re.compile(r"extend(?:ing)?\b[^\n]*?\bto\s+(?:the\s+)?([^\n]+)", re.I)
-HIDDEN = set([u"Category", u"Design Option", u"Family Name", u"Type Name", u"Width", u"Type Mark", u"Fire Rating", u"Function"])
+HIDDEN = set([u"Category", u"Design Option"])         # the same on every wall type
+TITLES = {u"S": u"Shaft walls", u"W": u"W walls", u"block": u"Block wall", u"concrete": u"Concrete wall"}
+STUDS = {1: 22, 2: 42, 3: 64, 4: 92, 5: 152, 6: 203}        # how a mark reads: P partition, the number its stud in mm, R the rating in hours, R0 smoke
+BOARDS = {u"": (0, 0), u"a": (1, 0), u"c": (2, 0), u"e": (1, 1), u"g": (2, 1), u"j": (2, 2)}    # the letter after it goes up with the layers:
+PLAIN = {u"b": u"a", u"d": u"c", u"f": u"e", u"h": u"g", u"k": u"j"}       # boards on each side of the stud, and the next one adds insulation
+RANK = [u"P", u"S", u"W", u"block", u"concrete"]
 
 
 class Row(object):
@@ -42,7 +46,10 @@ class Row(object):
         self.t, self.state, self.of, self.source, self.there = t, state, of, source, there
         self.differs, self.checks, self.name = list(differs), [], t["name"]
         self.mark = (t.get("type_mark") or u"").strip()
-        self.group = group(t)
+        letter = self.mark[:1] if re.match(r"[PSW]\d", self.mark) else u""
+        self.kind = _solid(self) or letter
+        self.number = int(re.match(r"\d+", self.mark[1:]).group(0)) if letter else 0
+        self.group = (u"P1, furring" if self.number == 1 else u"P%d, %d mm stud" % (self.number, STUDS[self.number]) if self.number in STUDS else u"P%d" % self.number) if self.kind == u"P" else TITLES.get(self.kind) or group(t)
 
     can_come = property(lambda self: self.state == NEW and self.source is not None)
     is_here = property(lambda self: self.state in (HERE, SAME, DIFFERENT))
@@ -65,7 +72,8 @@ def parameter(t, *words):
 
 
 def note(t):
-    return parameter(t, u"wall assembly").replace(u"\r\n", u"\n").replace(u"\r", u"\n")
+    lines = parameter(t, u"wall assembly").replace(u"\r\n", u"\n").replace(u"\r", u"\n").split(u"\n")
+    return u"\n".join(x.rstrip() for x in lines)
 
 
 def insulated(t):
@@ -92,7 +100,9 @@ def rated_hours(t):
 
 
 def hour_words(n):
-    return u"%s hour%s" % (T.number(n), u"" if n in (0, 1) else u"s") if n == 0 or n * 2 == int(n * 2) else u"%d min" % round(n * 60)
+    if n == 0:
+        return u"smoke separation"
+    return u"%s hour%s" % (T.number(n), u"" if n == 1 else u"s") if n * 2 == int(n * 2) else u"%d min" % round(n * 60)
 
 
 def rating(t):
@@ -100,8 +110,7 @@ def rating(t):
     n = rated_hours(t)
     if n is None:
         return (t.get("fire_rating") or u"").strip()
-    smoke = n == 0 and [v for v in t.get("params", {}).values() if u"smoke" in v.lower()]
-    return u"Smoke, 0 hour" if smoke else hour_words(n)
+    return hour_words(n)
 
 
 def sound(t):
@@ -156,27 +165,42 @@ def what(t):
     return u", ".join(parts + ([rating(t)] if rating(t) else []))
 
 
-def up_to(t):
-    for text in [note(t)] + [v for k, v in sorted(t.get("params", {}).items()) if u"comments" in k.lower()]:
-        m = UP_TO.search(text)
-        if m:
-            words = re.sub(r"\s+", u" ", m.group(1)).strip(u" .")
-            if len([c for c in words if c.isupper()]) > len([c for c in words if c.islower()]):
-                words = words.lower()
-            return words[:1].upper() + words[1:]
-    return u""
+def wrong_stud(t):
+    """what is wrong with the stud for this mark, or an empty text"""
+    m, studs = re.match(r"P(\d+)", (t.get("type_mark") or u"").strip()), [x["mm"] for x in t["layers"] if material_kind(x["material"]) == u"stud"]
+    size = STUDS.get(int(m.group(1))) if m else None
+    if not size or not studs or [x for x in studs if abs(x - size) <= 2]:
+        return u""
+    return u"Stud %s, P%s is %d" % (T.number(max(studs)), m.group(1), size)
+
+
+def wrong_layers(t):
+    """what is wrong with the layers for the letter in this mark, or an empty text. A letter that is not in the table says nothing"""
+    m = re.match(r"P(\d+)([a-z]?)(?:R\d)?$", (t.get("type_mark") or u"").strip())
+    kinds = [material_kind(x["material"]) for x in t["layers"]]
+    if not m or int(m.group(1)) not in STUDS or u"stud" not in kinds or (m.group(2) not in BOARDS and m.group(2) not in PLAIN):
+        return u""
+    letter, at = m.group(2), kinds.index(u"stud")
+    boards = tuple(sorted((kinds[:at].count(u"board"), kinds[at:].count(u"board")), reverse=True))
+    soft = insulated(t) or u"insulation" in kinds
+    if boards != BOARDS[PLAIN.get(letter, letter)] or u"plywood" in kinds or u"metal" in kinds:
+        return u"Layers don\u2019t fit %s" % m.group(0)
+    return u"" if soft == (letter in PLAIN) else u"%s has insulation" % m.group(0) if letter in PLAIN else u"%s has no insulation" % m.group(0)
 
 
 def faults(t, marks):
     """what doesn't agree inside this type. marks = {mark: how many types have it}. Poche only says it, a person decides."""
     out, named, rated = [], named_hours(t), rated_hours(t)
+    mark = (t.get("type_mark") or u"").strip()
+    for wrong in (wrong_stud(t), wrong_layers(t)):
+        if wrong:
+            out.append(wrong)
     if named is not None and rated is None:
         out.append(u"No fire rating filled in")
     elif named is not None and abs(named - rated) > 0.01:
         out.append(u"Name says %s" % hour_words(named))
     if u"##" in t["name"]:
         out.append(u"Name isn\u2019t finished")
-    mark = (t.get("type_mark") or u"").strip()
     if mark and u"#" not in mark and marks.get(mark, 0) > 1:
         out.append(u"%s is used %s" % (mark, u"twice" if marks[mark] == 2 else u"%d times" % marks[mark]))
     said = SIZE.search(note(t))
@@ -191,8 +215,30 @@ def faults(t, marks):
 
 
 # ---- all of them ----
-def kept(folder, skip):
-    """[(project, [its wall types])] from the newest survey file of every project whose name is not in skip"""
+def phases(path, change=None):
+    """{project: the phase whose new walls the library offers, or u"" for all of them}, as a person picked. change = {project: phase} to save"""
+    out = {}
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            out = dict(x.rstrip(u"\n").split(u"\t", 1) for x in f if u"\t" in x)
+    except (EnvironmentError, ValueError):
+        pass
+    if change:
+        out.update(change)
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"".join(u"%s\t%s\n" % x for x in sorted(out.items())))
+    return out
+
+
+def of_phase(types, phase):
+    """the same types, where each one without a wall built in this phase is marked old. Of the old ones only partitions are offered, see older()"""
+    return [dict(t, old=bool(phase) and phase not in (t.get("used") or {}).get("phases", {})) for t in types]
+
+
+def kept(folder, skip, picked=None):
+    """[(project, [its wall types])] from the newest survey file of every project whose name is not in skip. picked = phases()"""
     best = {}
     for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         m = SURVEY.match(n)
@@ -204,7 +250,7 @@ def kept(folder, skip):
             with io.open(os.path.join(folder, n), encoding="utf-8") as f:
                 data = json.loads(f.read())
             if data.get("format") == T.FORMAT and data["model"].lower() not in skip:
-                out.append((data["model"], [t for t in data["types"] if t["group"] == u"Walls" and t["layers"]]))
+                out.append((data["model"], of_phase([t for t in data["types"] if t["group"] == u"Walls" and t["layers"]], (picked or {}).get(data["model"]))))
         except (EnvironmentError, ValueError, KeyError, AttributeError, TypeError):
             continue
     return out
@@ -217,15 +263,24 @@ def _solid(r):
 
 
 def chosen(some):
-    """the rows that belong in the library: marks like SHOW, but only one plain concrete wall and one plain block wall. That
-    is one with a fire rating, and this project's own before another's."""
+    """the rows that belong in the library: marks like SHOW, but only one plain concrete wall and one plain block wall. A wall
+    of another project whose stud doesn't fit its mark is an old type that only has the same mark, so it is left out.
+    The one concrete or block wall is one with a fire rating, and this project's own before another's."""
     if SHOW is None:
         return some
-    fits = [r for r in some if SHOW.match(r.mark) and (_solid(r) == u"block" or r.mark[0] != u"B")]
+    fits = [r for r in some if SHOW.match(r.mark) and (r.is_here or not wrong_stud(r.t)) and (_solid(r) == u"block" or r.mark[0] != u"B")]
     best = {}
     for r in sorted(fits, key=lambda r: (not rating(r.t), not r.is_here, r.state == KEPT, T.natural(r.mark), T.natural(r.name))):
         best.setdefault(_solid(r), r)
     return [r for r in fits if not _solid(r) or r is best[_solid(r)]]
+
+
+def older(t, there):
+    """True for a partition of an earlier phase that completes the set (decided 29 Dec 2026): it is placed somewhere, its stud fits its
+    mark, and no wall in there has that mark already"""
+    mark = (t.get("type_mark") or u"").strip()
+    m = re.match(r"P(\d+)", mark)
+    return bool(m and int(m.group(1)) in STUDS and (t.get("used") or {}).get("phases") and not wrong_stud(t) and mark not in there)
 
 
 def rows(ours, others, files, here=None):
@@ -234,13 +289,16 @@ def rows(ours, others, files, here=None):
     key = lambda t: ((t.get("family") or u"").lower(), t["name"].lower())
     names = set(key(t) for types in [ours] + [x[2] for x in others] + [x[1] for x in files] for t in types)
     fits = lambda types: [t for t in types if not LEFT_OUT.match(t["name"])]
-    out, seen = [], {}
+    out, seen, late = [], {}, []
     for t in fits(ours):
         seen[key(t)] = r = Row(t, HERE, here)
         out.append(r)
     for of, source, types in others:
         for t in fits(types):
             old = seen.get(key(t))
+            if old is None and t.get("old"):
+                late.append((t, NEW, of, source))
+                continue
             if old is None:
                 seen[key(t)] = r = Row(t, NEW, of, source)
                 out.append(r)
@@ -249,15 +307,22 @@ def rows(ours, others, files, here=None):
                 old.state, old.there = DIFFERENT if old.differs else SAME, of
     for of, types in files:
         for t in fits(types):
-            if key(t) not in seen:
+            if key(t) not in seen and t.get("old"):
+                late.append((t, KEPT, of, None))
+            elif key(t) not in seen:
                 seen[key(t)] = r = Row(t, KEPT, of)
                 out.append(r)
+    there = set(r.mark for r in out if r.is_here or not wrong_stud(r.t))
+    for t, state_, of, source in late:                      # after all the others, so a new wall always comes before an old one
+        if key(t) not in seen and older(t, there):
+            seen[key(t)] = r = Row(t, state_, of, source)
+            out.append(r)
     out, marks = chosen(out), {}
     for r in out:
         marks[r.mark] = marks.get(r.mark, 0) + 1
     for r in out:
         r.checks = faults(r.t, marks)
-    return sorted(out, key=lambda r: (ORDER.index(r.group), not r.mark, T.natural(r.mark), r.t.get("width") or 0, T.natural(r.name))), len(names) - len(out)
+    return sorted(out, key=lambda r: (RANK.index(r.kind) if r.kind else len(RANK), r.number if r.kind == u"P" else 0, ORDER.index(group(r.t)) if not r.kind else 0, not r.mark, T.natural(r.mark), r.t.get("width") or 0, T.natural(r.name))), len(names) - len(out)
 
 
 def shown(some, what_, text=u""):
@@ -300,17 +365,20 @@ def here_words(r):
 
 
 def facts(t):
-    """[(label, text, a small line)] for the right side, only what is filled in"""
-    listing = parameter(t, u"fire reference") or parameter(t, u"frr reference")
-    code = t.get("params", {}).get(u"Assembly Code")
-    out = [(u"Fire rating", rating(t), listing if rating(t) else u""), (u"Sound", u"STC %s" % sound(t) if sound(t) else u"", parameter(t, u"stc reference")),
-           (u"Goes up to", up_to(t), u""), (u"Used as", t.get("function") or u"", u"Assembly code %s" % code if code else u"")]
-    return [f for f in out if f[1]]
+    """[(label, text, a small line)]: the columns of a wall type schedule in their order, a dash where nothing is filled in"""
+    rated = (t.get("fire_rating") or u"").strip()
+    out = [(u"Type", (t.get("type_mark") or u"").strip(), u""), (u"Assembly", note(t), u""), (u"Fire rating (mins)", rated, rating(t) if rating(t) != rated else u""),
+           (u"Fire rating (ref)", parameter(t, u"fire reference") or parameter(t, u"frr reference"), u""), (u"STC", sound(t), u""),
+           (u"STC reference", parameter(t, u"stc reference"), u""), (u"Notes", parameter(t, u"notes"), u"")]
+    return [(label, text or u"\u2013", more) for label, text, more in out]
 
 
 def rest(t):
-    """[(name, text)]: every other setting of the type that holds something, as Revit shows it"""
-    return [(k, v.replace(u"\r\n", u"\n").strip()) for k, v in sorted(t.get("params", {}).items(), key=lambda x: T.natural(x[0])) if k not in HIDDEN]
+    """[(name, text)]: every field of the type as Revit shows it, the ones that hold nothing too. A saved survey only has the filled ones"""
+    said = dict((k, v.replace(u"\r\n", u"\n").strip()) for k, v in t.get("params", {}).items())
+    for k in t.get("empty", []):
+        said.setdefault(k, u"")
+    return [(k, said[k]) for k in sorted(said, key=T.natural) if k not in HIDDEN]
 
 
 def preview(picked, have):
