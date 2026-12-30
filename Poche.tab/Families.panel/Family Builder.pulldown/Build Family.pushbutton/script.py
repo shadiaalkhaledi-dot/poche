@@ -23,10 +23,11 @@ In an empty family from the wall based generic template it also offers a trial: 
 its planes? The trial is undone, and only its report stays: see lib/poche_family_wall.py.
 
 In the family of a pivot door's leaf with a plan swing loaded, it offers to place that swing: locked to the hinge and the face, linked to the
-width and the thickness, and tested. See lib/poche_family_swing.py.
+width and the thickness, and tested. See lib/poche_family_swing.py. In a door whose panels hold such a swing, it offers to hide everything else in plan:
+see lib/poche_family_hide.py.
 """
 __title__ = "Build\nFamily"
-__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
+__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing. Or a door is open whose panels hold a swing, to hide the rest in plan.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf, or hides the parts of the open door in plan. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
 
 import io
 import os
@@ -34,6 +35,7 @@ import os
 from pyrevit import DB, HOST_APP, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
+import poche_family_hide as hiding
 import poche_family_listen as listen
 import poche_family_page as page
 import poche_family_recipe as R
@@ -55,6 +57,8 @@ ALL = u"all the small parts"
 SHARE = u"shared"                                    # tick Shared in the 2D parts that are saved
 WALL = u"wall"                                       # the trial in an empty wall based family
 SWING = u"swing"                                     # place a loaded plan swing in the open leaf
+HIDE = u"hide door"                                  # hide everything in plan but the panels that hold a swing
+HIDE_CARD = (HIDE, u"Hide the door in plan", u"Frames and hardware too. Only the swings in the panels stay visible")
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -271,6 +275,32 @@ def place_swing():
     # no script.exit() from here on: Revit would take the swing out again (see stop)
 
 
+def hide_door():
+    """hide every part of the open door in plan, except the ones that hold a plan swing."""
+    try:
+        inside = hiding.look_inside(doc)
+        away, stay, unknown = hiding.sort(doc, inside)
+    except Exception as ex:
+        stop(u"Poch\u00e9 couldn't look inside the parts", u"Nothing was changed.", u"%s" % ex)
+    if not stay:
+        stop(u"No part with a plan swing", (u"Poch\u00e9 couldn't look inside the parts below. Close them if they are open in Revit, then click again." if unknown else
+                                            u"Load the panels with their swing into this door first.") + u" Nothing was changed.",
+             u"\n".join(u"%s: %s" % (n, inside[n]) for n in sorted(set(unknown))) or None)
+    detail = [u"Hidden in plan:"] + hiding.counted(away) + [u"", u"Left alone, for the swing inside:"] + hiding.counted(stay)
+    if unknown:
+        detail += [u"", u"Left alone, Poch\u00e9 couldn't look inside:"] + hiding.counted(unknown)
+    if not D.confirm(u"Hide %d parts in plan?" % len(away), u"Only the swings stay visible in a floor plan. 3D and elevations stay as they are. "
+                     u"Nothing is saved, and one Ctrl+Z takes it back.", yes=u"Hide them", detail=u"\n".join(detail), eyebrow=u"Families", section=SEC):
+        script.exit()
+    done = hiding.hide(doc, inside, reports, u"Poche button", listen=listen.listen)
+    out = script.get_output()                        # no script.exit() from here on (see stop)
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(hiding.page(done))
+    if done["file"] and D.confirm(u"The report is saved", hiding.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
+                                  detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+
+
 def show_swing(done):
     """bring the floor plan up, add its picture to the report, and show the page."""
     try:
@@ -310,6 +340,8 @@ tidy()
 
 # ---- 0. is this a family that waits for its check? -------------------------------
 note = run.built_here(doc, notes) if open_family else None
+is_door = open_family and hiding.is_offered(doc)
+choice = None
 if note:
     swap = u" and ".join(p["name"] for p in R.swaps(R.family_of(note["recipe"], note["name"])))
     by_hand = u" and ".join(p["part"] for p in note["made"].get("to_place") or [])
@@ -317,7 +349,7 @@ if note:
     choice = D.choose(u"Check %s?" % note["name"], [
         (u"check", u"Check this family", u"Tries every test size%s. Nothing is changed" % (
             u", with %s doing the swapping" % swap if swap else u"")),
-        (u"build", u"Build another family", u"Open a new, empty family for it first")],
+        (u"build", u"Build another family", u"Open a new, empty family for it first")] + ([HIDE_CARD] if is_door else []),
         eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once %s." % (
             note["when"], u" and ".join(([u"you have placed " + by_hand] if by_hand else []) + ([u"you have linked " + linked] if linked else []) + ([u"its parts are tied to " + swap] if swap else []))))
     if choice is None:
@@ -333,12 +365,14 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
+if is_door:
+    options.insert(0, HIDE_CARD)
 if open_family and swing.is_offered(doc):
     options.insert(0, (SWING, u"Place the plan swing", u"In the open leaf: locks it, links it and tests it"))
 if open_family and wall.is_wall_based(doc):
     options.append((WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
-choice = D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
+choice = HIDE if choice == HIDE else D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                   message=u"Pick the file from the family page. These are the newest in your Downloads folder." + (
                       u"\n\nA newer Poch\u00e9 is out. Click Help > Update, then pyRevit > Reload, and come back." if is_newer else u""))
 if choice is None:
@@ -427,5 +461,7 @@ def build(choice):
 
 if choice == SWING:
     place_swing()
+elif choice == HIDE:
+    hide_door()
 else:
     build(choice)

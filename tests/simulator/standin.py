@@ -325,6 +325,7 @@ class Sim(object):
         self.vanishes = None                # vanishes(state, element) = True for what a plan doesn't show, see behaviours.shows
         self.no_mirror = False              # True = Revit doesn't mirror a placed part
         self.mirror_reads = None            # what GetTransform gives for a mirrored part. None = a half turn
+        self.locked_families, self.edited_families = (), ()      # names that Revit won't open for editing, or has open already
         self.can_flip = False               # True = a placed part's hand can be flipped
         self.odd_ways = False               # True = a 2D part in a side view gives directions that don't fit the view
         self.no_formula = None              # what a parameter without a formula says: None, or an empty text. Not seen in Revit yet
