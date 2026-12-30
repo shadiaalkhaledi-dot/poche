@@ -606,7 +606,7 @@ class _Fill(PocheWindow):
     """rows: [(key, label, sub, default)]. One text box per row; a grey line under it shows
     what the text makes (example(key, text) -> preview text)."""
 
-    def __init__(self, rows, title, button, column, example, **kw):
+    def __init__(self, rows, title, button, column, example, first=u"Sheet collection", **kw):
         self.keys, self.example = [], example
         rx = []
         for i, r in enumerate(rows):
@@ -625,7 +625,7 @@ class _Fill(PocheWindow):
                 u'<ColumnDefinition Width="170"/></Grid.ColumnDefinitions>'
                 u'<TextBlock Text="%s" Foreground="#8A8E95" FontFamily="Jost, Segoe UI" FontSize="10.5"/>'
                 u'<TextBlock Grid.Column="1" Text="%s" Foreground="#8A8E95" FontFamily="Jost, Segoe UI" '
-                u'FontSize="10.5"/></Grid>' % (esc(spaced(u"Sheet collection")), esc(spaced(column))))
+                u'FontSize="10.5"/></Grid>' % (esc(spaced(first)), esc(spaced(column))))
         body = (u'<StackPanel>%s<Border Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" '
                 u'CornerRadius="10" Padding="16,10"><ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto">'
                 u'<ScrollViewer.Resources><Style TargetType="ScrollBar" BasedOn="{StaticResource Thin}"/>'
@@ -661,9 +661,9 @@ class _Fill(PocheWindow):
 
 
 def fill_in(rows, title, message=None, button=u"Next", column=u"Prefix", example=None,
-            eyebrow=u"Sheets", section="sheets", width=640):
-    """rows: [(key, label, sub, default)]. Returns {key: text} (stripped), or None if closed."""
-    w = _Fill(rows, title, button, column, example, message=message, eyebrow=eyebrow, section=section,
+            eyebrow=u"Sheets", section="sheets", width=640, first=u"Sheet collection"):
+    """rows: [(key, label, sub, default)]. first, column: the two headings. Returns {key: text} (stripped), or None if closed."""
+    w = _Fill(rows, title, button, column, example, first=first, message=message, eyebrow=eyebrow, section=section,
               width=width)
     w.ShowDialog()
     return w.result
