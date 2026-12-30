@@ -56,6 +56,8 @@ assert not L.wrong_layers(wall(u"n", two[:1] + two + two[2:], u"P4jR2")) and not
 assert L.faults(block, {}) == [u"Note says 200 mm"] and L.faults(template, {u"W#": 4}) == []
 assert L.faults(wall(u"MT-## 1 Hour", two), {}) == [u"No fire rating filled in", u"Name isn\u2019t finished"]
 assert L.faults(wall(u"X9zR1", two, rating=u"60"), {}) == [u"No ULC number"]
+stone = [(u"Structure", u"Concrete Block", 240)]
+assert L.faults(wall(u"X9R2", stone, rating=u"120"), {}) == [u"No fire reference"] and L.faults(wall(u"X9R2", stone, rating=u"120", Fire_Reference=u"Code, table 1"), {}) == []
 assert L.faults(wall(u"Wall Tile", [(u"Structure", u"Rubber Base", 6)]), {}) == [u"Named tile, made of rubber"]
 
 # ---- where they come from ----
@@ -134,6 +136,28 @@ for t in (rated, shaft, block, template, bare, wall(u"C", [(u"Structure", u"Conc
     assert abs(bands[-1][0] + bands[-1][1] - 10 - t["width"] * s) < .01 and t["width"] * s <= 144.01 and len(bands) == len(t["layers"])
     numbers = [float(n) for p in shapes for n in L.re.findall(r"-?\d+\.\d+", p[0])]
     assert min(numbers) >= 0 and max(numbers) <= 160, t["name"]
+
+# ---- how a mark reads, and the places by build-up ----
+import poche_wall_marks as M          # noqa: E402
+layered = lambda a, size, b: [(u"Finish1", BOARD, 16)] * a + [(u"Structure", STUD, size)] + [(u"Finish2", BOARD, 16)] * b
+row = lambda mark, layers, rating=u"", **k: L.Row(wall(u"n " + mark, layers, mark, rating, **k), L.NEW, u"Main", 1)
+assert M.MANY == 11 and sorted(list(M.LETTERS.values()) + list(M.SOFT.values())) == [u"", u"a", u"b", u"c", u"d", u"e", u"f", u"g", u"h", u"j", u"k"]
+assert M.place(row(u"P4", layered(0, 92, 0))) == (4, u"") and M.place(row(u"P4fR1", layered(1, 92, 1), **soft)) == (4, u"f") and M.place(row(u"P4", layered(0, 92, 0), **soft)) is None
+assert M.place(row(u"P5h", layered(1, 152, 2), **soft)) == (5, u"h") and M.place(row(u"P5MR2", layered(2, 152, 2))) == (5, u"j"), "by its layers, not by its letter"
+assert M.place(row(u"P2", layered(1, 92, 0))) == (4, u"a") and not M.place(row(u"P9", layered(1, 92, 0))) and not M.place(row(u"S3", layered(1, 64, 1)))
+assert not M.place(row(u"P3l", [(u"Finish1", u"Plywood", 19)] + layered(1, 64, 0))) and not M.place(row(u"P3", [(u"Structure", u"Steel Stud", 64)] * 2)) and not M.place(row(u"P4", layered(0, 80, 0)))
+some = [row(u"P4eR1", layered(1, 92, 1), u"60"), row(u"P4e", layered(1, 92, 1)), row(u"P4eR0", layered(1, 92, 1), u"0"), row(u"P3l", [(u"Finish1", u"Plywood", 19)] + layered(0, 64, 0)), row(u"P4b", layered(1, 92, 0), **soft)]
+places, others = M.table(some)
+assert places[4] == {u"e": [1, 2, 0], u"b": [4]} and others[3] == [3] and not places[3] and sorted(places) == [1, 2, 3, 4, 5, 6]
+assert [M.way(r.t) for r in some[:3]] == [u"1 hour", u"No rating", u"Smoke"] and M.way({"name": u"n", "fire_rating": u"see plan"}) == u"see plan"
+assert M.hours(wall(u"X9eR2", two)) == 2, "a rating that is only in the name still counts"
+assert M.short(4, u"g") == u"2 boards, 92 stud, 1 board" and M.short(1, u"b") == u"1 board, 22 furring, insulation" and M.short(4, u"") == u"92 stud"
+assert M.sentence(4, u"f", some[0].t) == u"92 mm stud, one board on each side, with insulation. Its fire rating is 1 hour."
+assert M.sentence(1, u"a", some[1].t) == u"22 mm furring, one board on one side. It has no fire rating." and M.sentence(4, u"e", some[2].t).endswith(u"It is a smoke separation.")
+assert M.key(u"P4fR1") == [(u"P", u"Partition"), (u"4", u"92 mm stud"), (u"f", u"One board on each side, insulation"), (u"R1", u"Fire rating of 1 hour")]
+assert M.key(u"P5") == [(u"P", u"Partition"), (u"5", u"152 mm stud")] and M.key(u"P5MR0")[2:] == [(u"M", u"Not one of the usual letters"), (u"R0", u"Smoke separation")] and M.key(u"P9") == M.key(u"W1") == []
+assert M.family(some, [1, 0], 4, u"e") == [(1, u"P4e", u"No rating", u"Not here yet"), (None, u"P4eR0", u"Smoke", u"None found"), (0, u"P4eR1", u"1 hour", u"Not here yet"),
+                                           (None, u"P4eR2", u"2 hours", u"Needs a ULC design")], M.family(some, [1, 0], 4, u"e")
 print("WALL WORDS PASSED")
 if sys.version_info[0] < 3:
     sys.exit()
@@ -187,6 +211,43 @@ T.SCRIPT.append(lambda w: (None if w.ticked == set([1]) and w.open == 1 and w.ti
 assert WW.show(many, u"Mine", ticked=rows[1:2]) == (WW.FAMILIES, None)
 T.SCRIPT.append(lambda w: (None if w.none_tb.Text and seen(w, "pick_tb") and not seen(w, "here_b") and u"open your project" in w.foot_tb.Text else 1 / 0, T.press(w, T.Key.Escape)))
 assert WW.show([], None) == (None, None)
+L.SHOW = SHOW
+real_rows = L.rows([wall(u"m", layered(1, 92, 0), u"P4a")], [(u"Main", 1, [wall(u"n" + m, l, m, f, **k) for m, l, f, k in (
+    (u"P4eR1", layered(1, 92, 1), u"60", dict(N=u"ULC W1")), (u"P4e", layered(1, 92, 1), u"", {}), (u"P5", layered(0, 152, 0), u"", {}), (u"P3l", [(u"Finish1", u"Plywood", 19)] + layered(0, 64, 0), u"", {}))])], [], u"Mine")[0]
+L.SHOW = None
+mark = lambda w: w.rows[w.one].mark if w.one is not None else None
+at = dict((r.mark, i) for i, r in enumerate(real_rows))
+
+
+def helped(w):
+    assert not w.helping and seen(w, "every_g") and not seen(w, "choose_g") and w.every_b.Tag == u"on"
+    T.click(w.tile_0); T.click(w.help_b)
+    assert w.helping and seen(w, "choose_g") and not seen(w, "every_g") and not seen(w, "find_g") and not seen(w, "clear_b") and mark(w) != u"P3l", mark(w)
+    T.click(w.stud_4)
+    assert seen(w, "table_4") and not seen(w, "table_5") and mark(w) == u"P4a" and not w.bring_b.IsEnabled and w.stud_4.Content.endswith(u"2 of 11")
+    assert u"In this project" in w.help_g.Child and u"One board on one side" in w.help_g.Child and u"P4aR2" in w.help_g.Child
+    T.click(getattr(w, "way_%d" % at[u"P4eR1"]))
+    assert mark(w) == u"P4eR1" and w.bring_b.IsEnabled and w.bring_b.Content == u"Bring in P4eR1" and w.place_4_e.BorderBrush == WW.ACCENT != w.place_4_a.BorderBrush
+    T.click(w.rate_none)
+    assert mark(w) == u"P4a" and w.place_4_e.Opacity == 1
+    T.click(w.rate_one)
+    assert mark(w) == u"P4eR1" and w.place_4_a.Opacity < 1 and w.rate_one.Tag == u"on"
+    T.click(w.picture_4_a)
+    assert mark(w) == u"P4a" and w.rate == WW.M.ANY, "a wall picked by hand goes before the filter"
+    T.click(w.stud_6)
+    assert mark(w) is None and seen(w, "nopick_tb") and not w.bring_b.IsEnabled and w.nopick_tb.Text
+    T.click(w.bring_b); T.press(w, T.Key.Enter)
+    assert not w.closed
+    T.click(w.every_b)
+    assert seen(w, "every_g") and w.bring_b.Content == u"Bring in walls"
+    T.click(w.help_b); T.click(w.stud_4); T.click(w.picture_4_e); T.click(getattr(w, "way_%d" % at[u"P4eR1"])); T.click(w.bring_b)
+
+
+T.SCRIPT.append(helped)
+assert WW.show(real_rows, u"Mine") == (WW.ONE, [real_rows[at[u"P4eR1"]]])
+assert u"None found" in T.SHOWN[-1].xaml and u"only in All walls: P3l" in T.SHOWN[-1].xaml and u"2 boards, 92 stud, 1 board" in T.SHOWN[-1].xaml
+T.SCRIPT.append(lambda w: (None if w.helping and mark(w) == u"P4eR1" and not w.ticked else 1 / 0, T.press(w, T.Key.Escape)))
+assert WW.show(real_rows, u"Mine", one=real_rows[at[u"P4eR1"]]) == (None, None)
 print("WALL WINDOW PASSED")
 
 # ---- the button, from the families to the walls and into a fake project ----
@@ -242,6 +303,10 @@ try:
     still = lambda w: (None if len(w.ticked) == 1 else 1 / 0, shut(w))
     doc = press([over, tick, still])
     assert doc.log == [] and ASKED[0][0] == u"Bring 1 wall type into this project?", "no to the preview changes nothing, and the tick stays"
+    one = lambda w: w.done((WW.ONE, [r for r in w.rows if r.can_come]))
+    again = lambda w: (None if not w.ticked else 1 / 0, shut(w))
+    doc = press([over, one, again])
+    assert doc.log == [] and ASKED[0][0] == u"Bring 1 wall type into this project?", "one picked in Help me choose goes the same way"
     YES = [True]
     doc = press([over, tick])
     assert doc.log == ["group", "start", "commit", "kept"] and SAID[0][0] == u"1 wall is in" and u"all the same" in SAID[0][1], SAID

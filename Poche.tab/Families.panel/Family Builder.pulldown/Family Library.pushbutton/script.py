@@ -142,7 +142,7 @@ def walls(families):
     import poche_wall_library_revit as WR
     global many_walls
     ours, others, project, curtain = read_walls()
-    again, phases, ticked, rows = False, {}, [], None
+    again, phases, ticked, rows, one = False, {}, [], None, None
     while True:
         if rows is None:
             picked = which_phase(WL, WR, others, again)
@@ -153,11 +153,12 @@ def walls(families):
             rows, left = WL.rows(ours, [(n, d, WL.of_phase(t, phases.get(n))) for n, d, t, _ in others], files, project)
             many_walls, ticked = len(rows), []
         used = sorted(set(phases[x[0]] for x in others if phases.get(x[0])))
-        answer, ticked = WW.show(rows, project, families, left + curtain, ticked or [], u" or ".join(used), bool([x for x in others if len(x[3]) > 1]))
+        answer, ticked = WW.show(rows, project, families, left + curtain, [] if one else ticked or [], u" or ".join(used), bool([x for x in others if len(x[3]) > 1]), one)
+        one = ticked[0] if answer == WW.ONE else None
         if answer == WW.PHASE:
             again, rows = True, None
             continue
-        if answer != WW.BRING:
+        if answer not in (WW.BRING, WW.ONE):
             return answer == WW.FAMILIES
         have = WR.materials(doc)
         ask, words, detail = WL.preview(ticked, have)
