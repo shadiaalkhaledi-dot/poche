@@ -20,7 +20,7 @@ OK, LOOK, NONE = u"ok", u"check", u""                           # the dots of th
 SURVEY = re.compile(r"^Types (.+) \d{4}-\d\d-\d\d \d{4,6}\.json$")
 ORDER = [u"Fire and smoke partitions", u"Shaft walls", u"Concrete and block", u"Exterior walls", u"Partitions, no rating",
          u"Generic", u"Templates, not filled in"]
-KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel|\bfurring", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
+KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel|\bfurring|\bhat (?:track|channel)", u"stud"), (r"z-?girt", u"girt"), (r"insulation", u"insulation"),
          (r"air space|air gap", u"air"), (r"membrane|barrier|roofing|flashing", u"membrane"), (r"brick", u"brick"),
          (r"block|\bcmu\b", u"block"), (r"fib(?:re|er)[- ]cement|cladding", u"cladding"), (r"concrete", u"concrete"), (r"plywood", u"plywood"),
          (r"gypsum|\bboard\b|\bgyp\b|sheathing", u"board"), (r"tile|porcelain", u"tile"), (r"stone|marble|granite", u"stone"),
@@ -49,7 +49,7 @@ class Row(object):
         letter = self.mark[:1] if re.match(r"[PSW]\d", self.mark) else u""
         self.kind = _solid(self) or letter
         self.number = int(re.match(r"\d+", self.mark[1:]).group(0)) if letter else 0
-        self.group = (u"P%d, %d mm stud" % (self.number, STUDS[self.number]) if self.number in STUDS else u"P%d" % self.number) if self.kind == u"P" else TITLES.get(self.kind) or group(t)
+        self.group = (u"P1, furring" if self.number == 1 else u"P%d, %d mm stud" % (self.number, STUDS[self.number]) if self.number in STUDS else u"P%d" % self.number) if self.kind == u"P" else TITLES.get(self.kind) or group(t)
 
     can_come = property(lambda self: self.state == NEW and self.source is not None)
     is_here = property(lambda self: self.state in (HERE, SAME, DIFFERENT))
@@ -233,7 +233,7 @@ def phases(path, change=None):
 
 
 def of_phase(types, phase):
-    """the same types, where each one without a wall built in this phase is marked old. Old ones are never offered"""
+    """the same types, where each one without a wall built in this phase is marked old. Of the old ones only partitions are offered, see older()"""
     return [dict(t, old=bool(phase) and phase not in (t.get("used") or {}).get("phases", {})) for t in types]
 
 
@@ -275,13 +275,21 @@ def chosen(some):
     return [r for r in fits if not _solid(r) or r is best[_solid(r)]]
 
 
+def older(t, there):
+    """True for a partition of an earlier phase that completes the set (decided 29 Dec 2026): it is placed somewhere, its stud fits its
+    mark, and no wall in there has that mark already"""
+    mark = (t.get("type_mark") or u"").strip()
+    m = re.match(r"P(\d+)", mark)
+    return bool(m and int(m.group(1)) in STUDS and (t.get("used") or {}).get("phases") and not wrong_stud(t) and mark not in there)
+
+
 def rows(ours, others, files, here=None):
     """([Row] in the order of the window, how many types are left out). ours = this project's wall types, others = [(project's name, the open project, types)],
     files = [(project's name, types)]. Finish and existing walls are left out (decided 29 Dec 2026). A name is shown once: this project's own first, then an open project, then a file."""
     key = lambda t: ((t.get("family") or u"").lower(), t["name"].lower())
     names = set(key(t) for types in [ours] + [x[2] for x in others] + [x[1] for x in files] for t in types)
     fits = lambda types: [t for t in types if not LEFT_OUT.match(t["name"])]
-    out, seen = [], {}
+    out, seen, late = [], {}, []
     for t in fits(ours):
         seen[key(t)] = r = Row(t, HERE, here)
         out.append(r)
@@ -289,6 +297,7 @@ def rows(ours, others, files, here=None):
         for t in fits(types):
             old = seen.get(key(t))
             if old is None and t.get("old"):
+                late.append((t, NEW, of, source))
                 continue
             if old is None:
                 seen[key(t)] = r = Row(t, NEW, of, source)
@@ -298,9 +307,16 @@ def rows(ours, others, files, here=None):
                 old.state, old.there = DIFFERENT if old.differs else SAME, of
     for of, types in files:
         for t in fits(types):
-            if key(t) not in seen and not t.get("old"):
+            if key(t) not in seen and t.get("old"):
+                late.append((t, KEPT, of, None))
+            elif key(t) not in seen:
                 seen[key(t)] = r = Row(t, KEPT, of)
                 out.append(r)
+    there = set(r.mark for r in out if r.is_here or not wrong_stud(r.t))
+    for t, state_, of, source in late:                      # after all the others, so a new wall always comes before an old one
+        if key(t) not in seen and older(t, there):
+            seen[key(t)] = r = Row(t, state_, of, source)
+            out.append(r)
     out, marks = chosen(out), {}
     for r in out:
         marks[r.mark] = marks.get(r.mark, 0) + 1

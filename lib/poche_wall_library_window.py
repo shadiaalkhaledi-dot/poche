@@ -125,7 +125,7 @@ def body(rows, height, families, left, phase):
         % (g, D.esc(D.spaced(title)), g, u"".join(tile(i, rows[i]) for i in some)) for g, (title, some) in enumerate(groups(rows)))
     if left:
         lists += small(u"%s left out. The library shows the P, S and W types, one concrete wall and one block wall%s." % (
-            u"1 other wall type is" if left == 1 else u"%d other wall types are" % left, u". From another project only the ones built in %s" % phase if phase else u""), u'Margin="2,6,20,8"')
+            u"1 other wall type is" if left == 1 else u"%d other wall types are" % left, u". From another project only the ones built in %s, and the older partitions that complete the set" % phase if phase else u""), u'Margin="2,6,20,8"')
     return (
         u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>%s'
         u'<Grid Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'

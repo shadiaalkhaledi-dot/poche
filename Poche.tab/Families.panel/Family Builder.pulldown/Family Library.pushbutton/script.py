@@ -91,7 +91,7 @@ def which_phase(WL, WR, others, again):
         if len(there) < 2 or (not again and known.get(name) in [u""] + [p for p, _ in there]):
             continue
         phase = D.pick([(p, None, p, WL.many(n, u"wall type")) for p, n in there] + [(u"", None, u"Any phase", u"also what is not placed")],
-                       u"New in which phase?", message=u"The library offers only the walls of %s that are built in that phase. Poch\u00e9 remembers it." % name,
+                       u"New in which phase?", message=u"The library offers the walls of %s that are built in that phase, and the older partitions that complete the set. Poch\u00e9 remembers it." % name,
                        button=u"Next", noun=u"phases", eyebrow=u"Library", section=SEC)
         if phase is None:
             return None

@@ -99,6 +99,15 @@ aged = [dict(main[0], used={"count": 1, "phases": {u"New": 1}}), dict(main[1], u
 some, left = L.rows([main[2]], [(u"Main", 1, L.of_phase(aged, u"New"))], [])
 assert [(r.name, r.state) for r in some] == [(u"a", L.NEW), (u"c", L.SAME)] and left == 1, "an old one is not offered, but still compared"
 assert len(L.rows([], [(u"Main", 1, L.of_phase(aged, u""))], [])[0]) == 3
+at = lambda phase, *a: dict(wall(*a), used={"count": 1, "phases": {phase: 1}})
+aged = [at(u"New", u"new", two, u"P4e"), at(u"Old", u"fits", two, u"P4eR1"), at(u"Old", u"look-alike", two, u"P2e"), at(u"Old", u"same mark", two, u"P4e"),
+        at(u"Old", u"shaft", two, u"S4"), dict(wall(u"nowhere", two, u"P4f"), used={"count": 0, "phases": {}})]
+aged = L.of_phase(aged, u"New")
+assert [(r.name, r.can_come) for r in L.rows([], [(u"Main", 1, aged)], [])[0]] == [(u"new", True), (u"fits", True)], "an older partition that completes the set"
+assert [(r.name, r.state) for r in L.rows([], [], [(u"Main", aged)])[0]] == [(u"new", L.KEPT), (u"fits", L.KEPT)]
+assert [r.name for r in L.rows([wall(u"mine", two, u"P4eR1")], [(u"Main", 1, aged)], [])[0]] == [u"new", u"mine"]
+hat = L.Row(wall(u"hat", [(u"Structure", u"Hat Track", 22), (u"Finish1", u"Gypsum Board", 16)], u"P1a"), L.HERE, u"Main")
+assert hat.group == u"P1, furring" and not L.wrong_stud(hat.t) and not L.wrong_layers(hat.t)
 old = wall(u"old", two, u"P2")
 assert [r.name for r in L.rows([], [(u"Main", 1, [old, wall(u"new", two, u"P4e")])], [])[0]] == [u"new"] and len(L.rows([old], [], [])[0]) == 1
 L.SHOW = None
