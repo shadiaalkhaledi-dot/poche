@@ -25,6 +25,7 @@ KINDS = [(r"wood stud", u"wood stud"), (r"shaft ?wall|\bstuds?\b|\bchannel", u"s
          (r"block|\bcmu\b", u"block"), (r"fib(?:re|er)[- ]cement|cladding", u"cladding"), (r"concrete", u"concrete"), (r"plywood", u"plywood"),
          (r"gypsum|\bboard\b|\bgyp\b|sheathing", u"board"), (r"tile|porcelain", u"tile"), (r"stone|marble|granite", u"stone"),
          (r"rubber|vinyl", u"rubber"), (r"\bfrp\b", u"FRP"), (r"metal|steel|alumin", u"metal"), (r"wood|oak|maple", u"wood")]
+SHOW = re.compile(r"[PSWB]\d")                        # the marks in the library: P, S and W types, and B for block (decided 29 Dec 2026). None = every type
 KINDS = [(re.compile(p, re.I), k) for p, k in KINDS]
 HOURS = [re.compile(r"\d[a-z]?R(\d)(?![A-Za-z0-9])"), re.compile(r"(\d(?:\.\d)?)[ _-]*(?:hours?|hr)\b", re.I)]
 LEFT_OUT = re.compile(r"FIN(?![A-Za-z])|.*(?<![A-Za-z])existing(?![A-Za-z])", re.I)      # a finish drawn as a wall, or a wall of one building:
@@ -209,10 +210,29 @@ def kept(folder, skip):
     return out
 
 
+def _solid(r):
+    """concrete or block, for a plain wall of only that. Else an empty text"""
+    kind = material_kind(r.t["layers"][0]["material"]) if len(r.t["layers"]) == 1 else u""
+    return kind if kind in (u"concrete", u"block") else u""
+
+
+def chosen(some):
+    """the rows that belong in the library: marks like SHOW, but only one plain concrete wall and one plain block wall. That
+    is one with a fire rating, and this project's own before another's."""
+    if SHOW is None:
+        return some
+    fits = [r for r in some if SHOW.match(r.mark) and (_solid(r) == u"block" or r.mark[0] != u"B")]
+    best = {}
+    for r in sorted(fits, key=lambda r: (not rating(r.t), not r.is_here, r.state == KEPT, T.natural(r.mark), T.natural(r.name))):
+        best.setdefault(_solid(r), r)
+    return [r for r in fits if not _solid(r) or r is best[_solid(r)]]
+
+
 def rows(ours, others, files, here=None):
-    """[Row] in the order of the window. ours = this project's wall types, others = [(project's name, the open project, types)],
+    """([Row] in the order of the window, how many types are left out). ours = this project's wall types, others = [(project's name, the open project, types)],
     files = [(project's name, types)]. Finish and existing walls are left out (decided 29 Dec 2026). A name is shown once: this project's own first, then an open project, then a file."""
     key = lambda t: ((t.get("family") or u"").lower(), t["name"].lower())
+    names = set(key(t) for types in [ours] + [x[2] for x in others] + [x[1] for x in files] for t in types)
     fits = lambda types: [t for t in types if not LEFT_OUT.match(t["name"])]
     out, seen = [], {}
     for t in fits(ours):
@@ -232,12 +252,12 @@ def rows(ours, others, files, here=None):
             if key(t) not in seen:
                 seen[key(t)] = r = Row(t, KEPT, of)
                 out.append(r)
-    marks = {}
+    out, marks = chosen(out), {}
     for r in out:
         marks[r.mark] = marks.get(r.mark, 0) + 1
     for r in out:
         r.checks = faults(r.t, marks)
-    return sorted(out, key=lambda r: (ORDER.index(r.group), not r.mark, T.natural(r.mark), r.t.get("width") or 0, T.natural(r.name)))
+    return sorted(out, key=lambda r: (ORDER.index(r.group), not r.mark, T.natural(r.mark), r.t.get("width") or 0, T.natural(r.name))), len(names) - len(out)
 
 
 def shown(some, what_, text=u""):
