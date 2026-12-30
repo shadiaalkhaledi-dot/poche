@@ -1,5 +1,6 @@
 title: "Wall and\nCeiling"
-tooltip: "Learn the wall, ceiling, floor and roof types of a project (Survey Types), and bring types into a project, from one phase of another project, doors too, or from your list (Bring In Types)."
+tooltip: "Learn the wall, ceiling, floor and roof types of a project (Survey Types), and bring types into a project, from one phase of another project, doors too, or from your list (Bring In Types). Correct Types puts right what types say, from a list of fixes."
 layout:
   - Survey Types
   - Bring In Types
+  - Correct Types
