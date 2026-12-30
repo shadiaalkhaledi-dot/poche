@@ -189,7 +189,7 @@ def saved():
 
 
 try:
-    assert not press(Plain(IsFamilyDocument=True)) and SAID and not press(None) and SAID
+    assert not press(None) and SAID
     assert not press(project()) and [r[2:] for r in ASKED[0]] == [(u"All kinds", u"More than one category"), (u"Door list", u"Doors")]
     assert not os.listdir(work), "closing the list saves nothing"
     d = project()
@@ -225,6 +225,28 @@ try:
     got = json.loads(saved()[1])
     assert got["disagree"] == 1 and got["not_read"] == 1 and u"Trust Revit" in PAGES[0], "Revit's own list wins"
     assert press(project(), u"u71") and json.loads(saved()[1])["families"] == [] and u"nothing to compare" in PAGES[0]
+
+    # in an open family: the button's own steps. What it does to the family is tested in test_fields_family.py
+    import poche_fields_family as A
+    door, said = Plain(IsFamilyDocument=True, Title=u"Door.rfa"), []
+    assert press(door) and u"Study the schedule first" in SAID[0][0]
+    d = project()
+    d.ActiveView = d.all[70]
+    assert press(d)                                      # the study it reads
+    A.category_of, A.is_shared, added = lambda d: u"Doors", lambda d: True, []
+    A.compare = lambda d, study: ([x for x in study["fields"] if x["name"] == u"Leaf"], [], [u"Sum"])
+    good = {"added": [{"name": u"Leaf", "shows": u"Steel"}], "broke": None, "at": u"", "undone": True, "kept": True, "file": None}
+    A.add = lambda d, fields: added.append([f["name"] for f in fields]) or dict(good)
+    poche_dialogs.confirm = lambda *a, **k: said.append((a, k)) or len(said) > 1
+    assert press(door) and not added and not SAID and u"Add 1 field to Door.rfa?" == said[0][0][0], "a no changes nothing"
+    assert u"row of its own" in said[0][0][1] and u"Leaf" in said[0][1]["detail"] and u"same name: Sum" in said[0][1]["detail"]
+    assert press(door) and added == [[u"Leaf"]] and SAID[0][0] == u"1 field added"
+    reports = [n for n in os.listdir(os.path.join(work, "schedules")) if n.startswith(u"Fields added Door ")]
+    assert len(reports) == 1 and reports[0].endswith(u".txt")
+    good.update(added=[], broke=u"no", undone=True, kept=False)
+    assert press(door) and SAID[0][0] == u"It didn't work" and u"as it was" in SAID[0][1]
+    A.category_of = lambda d: u"Windows"
+    assert press(door) and u"doesn't fit" in SAID[0][0]
     os.environ["POCHE_EXCHANGE"] = os.path.join(work, "a file")
     with io.open(os.environ["POCHE_EXCHANGE"], "w") as out:
         out.write(u"")
