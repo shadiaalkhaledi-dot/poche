@@ -7,7 +7,7 @@ is or isn't in it, and saves exchange\\schedules\\Schedule <name> <time>.json.""
 __title__ = "Study\nSchedule"
 __doc__ = (u"Reads one schedule: which fields are shared, project or built-in parameters, with their ids, the filters and the "
            u"sorting. Then it checks every placed family and says which fields it lacks and what keeps it out. "
-           u"In an open family, it adds the shared fields that the studied schedule needs.\n\n"
+           u"In an open family, it adds the shared fields that the studied schedule needs, and the codes they print.\n\n"
            u"Use when: something you placed doesn't show in a schedule, or a new family has to fit one.\n"
            u"Changes in the model: nothing in a project (read only). In a family: adds the fields after your yes, in one undo step.")
 
@@ -16,7 +16,7 @@ import json
 import os
 import time
 
-from pyrevit import DB, revit, script
+from pyrevit import DB, HOST_APP, forms, revit, script
 import poche_dialogs as D
 import poche_fields as F
 import poche_fields_revit as R
@@ -48,34 +48,114 @@ def add_to_family():
     study, category = have[which][1], A.category_of(doc)
     if category != study["category"]:
         return say(u"This family doesn't fit that schedule", u"%s lists %s. This family is in %s." % (study["schedule"], study["category"], category))
-    fields, has, taken = A.compare(doc, study)
+    missing, has, taken = A.compare(doc, study)
     clash = u"Not added, because another parameter has the same name: %s." % u", ".join(taken) if taken else u""
-    if not fields:
+    picking = [f for f in has if A.picks_a_part(f)]
+    if not missing and not picking:
         return say(u"Nothing to add", clash or u"This family has every field that %s needs from it." % study["schedule"])
-    ask = u"For %s. No value is set, nothing is saved, and one Ctrl+Z takes it back." % study["schedule"]
+    notes, memory = os.path.join(folder, "last choices.json"), {}
+    try:
+        with io.open(notes, encoding="utf-8") as f:
+            memory = json.load(f)
+    except Exception:                                  # no choices yet, or a damaged file
+        pass
+    before = memory.get("skipped") or []
+    rows = [(f["name"], None, f["name"], f["kind"]) for f in missing] + [(f["name"], None, f["name"], u"here already, change its code") for f in picking]
+    ticked = D.pick(rows, u"Which fields?", message=u"%s needs these from the family. Untick what this one shouldn't have." % study["schedule"],
+                    multiselect=True, button=u"Next", noun=u"fields", preselect=[r[0] for r in rows if r[0] not in before],
+                    eyebrow=u"Schedule", section="families")
+    if not ticked:
+        return None
+    memory["skipped"] = [r[0] for r in rows if r[0] not in ticked]
+    fields, codes = [f for f in missing if f["name"] in ticked], []
+    picking = [f for f in fields + picking if A.picks_a_part(f) and f["name"] in ticked]
+    if picking:
+        old = memory.get("codes") or {}
+        typed = D.fill_in([(f["name"], f["name"], u"Leave it blank for an empty column", old.get(f["name"], A.shown(doc, f)) or u"") for f in picking],
+                          u"What should the schedule print?", message=u"Type the short code for each one, as your office writes it.", column=u"Code",
+                          first=u"Field", eyebrow=u"Schedule", section="families")
+        if typed is None:
+            return None
+        bad = [t for t in typed.values() if [c for c in t if c in A.BAD]]
+        if bad:
+            return say(u"That code can't be a family's name", u"Leave out these signs: %s" % A.BAD, u"\n".join(bad))
+        codes = [(f, typed[f["name"]]) for f in picking]
+        memory["codes"] = dict(old, **typed)
+    try:
+        with io.open(notes, "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps(memory, indent=1, sort_keys=True, ensure_ascii=False))
+    except Exception:                                  # only a memory: next time it asks again
+        pass
+    dash = u""
+    try:
+        blank = [f for f, code in codes if not code]
+        if blank and not A.takes_empty(doc, fields, blank[0]):
+            codes = [(f, code or A.DASH) for f, code in codes]
+            dash = u"Revit doesn't leave such a field empty, so a dash is used."
+        absent = sorted(set(code for _, code in codes if code and A.code_type(doc, code) is None))
+        if absent:
+            home = os.path.join(ui.exchange_dir(__file__), "families")
+            made = [A.make_code(HOST_APP.app, find_template(home, A.TEMPLATE), category, code, os.path.join(home, "codes")) for code in absent]
+            show_file(made[0])
+            return say(u"Load %s, then click again" % u" and ".join(absent), u"Poch\u00e9 made %s: empty, with only the code as its name. Use Insert > "
+                       u"Load Family to load %s into this family. Then click Study Schedule again. Your choices are kept, and nothing is added yet. %s"
+                       % (F.plural(len(made), u"small family", u"small families"), u"it" if len(made) == 1 else u"them", dash), u"\n".join(made))
+    except Exception as ex:
+        return say(u"It didn't work", u"Nothing was added. If this family looks changed, close it without saving. Send this to Claude.", u"%s" % ex)
+    ask = u"For %s. The family isn't saved, and one Ctrl+Z takes it back. %s" % (study["schedule"], dash)
     if A.is_shared(doc):
         ask += u" This family is Shared, so it is probably a part of another one. With these fields it can get a row of its own."
-    lines = [u"%s \u00b7 %s" % (f["name"], f["kind"]) for f in fields] + ([clash] if clash else [])
-    if not D.confirm(u"Add %s to %s?" % (F.plural(len(fields), u"field"), doc.Title), ask, yes=u"Add", detail=u"\n".join(lines),
-                     eyebrow=u"Schedule", section="families"):
+    code_of = dict((f["name"], code) for f, code in codes)
+    lines = [u"%s \u00b7 %s%s" % (f["name"], u"new, " if f in fields else u"", (code_of[f["name"]] or u"empty") if f["name"] in code_of else f["kind"])
+             for f in fields + [f for f, _ in codes if f not in fields]] + ([clash] if clash else [])
+    title = u"Add %s to %s?" % (F.plural(len(fields), u"field"), doc.Title) if fields else u"Change the codes in %s?" % doc.Title
+    if not D.confirm(title, ask, yes=u"Add" if fields else u"Change", detail=u"\n".join(lines), eyebrow=u"Schedule", section="families"):
         return None
-    done = A.add(doc, fields)
-    done.update(family=doc.Title, schedule=study["schedule"], had=has, same_name=taken, asked=[f["name"] for f in fields])
+    done = A.add(doc, fields, codes)
+    done.update(family=doc.Title, schedule=study["schedule"], had=[f["name"] for f in has], same_name=taken, asked=lines)
     path = os.path.join(folder, u"Fields added %s %s.txt" % (doc.Title.replace(u".rfa", u""), time.strftime("%Y-%m-%d %H%M%S")))
     try:
         with io.open(path, "w", encoding="utf-8") as f:
             f.write(u"" + json.dumps(done, indent=1, sort_keys=True, ensure_ascii=False))
     except Exception as ex:
         path = u"The report couldn't be saved: %s" % ex
-    detail = [u"%s%s" % (a["name"], u" \u00b7 now shows %s" % a["shows"] if a["shows"] else u"") for a in done["added"]]
+    detail = [u"%s%s" % (a["name"], u" \u00b7 %s" % a["shows"] if a["shows"] else u"") for a in done["added"]]
     detail += [x for x in (clash, done["file"], path) if x]
     if done["broke"]:
         said = (u"Everything was undone, so the family is as it was." if done["undone"] else
                 u"Press Ctrl+Z once." if done["kept"] else u"Close this family without saving.")
         return say(u"It didn't work", u"%s %s" % (said, u"Send the report to Claude."),
                    u"\n".join([u"%s%s" % (done["at"] + u": " if done["at"] else u"", done["broke"])] + detail))
-    say(u"%s added" % F.plural(len(done["added"]), u"field"),
-        u"In Family Types, pick what each one should show, then save the family and load it into the project.", u"\n".join(detail))
+    say(u"The fields are in", u"Save the family, load it into the project and look at the schedule.", u"\n".join(detail))
+
+
+def find_template(home, name):
+    """the family template that Build Family remembers, or the one a person picks now."""
+    path, known = os.path.join(home, "templates.json"), {}
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            known = json.load(f)
+    except Exception:                                  # none picked yet, or a damaged file
+        pass
+    if not os.path.isfile(known.get(name) or u""):
+        D.notice(u"Pick the template once", u"Pick %s in the next window, the same one you use for File > New > Family. Poch\u00e9 remembers it." % name,
+                 eyebrow=u"Schedule", section="families", ok=u"Pick it")
+        known[name] = forms.pick_file(files_filter=u"Family template (*.rft)|*.rft", init_dir=HOST_APP.app.FamilyTemplatePath)
+        if not known[name]:
+            raise IOError(u"No template was picked.")
+        if not os.path.isdir(home):
+            os.makedirs(home)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"" + json.dumps(known, indent=1, sort_keys=True, ensure_ascii=False))
+    return known[name]
+
+
+def show_file(path):
+    try:                                               # a help only: the path is on the page either way
+        from System.Diagnostics import Process
+        Process.Start("explorer.exe", u'/select,"%s"' % path)
+    except Exception:
+        pass
 
 
 def study_project():
@@ -181,12 +261,8 @@ def study_project():
     html.append(ui.footer([u"ScheduleDefinition", u"SharedParameterElement", u"ParameterBindings", u"Parameter"]) + u'</div>')
     out.print_html(u"".join(html))
 
-    try:                                                   # a help only: the path is on the page either way
-        from System.Diagnostics import Process
-        if not unsaved:
-            Process.Start("explorer.exe", u'/select,"%s"' % path)
-    except Exception:
-        pass
+    if not unsaved:
+        show_file(path)
 
 
 if doc.IsFamilyDocument:

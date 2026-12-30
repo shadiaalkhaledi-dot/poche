@@ -23,7 +23,8 @@ FACTOR = {"UnitTypeId.Millimeters": M.MM, "UnitTypeId.Centimeters": 10 * M.MM, "
           "UnitTypeId.CubicMillimeters": M.MM ** 3, "UnitTypeId.General": 1.0}
 KINDS = {"SpecTypeId.Length": "length", "SpecTypeId.Angle": "angle", "SpecTypeId.Number": "number",
          "SpecTypeId.Int.Integer": "integer", "SpecTypeId.Boolean.YesNo": "yesno", "SpecTypeId.String.Text": "text",
-         "SpecTypeId.Reference.Material": "material", "SpecTypeId.Area": "area", "SpecTypeId.Volume": "volume"}
+         "SpecTypeId.Reference.Material": "material", "SpecTypeId.Area": "area", "SpecTypeId.Volume": "volume",
+         "autodesk.revit.category.family:doors-1.0.0": "family type"}      # a shared field that picks a family
 STORAGE = {"length": "Double", "angle": "Double", "number": "Double", "area": "Double", "volume": "Double",
            "integer": "Integer", "yesno": "Integer", "text": "String", "material": "ElementId", "family type": "ElementId"}
 GROUPS = {"GroupTypeId.Geometry": "Dimensions", "GroupTypeId.Construction": "Construction", "": "Other",       # FRM_02
@@ -1602,6 +1603,7 @@ def cat_rec(sim, c):
     return sim.state.categories[c._id]
 
 
+rule("get", "FamilySymbol.FamilyName", label="reference")(lambda sim, t: sim.state.elements[sim.rec(t).family].name)
 rule("get", "Family.FamilyCategory", label="reference")(lambda sim, f: category(sim, sim.rec(f).category))
 
 

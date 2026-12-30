@@ -150,6 +150,7 @@ pyrevit = types.ModuleType("pyrevit")
 pyrevit.DB, pyrevit.revit = DB, Plain(doc=None)
 pyrevit.script, pyrevit.forms = Plain(get_output=Out, exit=leave), Plain(WPFWindow=object)
 sys.modules["pyrevit"] = pyrevit
+pyrevit.HOST_APP = None
 import poche_dialogs
 import poche_doors_revit
 poche_dialogs.notice = lambda *a, **k: SAID.append(a)
@@ -234,17 +235,38 @@ try:
     d.ActiveView = d.all[70]
     assert press(d)                                      # the study it reads
     A.category_of, A.is_shared, added = lambda d: u"Doors", lambda d: True, []
-    A.compare = lambda d, study: ([x for x in study["fields"] if x["name"] == u"Leaf"], [], [u"Sum"])
-    good = {"added": [{"name": u"Leaf", "shows": u"Steel"}], "broke": None, "at": u"", "undone": True, "kept": True, "file": None}
-    A.add = lambda d, fields: added.append([f["name"] for f in fields]) or dict(good)
+    A.compare = lambda d, study: ([x for x in study["fields"] if x["name"] in (u"Leaf", u"Glass")], [], [u"Sum"])
+    A.shown, A.takes_empty, loaded, made = lambda d, f: None, lambda d, all, f: False, set(), []
+    A.code_type = lambda d, code: code if code in loaded else None
+    A.make_code = lambda app, template, category, code, folder: made.append((code, category, template)) or os.path.join(folder, code + u".rfa")
+    good = {"added": [{"name": u"Leaf", "shows": u"C1"}], "broke": None, "at": u"", "undone": False, "kept": True, "file": None}
+    A.add = lambda d, fields, codes: added.append(([f["name"] for f in fields], [(f["name"], c) for f, c in codes])) or dict(good)
     poche_dialogs.confirm = lambda *a, **k: said.append((a, k)) or len(said) > 1
-    assert press(door) and not added and not SAID and u"Add 1 field to Door.rfa?" == said[0][0][0], "a no changes nothing"
-    assert u"row of its own" in said[0][0][1] and u"Leaf" in said[0][1]["detail"] and u"same name: Sum" in said[0][1]["detail"]
-    assert press(door) and added == [[u"Leaf"]] and SAID[0][0] == u"1 field added"
+    template = os.path.join(work, "t.rft")
+    io.open(template, "w").close()
+    pyrevit.HOST_APP = Plain(app=Plain(FamilyTemplatePath=u"x"))
+    pyrevit.forms.pick_file = lambda **k: template
+    typed = {u"Leaf": u"C1"}
+    poche_dialogs.fill_in = lambda rows, *a, **k: ASKED.append(rows) or typed
+    assert press(door, []) and not made and not added and len(ASKED[0]) == 2, "nothing ticked, nothing done"
+    typed[u"Leaf"] = u"C:1"
+    assert press(door, [u"Leaf"]) and not made and u"can't be a family's name" in SAID[0][0]
+    typed[u"Leaf"] = u"C1"
+    assert press(door, [u"Leaf"]) and made == [(u"C1", u"Doors", template)] and not added and SAID[-1][0] == u"Load C1, then click again"
+    loaded.add(u"C1")
+    assert press(door, [u"Leaf"]) and not added and not SAID and u"Add 1 field to Door.rfa?" == said[0][0][0], "a no changes nothing"
+    assert ASKED[1][0][3] == u"C1", "the code is remembered"
+    assert u"row of its own" in said[0][0][1] and u"Leaf \u00b7 new, C1" in said[0][1]["detail"] and u"same name: Sum" in said[0][1]["detail"]
+    assert press(door, [u"Leaf"]) and added == [([u"Leaf"], [(u"Leaf", u"C1")])] and SAID[0][0] == u"The fields are in"
     reports = [n for n in os.listdir(os.path.join(work, "schedules")) if n.startswith(u"Fields added Door ")]
     assert len(reports) == 1 and reports[0].endswith(u".txt")
+    typed[u"Leaf"] = u""
+    assert press(door, [u"Leaf"]) and made[-1][0] == u"-" and u"a dash is used" in SAID[-1][1], "Revit won't leave it empty"
+    A.takes_empty = lambda d, all, f: True
+    assert press(door, [u"Leaf"]) and added[-1] == ([u"Leaf"], [(u"Leaf", u"")]) and u"new, empty" in said[-1][1]["detail"]
+    typed[u"Leaf"] = u"C1"
     good.update(added=[], broke=u"no", undone=True, kept=False)
-    assert press(door) and SAID[0][0] == u"It didn't work" and u"as it was" in SAID[0][1]
+    assert press(door, [u"Leaf"]) and SAID[0][0] == u"It didn't work" and u"as it was" in SAID[0][1]
     A.category_of = lambda d: u"Windows"
     assert press(door) and u"doesn't fit" in SAID[0][0]
     os.environ["POCHE_EXCHANGE"] = os.path.join(work, "a file")
