@@ -121,10 +121,8 @@ def body(rows, height, families, left):
         u'<StackPanel x:Name="group_%d"><Grid Margin="0,4,14,8"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="12" FontWeight="Medium" Foreground="#6B6F76"/>'
         u'<TextBlock x:Name="many_%d" FontSize="12" Foreground="#6B6F76" HorizontalAlignment="Right"/></Grid><WrapPanel>%s</WrapPanel></StackPanel>'
         % (g, D.esc(D.spaced(title)), g, u"".join(tile(i, rows[i]) for i in some)) for g, (title, some) in enumerate(groups(rows)))
-    if rows:
-        lists += small(u"Finish walls (FIN) and walls with Existing in their name are left out. They belong to their own project.", u'Margin="2,6,20,4"')
     if left:
-        lists += small(u"%s not shown: curtain and stacked walls, and walls with a profile. Bring those in by hand." % (
+        lists += small(u"%s left out. The library shows the P, S and W types, one concrete wall and one block wall." % (
             u"1 other wall type is" if left == 1 else u"%d other wall types are" % left), u'Margin="2,6,20,8"')
     return (
         u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>%s'
@@ -195,7 +193,7 @@ class _Walls(D.PocheWindow):
             getattr(self, "many_%d" % g).Text = u"%d" % len(fits)
             F._see(getattr(self, "group_%d" % g), bool(fits))
         self.none_tb.Text = u"" if kept else u"Nothing fits. Try another word or another button above." if self.rows else (
-            u"No wall types found. Open a project that has them, or run Survey Types in it once.")
+            u"No P, S or W types found. Open a project that has them, or run Survey Types in it once.")
         F._see(self.none_tb, not kept)
 
     def count(self):
@@ -241,7 +239,7 @@ class _Walls(D.PocheWindow):
 
 
 def show(rows, project, families=None, left=0, ticked=()):
-    """project = the name of the open project, or None. families = how many the other tab has. left = wall types that can't be shown.
+    """project = the name of the open project, or None. families = how many the other tab has. left = wall types that are left out.
     ticked = the rows that start with a tick"""
     w = _Walls(rows, project, families, left, ticked)
     w.ShowDialog()

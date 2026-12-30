@@ -84,7 +84,7 @@ def read():
 
 # ---- the Walls half -------------------------------------------------------------------------------
 def read_walls():
-    """([Row], the open project's name or None, how many types can't be shown)"""
+    """([Row], the open project's name or None, how many types are left out)"""
     import poche_types_revit as R                    # here, so the Families half opens without them
     import poche_wall_library as WL
     import poche_wall_library_revit as WR
@@ -98,7 +98,8 @@ def read_walls():
             others.append((name, None if doc.IsReadOnly else other, types))
             left += more
             names.append(name)
-    return WL.rows(ours, others, WL.kept(os.path.join(ui.exchange_dir(__file__), "types"), names), project), project, left
+    rows, more = WL.rows(ours, others, WL.kept(os.path.join(ui.exchange_dir(__file__), "types"), names), project)
+    return rows, project, left + more
 
 
 def report(picked, checked, fresh):

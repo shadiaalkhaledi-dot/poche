@@ -55,7 +55,9 @@ assert L.faults(wall(u"Wall Tile", [(u"Structure", u"Rubber Base", 6)]), {}) == 
 # ---- where they come from ----
 assert [n for n in (u"FIN_Tile", u"FIN Tile", u"Finned", u"X_Existing Wall", u"Preexisting") if L.LEFT_OUT.match(n)] == [u"FIN_Tile", u"FIN Tile", u"X_Existing Wall"]
 other = dict(block, fire_rating=u"120")
-rows = L.rows([rated, block, finish], [(u"Main", 7, [rated, other, wrong, finish, wall(u"X_Existing Concrete", two, u"X9")]), (u"Link", 8, [wrong, smoke])], [(u"Old", [smoke, shaft, finish])], u"Mine")
+SHOW, L.SHOW = L.SHOW, None                          # every type first, the choice further down
+rows, left = L.rows([rated, block, finish], [(u"Main", 7, [rated, other, wrong, finish, wall(u"X_Existing Concrete", two, u"X9")]), (u"Link", 8, [wrong, smoke])], [(u"Old", [smoke, shaft, finish])], u"Mine")
+assert left == 2                                     # the finish and the existing one
 assert [(r.name, r.state, r.of, r.source) for r in rows] == [(u"X9eR0", L.NEW, u"Link", 8), (u"X9zR2", L.NEW, u"Main", 7), (u"X9eR1", L.SAME, u"Mine", None),
                                                              (u"Shaft", L.KEPT, u"Old", None), (u"Block 200", L.DIFFERENT, u"Mine", None)], [(r.name, r.state) for r in rows]
 assert [r.can_come for r in rows] == [True, True, False, False, False]
@@ -66,10 +68,24 @@ some = lambda what, text=u"": [r.name for r in L.shown(rows, what, text)]
 assert len(some(L.ALL)) == 5 and some(L.NEW) == [u"X9eR0", u"X9zR2", u"Shaft"] and some(L.HERE) == [u"X9eR1", u"Block 200"]
 assert some(L.RATED) == [u"X9eR0", u"X9zR2", u"X9eR1"] and some(L.CHECK) == [u"X9eR0", u"X9zR2", u"Block 200"] and some(L.ALL, u"BLOCK 190") == [u"Block 200"]
 assert L.top(rows, u"Mine") == u"5 wall types. 2 are already in this project." and L.top(rows[:1], None) == u"1 wall type."
-assert not L.rows([], [(u"Main", None, [rated])], [])[0].can_come, "a project that can't be changed"
+assert not L.rows([], [(u"Main", None, [rated])], [])[0][0].can_come, "a project that can't be changed"
 ask, words, detail = L.preview(rows[:2], set([STUD]))
 assert ask == u"Bring 2 wall types into this project?" and words.startswith(u"1 new material comes along.") and u"New materials:\n" + BOARD in detail and u"X9zR2: Name says" in detail
 assert L.after([(u"a", [])], [])[0] == u"1 wall is in" and u"look at 1 of them" in L.after([(u"a", []), (u"b", [u"lost"])], [BOARD])[1]
+
+# ---- which ones belong ----
+L.SHOW = SHOW
+solid = lambda name, mark, rating=u"": wall(name, [(u"Structure", u"Concrete", 200)], mark, rating)
+main = [wall(u"a", two, u"P5eR1"), wall(u"b", two, u"W3"), wall(u"c", two, u"S5R1"), wall(u"d", two, u"PT1"), wall(u"e", two, u"W#"), wall(u"f", two), wall(u"FIN_g", two, u"P1"),
+        wall(u"h", [(u"Structure", u"Concrete Block", 190)], u"B7"), wall(u"m", [(u"Structure", u"Concrete Block", 240)], u"B4R2", u"120"), wall(u"n", two, u"B2"), solid(u"i", u"W1"), solid(u"j", u"W11", u"120"), solid(u"k", u""),
+        wall(u"l", [(u"Structure", u"Concrete", 200), (u"Finish1", BOARD, 16)], u"W4")]
+some, left = L.rows([], [(u"Main", 1, main)], [])
+assert sorted(r.name for r in some) == [u"a", u"b", u"c", u"j", u"l", u"m"] and left == 8, [r.name for r in some]
+some, left = L.rows([solid(u"z", u"W9", u"60")], [(u"Main", 1, main)], [(u"Old", main)])
+assert sorted(r.name for r in some) == [u"a", u"b", u"c", u"l", u"m", u"z"] and left == 9 and not [r for r in some if r.checks and r.name == u"z" and u"used" in r.checks[0]]
+some, left = L.rows([solid(u"z", u"W9")], [(u"Main", 1, main)], [])
+assert u"j" in [r.name for r in some] and u"z" not in [r.name for r in some], "the rated one"
+L.SHOW = None
 
 work = tempfile.mkdtemp()
 def save(name, data):
@@ -109,7 +125,7 @@ W.brush = lambda colour: colour
 T.El.ScrollToTop = lambda s: None
 WW.parse = lambda xaml: (T.check_xaml(xaml), xaml)[1]
 seen = lambda w, n: getattr(w, n).Visibility == T.Vis.Visible
-odd = L.rows([], [(u"Main", 1, [wall(u"{odd} & \"name\"", two, u"{X}", Note=u"{Binding} <b>\r\nline")])], [])
+odd = L.rows([], [(u"Main", 1, [wall(u"{odd} & \"name\"", two, u"{X}", Note=u"{Binding} <b>\r\nline")])], [])[0]
 many = rows + odd
 
 
@@ -137,7 +153,7 @@ def look_round(w):
 
 
 T.SCRIPT.append(look_round)
-assert WW.show(many, u"Mine", 55, 3) == (WW.BRING, rows[:2]) and u"3 other wall types are not shown" in T.SHOWN[-1].xaml
+assert WW.show(many, u"Mine", 55, 3) == (WW.BRING, rows[:2]) and u"3 other wall types are left out" in T.SHOWN[-1].xaml
 T.SCRIPT.append(lambda w: (None if w.ticked == set([1]) and w.open == 1 and w.tick_1.Tag == u"on" else 1 / 0, T.click(w.tab_families)))
 assert WW.show(many, u"Mine", ticked=rows[1:2]) == (WW.FAMILIES, None)
 T.SCRIPT.append(lambda w: (None if w.none_tb.Text and seen(w, "pick_tb") and not seen(w, "here_b") and u"open your project" in w.foot_tb.Text else 1 / 0, T.press(w, T.Key.Escape)))
@@ -188,7 +204,7 @@ try:
     shut = lambda w: T.click(w.close_b)
     def tick(w):
         assert sorted((r.name, r.state) for r in w.rows) == [(u"Changed", L.DIFFERENT), (u"Shared", L.SAME), (u"X9zR1 \u00e9", L.NEW)], [(r.name, r.state) for r in w.rows]
-        assert u"2 other wall types are not shown" in w.xaml
+        assert u"2 other wall types are left out" in w.xaml
         T.click(getattr(w, "tick_%d" % [i for i, r in enumerate(w.rows) if r.can_come][0])); T.click(w.bring_b)
     back = lambda w: T.click(w.tab_families)
     YES = [False]
