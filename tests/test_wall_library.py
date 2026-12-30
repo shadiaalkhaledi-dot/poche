@@ -1,0 +1,233 @@
+# -*- coding: utf-8 -*-
+"""The Walls half of the library: the words, then the window and the button between two fake projects, with every name made up.
+It borrows the fakes of test_types_bring.py, so that test runs first. Run: python tests/test_wall_library.py . The words run in
+IronPython 2.7 too."""
+from __future__ import print_function
+import io, json, os, shutil, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+import poche_wall_library as L
+
+BOARD, STUD = u"Gypsum Board \u00e9", u"Steel Stud"
+
+
+def wall(name, layers, mark=u"", rating=u"", function=u"Interior", **params):
+    layers = [{"function": f, "material": m, "mm": float(mm), "core": f == u"Structure", "wraps": True, "variable": False} for f, m, mm in layers]
+    params = dict((k.replace("_", u" "), v) for k, v in params.items())
+    return {"group": u"Walls", "family": u"Basic Wall", "name": name, "type_mark": mark, "fire_rating": rating, "function": function, "layers": layers,
+            "width": sum(x["mm"] for x in layers), "params": params, "texts": sorted(params), "wraps_at_openings": u"None", "wraps_at_ends": u"None"}
+
+
+two = [(u"Finish1", BOARD, 16), (u"Structure", STUD, 92), (u"Finish2", BOARD, 16)]
+rated = wall(u"X9eR1", two, u"X9eR1", u"60", XX_Wall_Assembly=u"16mm BOARD\r\nACOUSTIC INSULATION\r\n- EXTENDING FROM FLOOR TO UNDERSIDE OF DECK.", XX_Fire_Reference=u"ULC X1",
+             XX_STC_Rating=u"41", XX_STC_Reference=u"Table 1", Assembly_Code=u"C1")
+wrong = wall(u"X9zR2", two, u"X9", u"60", Note=u"ULC X2")
+smoke = wall(u"X9eR0", two, u"X9", u"0", Notes=u"SMOKE SEPARATION", Other=u"ULC X3")
+block = wall(u"Block 200", [(u"Structure", u"Concrete Block", 190)], XX_Wall_Assembly=u"200mm BLOCK")
+shaft = wall(u"Shaft", [(u"Finish1", BOARD, 16), (u"Finish1", BOARD, 16), (u"Structure", u"Shaftwall c/w panel", 64)], u"S3")
+bare = wall(u"Bare", [(u"Structure", None, 100)])
+template = wall(u"W#_Brick", [(u"Finish1", u"Brick Veneer", 90), (u"Insulation", u"Air Space", 25), (u"Insulation", u"Rigid Insulation", 50), (u"Membrane", None, 0),
+                              (u"Structure", u"Wood Stud", 140)], u"W#", function=u"Exterior")
+finish = wall(u"FIN_Tile", [(u"Structure", u"Porcelain Tile", 6)], u"X9")
+
+# ---- the words ----
+assert L.layers(rated) == u"16 board + 92 stud + 16 board + insulation" and L.layers(shaft) == u"2 \u00d7 16 board + 64 stud"
+assert L.layers(template) == u"90 brick + 25 air + 50 insulation + no material + 140 wood stud" and L.layers(bare) == u"100 no material"
+assert L.what(rated) == u"Partition, 92 stud, board on both sides, 1 hour" and L.what(shaft) == u"Shaft wall, 64 stud, board on one side"
+assert L.what(block) == u"Solid wall, 190 block" and L.what(bare) == u"Stand-in wall" and L.what(wall(u"Ply", [(u"Finish1", u"Plywood", 19)])) == u"Partition, 19 plywood"
+assert L.rating(smoke) == u"Smoke, 0 hour" and L.up_to(rated) == u"Underside of deck"
+for said, hours in ((u"60", 1), (u"1 HR", 1), (u"45", .75), (u"90 min", 1.5), (u"2", 2), (u"0", 0), (u"", None), (u"see plan", None)):
+    assert L.rated_hours({"fire_rating": said}) == hours, said
+assert [L.hour_words(n) for n in (0, .75, 1, 1.5, 2)] == [u"0 hour", u"45 min", u"1 hour", u"1.5 hours", u"2 hours"]
+assert L.rating({"fire_rating": u"see plan"}) == u"see plan"
+assert [f[:2] for f in L.facts(rated)] == [(u"Fire rating", u"1 hour"), (u"Sound", u"STC 41"), (u"Goes up to", u"Underside of deck"), (u"Used as", u"Interior")]
+assert L.facts(bare) == [(u"Used as", u"Interior", u"")]
+assert (u"XX Fire Reference", u"ULC X1") in L.rest(rated)
+assert [L.group(t) for t in (rated, shaft, block, template, wall(u"P", two), bare)] == [L.ORDER[i] for i in (0, 1, 2, 6, 4, 5)]
+marks = {u"X9": 2}
+assert L.faults(wrong, marks) == [u"Name says 2 hours", u"X9 is used twice"] and L.faults(rated, marks) == [] and L.faults(smoke, {}) == []
+assert L.faults(block, {}) == [u"Note says 200 mm"] and L.faults(template, {u"W#": 4}) == []
+assert L.faults(wall(u"MT-## 1 Hour", two), {}) == [u"No fire rating filled in", u"Name isn\u2019t finished"]
+assert L.faults(wall(u"X9zR1", two, rating=u"60"), {}) == [u"No ULC number"]
+assert L.faults(wall(u"Wall Tile", [(u"Structure", u"Rubber Base", 6)]), {}) == [u"Named tile, made of rubber"]
+
+# ---- where they come from ----
+assert [n for n in (u"FIN_Tile", u"FIN Tile", u"Finned", u"X_Existing Wall", u"Preexisting") if L.LEFT_OUT.match(n)] == [u"FIN_Tile", u"FIN Tile", u"X_Existing Wall"]
+other = dict(block, fire_rating=u"120")
+rows = L.rows([rated, block, finish], [(u"Main", 7, [rated, other, wrong, finish, wall(u"X_Existing Concrete", two, u"X9")]), (u"Link", 8, [wrong, smoke])], [(u"Old", [smoke, shaft, finish])], u"Mine")
+assert [(r.name, r.state, r.of, r.source) for r in rows] == [(u"X9eR0", L.NEW, u"Link", 8), (u"X9zR2", L.NEW, u"Main", 7), (u"X9eR1", L.SAME, u"Mine", None),
+                                                             (u"Shaft", L.KEPT, u"Old", None), (u"Block 200", L.DIFFERENT, u"Mine", None)], [(r.name, r.state) for r in rows]
+assert [r.can_come for r in rows] == [True, True, False, False, False]
+assert [L.state(r)[1] for r in rows] == [u"X9 is used twice", u"Name says 2 hours", u"In this project", u"Its project is closed", u"Note says 200 mm"]
+assert L.here_words(rows[4])[2] == u"Main has another fire rating. This project\u2019s own stays." and u"Open Old" in L.here_words(rows[3])[2]
+assert L.here_words(rows[0])[2] == u"From Link. Its 2 materials come along." and L.here_words(rows[2])[2] == u"The same as in Main."
+some = lambda what, text=u"": [r.name for r in L.shown(rows, what, text)]
+assert len(some(L.ALL)) == 5 and some(L.NEW) == [u"X9eR0", u"X9zR2", u"Shaft"] and some(L.HERE) == [u"X9eR1", u"Block 200"]
+assert some(L.RATED) == [u"X9eR0", u"X9zR2", u"X9eR1"] and some(L.CHECK) == [u"X9eR0", u"X9zR2", u"Block 200"] and some(L.ALL, u"BLOCK 190") == [u"Block 200"]
+assert L.top(rows, u"Mine") == u"5 wall types. 2 are already in this project." and L.top(rows[:1], None) == u"1 wall type."
+assert not L.rows([], [(u"Main", None, [rated])], [])[0].can_come, "a project that can't be changed"
+ask, words, detail = L.preview(rows[:2], set([STUD]))
+assert ask == u"Bring 2 wall types into this project?" and words.startswith(u"1 new material comes along.") and u"New materials:\n" + BOARD in detail and u"X9zR2: Name says" in detail
+assert L.after([(u"a", [])], [])[0] == u"1 wall is in" and u"look at 1 of them" in L.after([(u"a", []), (u"b", [u"lost"])], [BOARD])[1]
+
+work = tempfile.mkdtemp()
+def save(name, data):
+    with io.open(os.path.join(work, name), "w", encoding="utf-8") as f:
+        f.write(u"" + (data if data == u"no" else json.dumps(data, ensure_ascii=False)))
+survey = lambda model, *types: {"format": u"poche-types", "model": model, "types": list(types) + [dict(bare, layers=[]), dict(bare, group=u"Floors")]}
+save(u"Types Old \u00e9 2026-12-28 0900.json", survey(u"Old \u00e9", bare)); save(u"Types Old \u00e9 2026-12-29 225434.json", survey(u"Old \u00e9", shaft))
+save(u"Types Mine 2026-12-29 225434.json", survey(u"Mine", shaft)); save(u"Types Bad 2026-12-29 225434.json", u"no")
+save(u"Types brought into Old 2026-12-29 225434.json", {"format": u"poche-types-brought", "types": []})
+assert [(m, [t["name"] for t in ts]) for m, ts in L.kept(work, [u"mine"])] == [(u"Old \u00e9", [u"Shaft"])] and L.kept(os.path.join(work, "none"), []) == []
+shutil.rmtree(work)
+
+# ---- the drawing ----
+for t in (rated, shaft, block, template, bare, wall(u"C", [(u"Structure", u"Concrete", 900)])):
+    s = L.scale(t, 144, .4)
+    shapes, bands = L.drawing(t, 10, 9, 100, s)
+    assert abs(bands[-1][0] + bands[-1][1] - 10 - t["width"] * s) < .01 and t["width"] * s <= 144.01 and len(bands) == len(t["layers"])
+    numbers = [float(n) for p in shapes for n in L.re.findall(r"-?\d+\.\d+", p[0])]
+    assert min(numbers) >= 0 and max(numbers) <= 160, t["name"]
+print("WALL WORDS PASSED")
+if sys.version_info[0] < 3:
+    sys.exit()
+
+# ---- the window, with stand-in controls ----
+import test_types_bring as B          # noqa: E402   (runs its own tests first)
+F = B.F
+import types                          # noqa: E402
+held_forms = sys.modules["pyrevit"].forms
+for n in ("poche_dialogs", "poche_types_bring", "poche_types_revit", "poche_sheetcheck_revit", "poche_names"):
+    sys.modules.pop(n, None)
+fake = sys.modules["pyrevit"]
+import test_dialogs as T              # noqa: E402
+import poche_dialogs as D             # noqa: E402
+import poche_family_library_window as W   # noqa: E402
+import poche_wall_library_window as WW    # noqa: E402
+W.brush = lambda colour: colour
+T.El.ScrollToTop = lambda s: None
+WW.parse = lambda xaml: (T.check_xaml(xaml), xaml)[1]
+seen = lambda w, n: getattr(w, n).Visibility == T.Vis.Visible
+odd = L.rows([], [(u"Main", 1, [wall(u"{odd} & \"name\"", two, u"{X}", Note=u"{Binding} <b>\r\nline")])], [])
+many = rows + odd
+
+
+def look_round(w):
+    cells = lambda: [r.name for i, r in enumerate(many) if seen(w, "cell_%d" % i)]
+    assert len(cells()) == 6 and w.all_b.Content == u"All 6" and w.message_tb.Text.startswith(u"6 wall types. 2 are")
+    assert w.open == 0 and u"Smoke, 0 hour" in w.side_g.Child and w.tile_0.Tag == u"on" and not w.bring_b.IsEnabled
+    assert w.FindName("tick_2") is None and w.FindName("tick_3") is None and w.tab_families.Content == u"Families 55" and w.tab_walls.Content == u"Walls 6"
+    T.click(w.check_b)
+    assert cells() == [u"X9eR0", u"X9zR2", u"Block 200"] and not seen(w, "group_1")
+    T.click(w.all_b)
+    w.search_tb.Text = u"zzz"
+    assert not cells() and seen(w, "none_tb") and w.none_tb.Text
+    w.search_tb.Text = u""
+    for i in range(6):
+        T.click(getattr(w, "tile_%d" % i))
+    assert u"{}{odd} &amp;" in w.side_g.Child and u"{}{Binding}" in w.side_g.Child
+    T.click(w.tile_4)
+    assert u"190" in w.side_g.Child and u"Concrete Block" in w.side_g.Child and u"Here, but different" in w.side_g.Child
+    T.click(w.tick_0); T.click(w.tick_1); T.click(w.tick_1)
+    assert w.bring_b.Content == u"Bring in 1 wall" and w.tick_0.Tag == u"on" and w.tick_1.Tag == u""
+    T.click(w.clear_b); T.click(w.bring_b); T.press(w, T.Key.Enter)
+    assert not w.closed and w.bring_b.Content == u"Bring in walls"
+    T.click(w.tick_1); T.click(w.tick_0); T.click(w.bring_b)
+
+
+T.SCRIPT.append(look_round)
+assert WW.show(many, u"Mine", 55, 3) == (WW.BRING, rows[:2]) and u"3 other wall types are not shown" in T.SHOWN[-1].xaml
+T.SCRIPT.append(lambda w: (None if w.ticked == set([1]) and w.open == 1 and w.tick_1.Tag == u"on" else 1 / 0, T.click(w.tab_families)))
+assert WW.show(many, u"Mine", ticked=rows[1:2]) == (WW.FAMILIES, None)
+T.SCRIPT.append(lambda w: (None if w.none_tb.Text and seen(w, "pick_tb") and not seen(w, "here_b") and u"open your project" in w.foot_tb.Text else 1 / 0, T.press(w, T.Key.Escape)))
+assert WW.show([], None) == (None, None)
+print("WALL WINDOW PASSED")
+
+# ---- the button, from the families to the walls and into a fake project ----
+class Group(object):
+    def __init__(s, doc, name): s.doc, s.on, s.over = doc, False, False
+    def Start(s): s.kept, s.on = dict(s.doc.all), True; s.doc.log.append("group")
+    def Assimilate(s): s.over = True; s.doc.log.append("kept")
+    def RollBack(s): s.doc.all, s.over = s.kept, True; s.doc.log.append("all undone")
+    def HasStarted(s): return s.on
+    def HasEnded(s): return s.over
+F.DB.TransactionGroup = Group
+F.DB.WallKind = F.Plain(Basic=F.WallType.Kind)
+real = sys.modules["pyrevit"]
+real.DB, real.script = F.DB, F.Plain(exit=lambda: 1 / 0)
+real.revit = F.Plain(doc=None)
+real.forms.pick_folder = lambda title=None: None
+for n in ("System.Collections", "System.Collections.Generic"):
+    sys.modules[n] = types.ModuleType(n)
+sys.modules["System.Collections.Generic"].List = B.Lists()
+sys.modules["System"].Environment = F.Plain(GetFolderPath=lambda x: os.path.join(F.work, "docs"), SpecialFolder=F.Plain(MyDocuments=5))
+BUTTON = os.path.join(HERE, "..", "Poche.tab", "Families.panel", "Family Builder.pulldown", "Family Library.pushbutton", "script.py")
+F.work = os.environ["POCHE_EXCHANGE"] = tempfile.mkdtemp()
+SAID, ASKED = [], []
+D.notice = lambda title, message, detail=None, **k: SAID.append((title, message, detail))
+D.confirm = lambda title, message, detail=None, **k: ASKED.append((title, detail)) or YES[0]
+
+
+def press(steps, others=True, **change):
+    del SAID[:], ASKED[:]
+    theirs, mine = B.made(u"\\\\s\\There.rvt", B.theirs), B.made(u"\\\\s\\Here.rvt", B.ours)
+    mine.__dict__.update(change)
+    mine.Application = F.Plain(VersionNumber="2025", Documents=[mine] + ([theirs] if others else []))
+    mine.before = dict(mine.all)
+    real.revit.doc = mine
+    T.SCRIPT[:] = steps
+    with io.open(BUTTON, encoding="utf-8") as f:
+        exec(compile(f.read(), BUTTON, "exec"), {"__file__": BUTTON, "__name__": "__main__"})
+    assert not T.SCRIPT, "a window was not shown"
+    return mine
+
+
+try:
+    over = lambda w: T.click(w.tab_walls)
+    shut = lambda w: T.click(w.close_b)
+    def tick(w):
+        assert sorted((r.name, r.state) for r in w.rows) == [(u"Changed", L.DIFFERENT), (u"Shared", L.SAME), (u"X9zR1 \u00e9", L.NEW)], [(r.name, r.state) for r in w.rows]
+        assert u"2 other wall types are not shown" in w.xaml
+        T.click(getattr(w, "tick_%d" % [i for i, r in enumerate(w.rows) if r.can_come][0])); T.click(w.bring_b)
+    back = lambda w: T.click(w.tab_families)
+    YES = [False]
+    doc = press([over, back, lambda w: (None if w.tab_walls.Content == u"Walls 3" else 1 / 0, shut(w))])
+    assert doc.log == [] and doc.all == doc.before
+    still = lambda w: (None if len(w.ticked) == 1 else 1 / 0, shut(w))
+    doc = press([over, tick, still])
+    assert doc.log == [] and ASKED[0][0] == u"Bring 1 wall type into this project?", "no to the preview changes nothing, and the tick stays"
+    YES = [True]
+    doc = press([over, tick])
+    assert doc.log == ["group", "start", "commit", "kept"] and SAID[0][0] == u"1 wall is in" and u"all the same" in SAID[0][1], SAID
+    assert [e._name for k, e in doc.all.items() if k not in doc.before] == [u"X9zR1 \u00e9"] and all(doc.all[k] is e for k, e in doc.before.items())
+    files = os.listdir(os.path.join(F.work, "types"))
+    with io.open(os.path.join(F.work, "types", files[0]), encoding="utf-8") as f:
+        got = json.loads(f.read())
+    assert len(files) == 1 and files[0].startswith(u"Types brought into Here ") and got["types"] == [{"name": u"X9zR1 \u00e9", "wrong": []}] and got["from"] == u"There"
+    for B.TROUBLE[0] in ("family", "error"):
+        doc = press([over, tick])
+        assert doc.log == ["group", "start", "undo", "all undone"] and doc.all == doc.before and SAID[0][0] == u"Nothing was changed", doc.log
+    B.TROUBLE[0] = None
+    closed = lambda w: (None if not [r for r in w.rows if r.can_come] else 1 / 0, shut(w))
+    press([over, closed], IsReadOnly=True)
+    press([over, closed], others=False)
+    import poche_wall_library_revit as WR
+    keep, WR.checked = WR.checked, None
+    doc = press([over, tick])
+    assert doc.log[-1] == "kept" and SAID[0][0] == u"The walls are in, but not checked"
+    WR.checked = keep
+finally:
+    shutil.rmtree(F.work)
+print("WALL BUTTON PASSED")
+
+sys.path.insert(0, os.path.join(HERE, "simulator"))
+import subprocess                     # noqa: E402
+import in_ironpython                  # noqa: E402
+console = in_ironpython.console()
+if console is None:
+    print("NOT TRIED IN IRONPYTHON: .NET is not installed here")
+else:
+    done = subprocess.run(["dotnet", console, os.path.abspath(__file__)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    assert "WALL WORDS PASSED" in done.stdout, done.stdout[-3000:]
+    print("THE SAME IN IRONPYTHON PASSED")

@@ -3,12 +3,12 @@
 
 It only shows what lib/poche_family_library.py worked out. It loads nothing and changes nothing.
 
-    show(rows, kind) -> (OPEN, path) | (FOLDER, None) | (None, None)
+    show(rows, kind) -> (OPEN, path) | (FOLDER, None) | (WALLS, None) | (None, None)
 """
 import poche_dialogs as D
 import poche_family_library as L
 
-OPEN, FOLDER = u"open", u"folder"
+OPEN, FOLDER, WALLS = u"open", u"folder", u"walls"
 FACTS, STEPS, MARK = 4, 3, u"#C9C4BB"
 DOTS = {L.OK: u"#9FB8A3", L.LOOK: u"#E0960F", L.STOP: u"#1B2430"}
 SMALL = u'FontSize="11.5" Foreground="#5D6168" TextWrapping="Wrap"'
@@ -24,6 +24,17 @@ LOOK = u"""
       <Trigger Property="Tag" Value="on"><Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/></Trigger>
     </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
+<Style x:Key="Tab" TargetType="Button">
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Margin" Value="0,0,24,0"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2.5" Padding="0,0,0,7">
+      <TextBlock x:Name="t" Text="{TemplateBinding Content}" FontFamily="Jost, Segoe UI" FontSize="15" FontWeight="Medium" Foreground="#6B6F76"/></Border>
+    <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="Foreground" Value="#1B2430"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="t" Property="Foreground" Value="@ACCENT@"/></Trigger>
+      <Trigger Property="Tag" Value="on"><Setter TargetName="b" Property="BorderBrush" Value="@ACCENT@"/><Setter TargetName="t" Property="Foreground" Value="#1B2430"/></Trigger>
+    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style>
 <Style TargetType="ScrollBar" BasedOn="{StaticResource Thin}"/>
 """
 
@@ -35,6 +46,13 @@ def words(text, kind):
 def plain(text):
     """a name for the window's own language, where a text that starts with { would be read as an order."""
     return (u"{}" if text.startswith(u"{") else u"") + D.esc(text)
+
+
+def tabs(on, families=None, walls=None):
+    """the two halves of the library, above the search. A half that was not read yet has no number."""
+    return u'<Border BorderBrush="#E2DCD2" BorderThickness="0,0,0,1" Margin="0,0,0,12"><StackPanel Orientation="Horizontal">%s</StackPanel></Border>' % u"".join(
+        u'<Button x:Name="tab_%s" Content="%s" Style="{StaticResource Tab}"%s/>' % (n, label if many is None else u"%s %d" % (label, many), u' Tag="on"' if n == on else u"")
+        for n, label, many in ((u"families", u"Families", families), (u"walls", u"Walls", walls)))
 
 
 def tile(i, r, kind):
@@ -59,7 +77,7 @@ def groups(rows):
     return out
 
 
-def body(rows, kind, height):
+def body(rows, kind, height, walls=None):
     chips = u"".join(u'<Button x:Name="%s_b" Style="{StaticResource Chip}"/>' % n for n in (u"all", u"here", u"older", u"unsaved"))
     lists = u"".join(
         u'<StackPanel x:Name="group_%d"><Grid Margin="0,4,14,8"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="12" FontWeight="Medium" Foreground="#6B6F76"/>'
@@ -72,11 +90,11 @@ def body(rows, kind, height):
         u'<TextBlock x:Name="fact_t_%d" Grid.Column="2" FontSize="12.5" TextWrapping="Wrap"/></Grid></Border>' % (i, i, i, i) for i in range(FACTS))
     todo = u"".join(u'<TextBlock x:Name="step_%d" FontSize="12.5" TextWrapping="Wrap" Margin="0,5,0,0"/>' % i for i in range(STEPS))
     return (
-        u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>'
-        u'<Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
+        u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>%s'
+        u'<Grid Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
         u'<TextBox x:Name="search_tb" VerticalAlignment="Center"/><TextBlock x:Name="hint_tb" Text="Search a name" Foreground="#A4A7AC" Margin="13,0,0,0" '
         u'VerticalAlignment="Center" IsHitTestVisible="False"/><WrapPanel Grid.Column="1" Margin="14,6,0,0">%s</WrapPanel></Grid>'
-        u'<Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="326"/></Grid.ColumnDefinitions>'
+        u'<Grid Grid.Row="2"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="326"/></Grid.ColumnDefinitions>'
         u'<ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,14,0"><StackPanel>%s<TextBlock x:Name="none_tb" Foreground="#5D6168" TextWrapping="Wrap" Margin="2,10,20,0"/>'
         u'</StackPanel></ScrollViewer>'
         u'<Border Grid.Column="1" Background="#FFFDF9" BorderBrush="#E6E0D7" BorderThickness="1" CornerRadius="12" VerticalAlignment="Top"><Grid MaxHeight="%d">'
@@ -87,7 +105,7 @@ def body(rows, kind, height):
         u'<Border x:Name="do_g" BorderBrush="#E0960F" BorderThickness="3,0,0,0" Padding="12,1,0,1" Margin="0,8,0,0"><StackPanel>'
         u'<TextBlock x:Name="do_tb" FontWeight="Medium" TextWrapping="Wrap"/>%s</StackPanel></Border>'
         u'<TextBlock x:Name="path_tb" FontSize="11.5" Foreground="#8A8E95" TextWrapping="Wrap" Margin="0,12,0,0"/></StackPanel></StackPanel></ScrollViewer></Grid></Border></Grid></Grid>'
-        % (height, LOOK, chips, lists, height - 60, facts, todo))
+        % (height, LOOK, tabs(u"families", len(rows), walls), chips, lists, height - 104, facts, todo))
 
 
 def _room():
@@ -128,12 +146,12 @@ def brush(colour):
 
 
 class _Library(D.PocheWindow):
-    def __init__(self, rows, kind):
+    def __init__(self, rows, kind, walls=None):
         self.rows, self.kind, self.what, self.open, self.unfolded = rows, kind, L.ALL, None, set()
         width, height = _room()
-        D.PocheWindow.__init__(self, u"Your family library", body(rows, kind, height),
+        D.PocheWindow.__init__(self, u"Your library", body(rows, kind, height, walls),
                                [(u"copy_b", u"Copy name", u"secondary"), (u"open_b", u"Open folder", u"primary")],
-                               message=L.top(rows, kind), eyebrow=u"Families", section="families", width=width,
+                               message=L.top(rows, kind), eyebrow=u"Library", section="families", width=width,
                                links=u'<Button x:Name="folder_b" Content="Add a folder" Style="{StaticResource Link}"/>',
                                foot=u"This window only looks. It never loads a family or changes the model.")
         self.groups = groups(rows)
@@ -150,6 +168,7 @@ class _Library(D.PocheWindow):
         self.search_tb.TextChanged += lambda s, a: self.refresh()
         self.copy_b.Click += self._copy
         self.open_b.Click += lambda s, a: self._leave()
+        self.tab_walls.Click += lambda s, a: self.done((WALLS, None))
         self.folder_b.Click += lambda s, a: self.done((FOLDER, None))
         self.refresh()
         first = [i for i, r in enumerate(rows) if not r.small]
@@ -247,7 +266,8 @@ class _Library(D.PocheWindow):
             self.done((OPEN, r.file["path"]))
 
 
-def show(rows, kind):
-    w = _Library(rows, kind)
+def show(rows, kind, walls=None):
+    """walls = how many wall types the other tab has, when it was read already"""
+    w = _Library(rows, kind, walls)
     w.ShowDialog()
     return w.result or (None, None)
