@@ -24,6 +24,7 @@ FACTOR = {"UnitTypeId.Millimeters": M.MM, "UnitTypeId.Centimeters": 10 * M.MM, "
 KINDS = {"SpecTypeId.Length": "length", "SpecTypeId.Angle": "angle", "SpecTypeId.Number": "number",
          "SpecTypeId.Int.Integer": "integer", "SpecTypeId.Boolean.YesNo": "yesno", "SpecTypeId.String.Text": "text",
          "SpecTypeId.Reference.Material": "material", "SpecTypeId.Area": "area", "SpecTypeId.Volume": "volume",
+         "autodesk.spec.aec:material-1.0.0": "material", "autodesk.spec:spec.string-2.0.0": "text",
          "autodesk.revit.category.family:doors-1.0.0": "family type"}      # a shared field that picks a family
 STORAGE = {"length": "Double", "angle": "Double", "number": "Double", "area": "Double", "volume": "Double",
            "integer": "Integer", "yesno": "Integer", "text": "String", "material": "ElementId", "family type": "ElementId"}
