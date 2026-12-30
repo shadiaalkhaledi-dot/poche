@@ -7,7 +7,7 @@ script crashed Revit: it opens the folder, and a person loads.
 
 The Walls half (lib/poche_wall_library*.py) shows wall types drawn to scale, and copies the ticked ones from another open project
 into this one: a preview first, one undo, and a type that is already here never changes. It can also make a partition that no
-project has, from the ones that are here (lib/poche_wall_new.py): never with a rating or an STC.
+project has, from the ones that are here (lib/poche_wall_new.py): never with a fire rating, and with an STC only from the building code's own table.
 
 What it says comes from the reports, the files and the open model every time. No list is kept, so nothing can go out of date.
 
