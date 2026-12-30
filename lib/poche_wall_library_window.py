@@ -3,13 +3,13 @@
 
 It only shows what lib/poche_wall_library.py worked out. It changes nothing: it gives back what was ticked.
 
-    show(rows, project) -> (BRING, [Row]) | (FAMILIES, None) | (None, None)
+    show(rows, project) -> (BRING, [Row]) | (FAMILIES, None) | (PHASE, None) | (None, None)
 """
 import poche_dialogs as D
 import poche_family_library_window as F
 import poche_wall_library as L
 
-BRING, FAMILIES = u"bring", u"families"
+BRING, FAMILIES, PHASE = u"bring", u"families", u"phase"
 SCALE, WIDE, HIGH = 0.4, 144, 112                   # pixels for a millimetre on a tile, and the room there
 MARK = u"#C9C4BB"
 DOTS = {L.OK: u"#9FB8A3", L.LOOK: u"#E0960F"}
@@ -63,7 +63,7 @@ def canvas(t, wide, high, top, bottom, most, room, named=False):
 def tile(i, r):
     mark, words = L.state(r)
     pills = u"".join(u'<Border Background="#EAF0EC" CornerRadius="4" Padding="6,1,6,2" Margin="0,0,5,0">%s</Border>' % text(w, 11)
-                     for w in (L.rating(r.t), L.sound(r.t) and u"STC %s" % L.sound(r.t)) if w)
+                     for w in (u"Smoke" if L.rated_hours(r.t) == 0 else L.rating(r.t), L.sound(r.t) and u"STC %s" % L.sound(r.t)) if w)
     tick = (u'<Button x:Name="tick_%d" Style="{StaticResource Tick}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,14,0" ToolTip="Bring this one in"/>' % i
             if r.can_come else u"")
     return (u'<Grid x:Name="cell_%d"><Button x:Name="tile_%d" Style="{StaticResource Tile}" Width="164" ToolTip="%s"><StackPanel>'
@@ -89,6 +89,7 @@ def side(r):
     out = [line(u"What it is", text(L.what(t)))]
     if r.checks:
         out.append(line(u"To check", u"".join(u"<Grid>%s%s</Grid>" % (dot(L.LOOK, u'Margin="0,6,0,0"'), text(c, more=u'Margin="14,0,0,2"')) for c in r.checks)))
+    out += [line(label, text(words) + (small(more) if more else u"")) for label, words, more in L.facts(t)]
     rows = u"".join(
         u'<Grid Margin="0,4,0,3"><Grid.ColumnDefinitions><ColumnDefinition Width="22"/><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
         u'<Border Width="13" Height="13" CornerRadius="2" Background="%s" BorderBrush="#1B2430" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,2,0,0"/>'
@@ -98,13 +99,14 @@ def side(r):
     if L.insulated(t):
         rows += small(u"Insulation is only in the note, not a layer.", u'Margin="0,3,0,2"')
     out.append(u'<Border BorderBrush="#F0EBE3" BorderThickness="0,1,0,0" Padding="0,7"><StackPanel>%s%s</StackPanel></Border>' % (text(u"Layers and materials", 12, u"#6B6F76"), rows))
-    out += [line(label, text(words) + (small(more) if more else u"")) for label, words, more in L.facts(t)]
     mark, words, more = L.here_words(r)
     out.append(line(u"This project", u"<Grid>%s%s</Grid>%s" % (dot(mark, u'Margin="0,6,0,0"'), text(words, more=u'Margin="14,0,0,0"'), small(more, u'Margin="0,2,0,0"') if more else u"")))
-    rest = L.rest(t)
-    if rest:
+    fields = u"".join(
+        u'<Grid Margin="0,5,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>%s<Border Grid.Column="1" Margin="8,0,0,0">%s</Border></Grid>'
+        % (text(k, 11.5, u"#6B6F76"), text(v, 11.5) if v else text(u"empty", 11.5, u"#A4A7AC")) for k, v in L.rest(t))
+    if fields:
         out.append(u'<Border BorderBrush="#F0EBE3" BorderThickness="0,1,0,0" Padding="0,7"><StackPanel>%s%s</StackPanel></Border>' % (
-            text(u"All its other data", 12, u"#6B6F76"), u"".join(text(k, 11, u"#6B6F76", u'Margin="0,6,0,0"') + text(v, 12) for k, v in rest)))
+            text(u"All its fields" if r.state != L.KEPT else u"The fields that are filled in", 12, u"#6B6F76"), fields))
     return (u'<StackPanel %s><Border Background="#FFFFFF" CornerRadius="12,12,0,0" BorderBrush="#F0EBE3" BorderThickness="0,0,0,1">%s</Border>'
             u'<StackPanel Margin="18,12,18,16"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="17" FontWeight="Medium" TextWrapping="Wrap"/>%s%s</StackPanel></StackPanel>'
             % (NS, canvas(t, 300, 184, 28, 150, 1.25, 270, True), say(r.mark or u"No mark"), small(r.name, u'Margin="0,2,0,10"'), u"".join(out)))
@@ -115,15 +117,15 @@ def groups(rows):
     return F.groups(rows)
 
 
-def body(rows, height, families, left):
+def body(rows, height, families, left, phase):
     chips = u"".join(u'<Button x:Name="%s_b" Style="{StaticResource Chip}"/>' % n for n in (u"all", u"new", u"here", u"rated", u"check"))
     lists = u"".join(
         u'<StackPanel x:Name="group_%d"><Grid Margin="0,4,14,8"><TextBlock Text="%s" FontFamily="Jost, Segoe UI" FontSize="12" FontWeight="Medium" Foreground="#6B6F76"/>'
         u'<TextBlock x:Name="many_%d" FontSize="12" Foreground="#6B6F76" HorizontalAlignment="Right"/></Grid><WrapPanel>%s</WrapPanel></StackPanel>'
         % (g, D.esc(D.spaced(title)), g, u"".join(tile(i, rows[i]) for i in some)) for g, (title, some) in enumerate(groups(rows)))
     if left:
-        lists += small(u"%s left out. The library shows the P, S and W types, one concrete wall and one block wall." % (
-            u"1 other wall type is" if left == 1 else u"%d other wall types are" % left), u'Margin="2,6,20,8"')
+        lists += small(u"%s left out. The library shows the P, S and W types, one concrete wall and one block wall%s." % (
+            u"1 other wall type is" if left == 1 else u"%d other wall types are" % left, u". From another project only the ones built in %s" % phase if phase else u""), u'Margin="2,6,20,8"')
     return (
         u'<Grid Height="%d"><Grid.Resources>%s</Grid.Resources><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>%s'
         u'<Grid Grid.Row="1" Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
@@ -145,16 +147,17 @@ def parse(xaml):
 
 
 class _Walls(D.PocheWindow):
-    def __init__(self, rows, project, families, left, ticked):
+    def __init__(self, rows, project, families, left, ticked, phase, others):
         self.rows, self.project, self.what, self.open, self.ticked = rows, project, L.ALL, None, set()
         width, height = F._room()
         if [r for r in rows if r.can_come]:
             foot = u"The materials come along. You see a preview first. A wall type that is already here never changes."
         else:
             foot = u"To bring walls in, open the project that has them in this same Revit." if project else u"To bring walls in, open your project first."
-        D.PocheWindow.__init__(self, u"Your library", body(rows, height, families, left),
+        D.PocheWindow.__init__(self, u"Your library", body(rows, height, families, left, phase),
                                [(u"clear_b", u"Clear", u"secondary"), (u"bring_b", u"Bring in walls", u"primary")],
-                               message=L.top(rows, project), eyebrow=u"Library", section="families", width=width, foot=foot)
+                               message=L.top(rows, project), eyebrow=u"Library", section="families", width=width, foot=foot,
+                               links=u'<Button x:Name="phase_b" Content="Change the phase" Style="{StaticResource Link}"/>' if others else u"")
         self.groups = groups(rows)
         for i, r in enumerate(rows):
             getattr(self, "tile_%d" % i).Click += self._pick(i)
@@ -163,6 +166,8 @@ class _Walls(D.PocheWindow):
         for button, what in self._chips():
             button.Click += self._show(what)
         self.tab_families.Click += lambda s, a: self.done((FAMILIES, None))
+        if others:
+            self.phase_b.Click += lambda s, a: self.done((PHASE, None))
         self.search_tb.TextChanged += lambda s, a: self.refresh()
         self.clear_b.Click += self._clear
         self.bring_b.Click += lambda s, a: self._bring()
@@ -238,9 +243,9 @@ class _Walls(D.PocheWindow):
             self.done((BRING, [self.rows[i] for i in sorted(self.ticked)]))
 
 
-def show(rows, project, families=None, left=0, ticked=()):
+def show(rows, project, families=None, left=0, ticked=(), phase=u"", others=False):
     """project = the name of the open project, or None. families = how many the other tab has. left = wall types that are left out.
-    ticked = the rows that start with a tick"""
-    w = _Walls(rows, project, families, left, ticked)
+    ticked = the rows that start with a tick. phase = whose walls of other projects are offered, others = True to offer another phase"""
+    w = _Walls(rows, project, families, left, ticked, phase, others)
     w.ShowDialog()
     return w.result or (None, None)

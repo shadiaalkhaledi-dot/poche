@@ -6,6 +6,7 @@ poche_types_bring.bring: only new names, never a family, and everything undone w
 
 API used, checked against the Revit API 2025 reference:
   FilteredElementCollector, WallType: Kind, GetCompoundStructure (poche_types_revit.py, poche_types_bring.py)
+  Element: Parameters, GetTypeId, CreatedPhaseId; Document.Phases
   TransactionGroup: Start, Assimilate, RollBack, HasStarted, HasEnded
 """
 from pyrevit import DB
@@ -13,6 +14,36 @@ from poche_names import name_of
 import poche_types as T
 import poche_types_bring as B
 import poche_types_revit as R
+
+
+def _empty(t):
+    """the names of the fields that hold nothing"""
+    out, skip = [], R.not_settings()
+    for p in t.Parameters:
+        try:
+            if p.Id.ToString() not in skip and not R._text(p):
+                out.append(p.Definition.Name)
+        except Exception:                            # one odd field never stops the rest. The filled ones say what went wrong
+            continue
+    return sorted(set(out))
+
+
+def _built(doc, rows):
+    """in which phases walls of each type are built: used.phases = {phase: how many}, as Survey Types has it"""
+    names = dict((p.Id.ToString(), name_of(p)) for p in doc.Phases)
+    here = dict((r["id"], r["used"]) for r in rows)
+    for e in R._placed(doc, "OST_Walls"):
+        used = here.get(e.GetTypeId().ToString())
+        phase = names.get(e.CreatedPhaseId.ToString())
+        if used is not None and phase:
+            used["count"] += 1
+            R._bump(used.setdefault("phases", {}), phase)
+
+
+def phases(doc, rows):
+    """[(phase, how many of these types are built in it)], the last phase first, only phases that have some"""
+    out = [(name_of(p), len([r for r in rows if name_of(p) in r["used"].get("phases", {})])) for p in doc.Phases]
+    return [x for x in reversed(out) if x[1]]
 
 
 def walls(doc):
@@ -26,7 +57,8 @@ def walls(doc):
         if why:
             left += 1
             continue
-        rows.append(dict(R._read_type(doc, u"Walls", t, {}), element=t.Id))
+        rows.append(dict(R._read_type(doc, u"Walls", t, {}), element=t.Id, empty=_empty(t)))
+    _built(doc, rows)
     return rows, left
 
 

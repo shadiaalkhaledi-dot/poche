@@ -83,23 +83,37 @@ def read():
 
 
 # ---- the Walls half -------------------------------------------------------------------------------
+def which_phase(WL, WR, others, again):
+    """{project: phase}. Asked once for every open project with walls in more than one phase, and kept in a file. None = stopped"""
+    path = os.path.join(ui.exchange_dir(__file__), "types", "library phases.txt")
+    known, new = WL.phases(path), {}
+    for name, _, types, there in others:
+        if len(there) < 2 or (not again and known.get(name) in [u""] + [p for p, _ in there]):
+            continue
+        phase = D.pick([(p, None, p, WL.many(n, u"wall type")) for p, n in there] + [(u"", None, u"Any phase", u"also what is not placed")],
+                       u"New in which phase?", message=u"The library offers only the walls of %s that are built in that phase. Poch\u00e9 remembers it." % name,
+                       button=u"Next", noun=u"phases", eyebrow=u"Library", section=SEC)
+        if phase is None:
+            return None
+        new[name] = phase
+    return WL.phases(path, new) if new else known
+
+
 def read_walls():
-    """([Row], the open project's name or None, how many types are left out)"""
+    """(this project's walls, [(name, the open project, its walls, its phases)], its name or None, how many can't be shown).
+    Projects that are only linked are left out: a link brings the walls of every consultant."""
     import poche_types_revit as R                    # here, so the Families half opens without them
-    import poche_wall_library as WL
     import poche_wall_library_revit as WR
-    ours, others, left, project, names = [], [], 0, None, []
+    ours, others, left, project = [], [], 0, None
     if kind == u"project":
         project = R.model_name(doc)
         ours, left = WR.walls(doc)
-        names.append(project)
-        for other, name, _ in WR.B.sources(doc):
-            types, more = WR.walls(other)
-            others.append((name, None if doc.IsReadOnly else other, types))
-            left += more
-            names.append(name)
-    rows, more = WL.rows(ours, others, WL.kept(os.path.join(ui.exchange_dir(__file__), "types"), names), project)
-    return rows, project, left + more
+        for other, name, linked in WR.B.sources(doc):
+            if not linked:
+                types, more = WR.walls(other)
+                others.append((name, None if doc.IsReadOnly else other, types, WR.phases(other, types)))
+                left += more
+    return ours, others, project, left
 
 
 def report(picked, checked, fresh):
@@ -125,14 +139,26 @@ def walls(families):
     answer Cancelled, and Revit would take the walls out again."""
     import poche_wall_library as WL
     import poche_wall_library_window as WW
+    import poche_wall_library_revit as WR
     global many_walls
-    rows, project, left = read_walls()
-    many_walls, ticked = len(rows), []
+    ours, others, project, curtain = read_walls()
+    again, phases, ticked, rows = False, {}, [], None
     while True:
-        answer, ticked = WW.show(rows, project, families, left, ticked or [])
+        if rows is None:
+            picked = which_phase(WL, WR, others, again)
+            if picked is None and not again:
+                return True
+            phases = picked if picked is not None else phases
+            files = WL.kept(os.path.join(ui.exchange_dir(__file__), "types"), [project or u""] + [x[0] for x in others], phases)
+            rows, left = WL.rows(ours, [(n, d, WL.of_phase(t, phases.get(n))) for n, d, t, _ in others], files, project)
+            many_walls, ticked = len(rows), []
+        used = sorted(set(phases[x[0]] for x in others if phases.get(x[0])))
+        answer, ticked = WW.show(rows, project, families, left + curtain, ticked or [], u" or ".join(used), bool([x for x in others if len(x[3]) > 1]))
+        if answer == WW.PHASE:
+            again, rows = True, None
+            continue
         if answer != WW.BRING:
             return answer == WW.FAMILIES
-        import poche_wall_library_revit as WR
         have = WR.materials(doc)
         ask, words, detail = WL.preview(ticked, have)
         if not D.confirm(ask, words, yes=u"Bring them in", detail=detail, eyebrow=u"Library", section=SEC, width=640):
