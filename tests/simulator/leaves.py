@@ -68,3 +68,26 @@ def leaf(templates, swings=(SWING,), formula=True, solids=2, parts=2):
     for rec in s.elements.values():
         rec.fresh = False
     return s
+
+
+def door(templates, swings=2, strips=3, solids=0):
+    """a door of two leaves and some strips. swings = how many of its leaves hold a placed swing."""
+    s = family(templates["Generic Models"])
+    size(s, "Door Width", 2000)
+    strip = family(templates["Generic Models"])
+    for k in range(2):
+        one = leaf(templates)
+        if k < swings:
+            kind = [e for e in one.all("FamilySymbol") if one.elements[e.family].nested.flat][0]
+            one.add(Rec("FamilyInstance", name=kind.name, point=[0.0, 0.0, 0.0], type=kind.id, nested=swing(templates), settings={}, visibility=None))
+        B.load_family(s, "GEN_Sample Leaf-%s" % ("Left", "Right")[k], one)
+    B.load_family(s, "GEN_Sample Strip", strip)
+    for kind in s.all("FamilySymbol"):
+        for i in range(strips if kind.family == s.all("Family")[-1].id else 1):
+            s.add(Rec("FamilyInstance", name=kind.name, point=[0.0, 0.0, 0.0], type=kind.id, nested=s.elements[kind.family].nested.copy(), settings={}, visibility=None))
+    for i in range(solids):
+        v = [[x * M.MM, y * M.MM, 0.0] for x, y in ((100, 10), (200, 10), (200, 20), (100, 20))]
+        s.add(Rec("Extrusion", loops=[{"v": v, "mid": [None] * 4}], n=[0.0, 0.0, 1.0], start=0.0, end=1.0, settings={}, solid=True, visibility=None))
+    for rec in s.elements.values():
+        rec.fresh = False
+    return s

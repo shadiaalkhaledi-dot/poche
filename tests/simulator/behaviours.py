@@ -483,13 +483,33 @@ rule("new", "FormatOptions", label="reference")(lambda sim, o, *a: None)
 rule("set", "FormatOptions.Accuracy", label="reference")(lambda sim, o, v: None)
 
 
-@rule("call", "Document.EditFamily", "Document.LoadFamily", label="seen")
-def _(sim, d, *args):
+rule("get", "Family.IsEditable", label="reference")(lambda sim, f: sim.rec(f).name not in sim.locked_families)
+
+
+@rule("call", "Document.EditFamily", label="seen")
+def _(sim, d, family):
+    """a copy of the loaded family, open behind the one on screen."""
+    crash_when_open(sim)
+    rec = sim.rec(family)
+    if rec.name in sim.edited_families:
+        sim.fail("InvalidOperationException", "The family is already being edited.")
+    sim.behind.append(sim.state)
+    sim.paths.append(sim.path)
+    sim.state, sim.path = rec.nested.copy(), ""
+    return sim.make("Document", _text=rec.name)
+
+
+def crash_when_open(sim):
     if sim.open:
         from standin import Crash
         text = "Revit crashes: a script loaded or edited a family while a change was open"
         sim.refused(sim.now[-1], text, "wrong call")
         raise Crash(text)
+
+
+@rule("call", "Document.LoadFamily", label="seen")
+def _(sim, d, *args):
+    crash_when_open(sim)
     raise NotKnown("loading a family from a script", "The rules say to load families by hand")
 
 
@@ -2286,6 +2306,7 @@ rule("get", "FamilyInstance.HandFlipped", label="assumed")(lambda sim, i: False)
 for _n, _k in (("HandOrientation", 0), ("FacingOrientation", 1)):
     rule("get", "FamilyInstance." + _n, label="assumed")(lambda sim, i, k=_k: sim.xyz([sign if a == axis else 0.0 for axis, sign in [
         getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))[k]] for a in range(3)]))
+rule("get", "FamilyInstance.SuperComponent", label="reference")(lambda sim, i: None)       # no part here is shared
 rule("get", "FamilyInstance.CanFlipHand", label="reference")(lambda sim, i: sim.can_flip)
 
 

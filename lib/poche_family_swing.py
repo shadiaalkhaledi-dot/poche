@@ -159,11 +159,11 @@ def named_in(formula, parameters):
     return out
 
 
-def lines_of(tb):
+def lines_of(tb, files=(u"poche_family_swing",)):
     """line numbers in this file, outermost first, for the report."""
     out = []
     while tb is not None:
-        if u"poche_family_swing" in (u"%s" % tb.tb_frame.f_code.co_filename):
+        if [n for n in files if n in (u"%s" % tb.tb_frame.f_code.co_filename)]:
             out.append(tb.tb_lineno)
         tb = tb.tb_next
     return out
@@ -734,7 +734,7 @@ def steps(r):
         u"If it is right, save the family. If not, press Ctrl+Z once and all of it is gone.", u"Send the report to Claude."]
 
 
-def page(done):
+def page(done, headline=headline):
     """the html afterwards: what to do now at the top, everything else in closed sections."""
     import poche_family_page as pages
     r, esc = done["report"], pages.ui.esc

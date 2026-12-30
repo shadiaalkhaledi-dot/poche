@@ -319,6 +319,21 @@ try:
         shown, page, files, state = in_a_leaf(answers)
         assert not page and not files and not [i for i in state.all("FamilyInstance") if i.nested.flat], shown
     assert "swing" not in [o[0] for o in press([None])[0][0][3]]
+
+    # a door whose panels hold a swing: everything else is hidden in plan, and it stays that way after the last window
+    def in_a_door(answers, **more):
+        def prepare(sim):
+            sim.state = leaves.door(TEMPLATES, **more)
+        return press(answers, prepare=prepare)
+    shown, page, files, state = in_a_door(["hide door", True])
+    assert [s[0] for s in shown] == ["Build a family", "Hide 3 parts in plan?"] and shown[0][3][0][1] == "Hide the door in plan", shown
+    assert "3 x GEN_Sample Strip" in shown[1][2] and "GEN_Sample Leaf-Left\nGEN_Sample Leaf-Right" in shown[1][2] and "test project" in page and files[0].startswith("Hide in plan in Family1 revit "), (shown[1], files)
+    assert len([i for i in state.all("FamilyInstance") if i.settings]) == 3
+    shown, page, files, state = in_a_door(["hide door", False])
+    assert not page and not files and not [i for i in state.all("FamilyInstance") if i.settings]
+    shown, page, files, state = in_a_door(["hide door"], swings=0)
+    assert shown[-1][0] == "No part with a plan swing" and not files and not [i for i in state.all("FamilyInstance") if i.settings], shown[-1]
+    assert "hide door" not in [o[0] for o in press([None])[0][0][3]]
     print("PLAN SWING PASSED")
 
     # everything that has to stop it before anything is made
