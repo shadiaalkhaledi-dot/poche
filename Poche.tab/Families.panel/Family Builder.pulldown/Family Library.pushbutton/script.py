@@ -6,7 +6,8 @@ saved, and whether the open project holds an older version. It only looks. It ne
 script crashed Revit: it opens the folder, and a person loads.
 
 The Walls half (lib/poche_wall_library*.py) shows wall types drawn to scale, and copies the ticked ones from another open project
-into this one: a preview first, one undo, and a type that is already here never changes.
+into this one: a preview first, one undo, and a type that is already here never changes. It can also make a partition that no
+project has, from the ones that are here (lib/poche_wall_new.py): never with a rating or an STC.
 
 What it says comes from the reports, the files and the open model every time. No list is kept, so nothing can go out of date.
 
@@ -18,7 +19,7 @@ __title__ = "Family\nLibrary"
 __doc__ = (u"Shows all your families in one place: a picture, the version, and whether each one passed its tests and is saved. "
            u"It also shows when this project holds an older version.\n\nUse when: you want to find a family, or see whether a project "
            u"is up to date. Its Walls tab shows wall types with their layers, materials and ratings.\nChanges in the model: Families only looks, and "
-           u"you load a family yourself. Walls adds the wall types you tick, with their materials, after a preview. One undo step.")
+           u"you load a family yourself. Walls adds the wall types you tick, with their materials, or makes a missing one from the others, after a preview. One undo step.")
 
 import io
 import json
@@ -134,6 +135,29 @@ def report(picked, checked, fresh):
         return None
 
 
+def make(r, project):
+    """a wall that no project has, after a preview. True = back to the window, nothing was changed"""
+    import poche_wall_new as WN
+    import poche_wall_library_revit as WR
+    ask, words, detail = WN.preview(r)
+    if not D.confirm(ask, words, yes=u"Make it", detail=detail, eyebrow=u"Library", section=SEC, width=640):
+        return True
+    error = WR.make(doc, r)
+    if error:
+        D.notice(u"Nothing was changed", u"The wall was not made. Everything was undone.", detail=error, eyebrow=u"Library", section=SEC, ok=u"Close")
+        return False
+    try:
+        checked = WR.checked(doc, [r])
+        title, words, detail = WN.after(r, checked)
+        r.into, r.of = project, u"%s, made from %s" % (project, r.start.name)
+        path = report([r], checked, [])
+        detail += u"\n\n" + (u"Report: %s" % path if path else u"The report could not be saved.")
+    except Exception as ex:                          # it is in by now, so say it whatever happens here
+        title, words, detail = u"The wall is made, but not checked", u"The check stopped, so look at it yourself. One undo takes it back.", u"%s" % ex
+    D.notice(title, words, detail=detail, eyebrow=u"Library", section=SEC, ok=u"Close", width=640)
+    return False
+
+
 def walls(families):
     """the Walls window until it is left: True = back to the families. Never script.exit() here: after a change pyRevit would
     answer Cancelled, and Revit would take the walls out again."""
@@ -153,11 +177,15 @@ def walls(families):
             rows, left = WL.rows(ours, [(n, d, WL.of_phase(t, phases.get(n))) for n, d, t, _ in others], files, project)
             many_walls, ticked = len(rows), []
         used = sorted(set(phases[x[0]] for x in others if phases.get(x[0])))
-        answer, ticked = WW.show(rows, project, families, left + curtain, [] if one else ticked or [], u" or ".join(used), bool([x for x in others if len(x[3]) > 1]), one)
-        one = ticked[0] if answer == WW.ONE else None
+        answer, ticked = WW.show(rows, project, families, left + curtain, [] if one else ticked or [], u" or ".join(used), bool([x for x in others if len(x[3]) > 1]), one, not (doc and doc.IsReadOnly))
+        one = ticked[0] if answer == WW.ONE else WW.M.place(ticked[0]) if answer == WW.MAKE else None
         if answer == WW.PHASE:
             again, rows = True, None
             continue
+        if answer == WW.MAKE:
+            if make(ticked[0], project):
+                continue
+            return False
         if answer not in (WW.BRING, WW.ONE):
             return answer == WW.FAMILIES
         have = WR.materials(doc)

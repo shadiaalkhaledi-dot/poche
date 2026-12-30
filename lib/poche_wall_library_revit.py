@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Reads the wall types for the Walls tab of the library, and brings the ticked ones into this project.
+"""Reads the wall types for the Walls tab of the library, brings the ticked ones into this project, and makes a missing one.
 
 Reading changes nothing. Bringing is one undo step, also from two projects at once, and the copying itself is
 poche_types_bring.bring: only new names, never a family, and everything undone when something is wrong.
@@ -7,13 +7,18 @@ poche_types_bring.bring: only new names, never a family, and everything undone w
 API used, checked against the Revit API 2025 reference:
   FilteredElementCollector, WallType: Kind, GetCompoundStructure (poche_types_revit.py, poche_types_bring.py)
   Element: Parameters, GetTypeId, CreatedPhaseId; Document.Phases
+  ElementType.Duplicate; CompoundStructure: SetParticipatesInWrapping, StructuralMaterialIndex, OpeningWrapping, EndCap (more in poche_types_make.py)
+  Parameter: IsReadOnly, StorageType, HasValue, AsString, Set; Transaction
   TransactionGroup: Start, Assimilate, RollBack, HasStarted, HasEnded
 """
 from pyrevit import DB
 from poche_names import name_of
 import poche_types as T
 import poche_types_bring as B
+import poche_types_correct as C
+import poche_types_make as K
 import poche_types_revit as R
+import poche_wall_new as N
 
 
 def _empty(t):
@@ -84,6 +89,59 @@ def bring(doc, picked):
     except Exception as ex:
         if several.HasStarted() and not several.HasEnded():
             several.RollBack()
+        return u"%s" % ex
+    return None
+
+
+def _structure(doc, t):
+    """the layers of t, with the wrapping of the wall it starts from"""
+    ids = dict((name_of(m), m.Id) for m in DB.FilteredElementCollector(doc).OfClass(DB.Material))
+    lost = [x["material"] for x in t["layers"] if x["material"] and x["material"] not in ids]
+    if lost:
+        raise ValueError(u"this project has no material %s" % lost[0])
+    cs = K._structure(t, ids)
+    cs.OpeningWrapping = getattr(DB.OpeningWrappingCondition, t["wraps_at_openings"])
+    cs.EndCap = getattr(DB.EndCapCondition, t["wraps_at_ends"])
+    for i, x in enumerate(t["layers"]):
+        if not x["core"]:                              # Revit always wraps the core
+            cs.SetParticipatesInWrapping(i, x["wraps"])
+        if x.get("structural"):
+            cs.StructuralMaterialIndex = i
+    return cs
+
+
+def make(doc, r):
+    """r = the Row of poche_wall_new.make. None when the type is made, else why nothing was changed. t["stayed"] = what Revit would not empty"""
+    t = r.t
+    change = DB.Transaction(doc, u"Poch\u00e9: make a wall type")
+    change.Start()
+    try:
+        new = doc.GetElement(r.start.t["element"]).Duplicate(t["name"])
+        new.SetCompoundStructure(_structure(doc, t))
+        t["stayed"] = []
+        for p in new.Parameters:
+            name = p.Definition.Name
+            if not N.LEFT_EMPTY.search(name) or not p.HasValue or p.Id.ToString() in R.not_settings():
+                continue
+            if p.StorageType != DB.StorageType.String:
+                if N.RATED.search(name):               # a number can't be emptied, so it is named afterwards
+                    t["stayed"].append(name)
+            elif p.AsString() and not p.IsReadOnly:
+                p.Set(u"")
+                if p.AsString():
+                    t["stayed"].append(name)
+        K._write(new, "ALL_MODEL_TYPE_MARK", t["type_mark"])
+        if r.field:
+            p, why = C._parameter(new, r.field)
+            if why:
+                raise ValueError(why)
+            if not p.Set(t["params"][r.field]):
+                raise ValueError(u"Revit didn't take the note")
+        if change.Commit() != DB.TransactionStatus.Committed:
+            return u"Revit did not keep the change."
+    except Exception as ex:
+        if change.HasStarted() and not change.HasEnded():
+            change.RollBack()
         return u"%s" % ex
     return None
 

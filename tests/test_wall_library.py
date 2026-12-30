@@ -108,6 +108,8 @@ aged = L.of_phase(aged, u"New")
 assert [(r.name, r.can_come) for r in L.rows([], [(u"Main", 1, aged)], [])[0]] == [(u"new", True), (u"fits", True)], "an older partition that completes the set"
 assert [(r.name, r.state) for r in L.rows([], [], [(u"Main", aged)])[0]] == [(u"new", L.KEPT), (u"fits", L.KEPT)]
 assert [r.name for r in L.rows([wall(u"mine", two, u"P4eR1")], [(u"Main", 1, aged)], [])[0]] == [u"new", u"mine"]
+named = lambda *a: [r.name for r in L.rows([wall(u"P0a_19", two, u"P4e")], [(u"Main", 1, [wall(u"P0a_16", two, u"P4e"), wall(u"b", two, u"P4f")] + list(a))], [])[0]]
+assert named() == [u"P0a_19", u"b"], "a wall that only has another name in the other project is not offered again"
 hat = L.Row(wall(u"hat", [(u"Structure", u"Hat Track", 22), (u"Finish1", u"Gypsum Board", 16)], u"P1a"), L.HERE, u"Main")
 assert hat.group == u"P1, furring" and not L.wrong_stud(hat.t) and not L.wrong_layers(hat.t)
 old = wall(u"old", two, u"P2")
@@ -158,6 +160,36 @@ assert M.key(u"P4fR1") == [(u"P", u"Partition"), (u"4", u"92 mm stud"), (u"f", u
 assert M.key(u"P5") == [(u"P", u"Partition"), (u"5", u"152 mm stud")] and M.key(u"P5MR0")[2:] == [(u"M", u"Not one of the usual letters"), (u"R0", u"Smoke separation")] and M.key(u"P9") == M.key(u"W1") == []
 assert M.family(some, [1, 0], 4, u"e") == [(1, u"P4e", u"No rating", u"Not here yet"), (None, u"P4eR0", u"Smoke", u"None found"), (0, u"P4eR1", u"1 hour", u"Not here yet"),
                                            (None, u"P4eR2", u"2 hours", u"Needs a ULC design")], M.family(some, [1, 0], 4, u"e")
+
+# ---- a wall that nobody has ----
+import poche_wall_new as N            # noqa: E402
+said = lambda a, size, b, more=u"", tail=u"": u"\r\n".join(([u"2 LAYERS 16mm X BOARD" if a == 2 else u"16mm X BOARD "] if a else []) + [u"%dmm X STUD AT 406mm " % size] + ([more] if more else []) + [u"16mm X BOARD"] * b + ([tail] if tail else []))
+def own(name, mark, a, size, b, more=u"", tail=u"", rating=u"", **k):
+    t = wall(name, layered(a, size, b), mark, rating, **dict({"XX_Wall_Assembly": said(a, size, b, more, tail)}, **k))
+    t["params"].update({u"Type Name": name, u"Type Mark": mark})
+    return dict(t, element=mark, empty=[u"XX Fire Reference"], texts=sorted(t["params"]))
+mine = [own(u"In_P4a_16 X_92SS", u"P4a", 1, 92, 0, tail=u"UP TO THE DECK"), own(u"In_P4e_16 X_92SS_16 X", u"P4e", 1, 92, 1, XX_STC_Rating=u"38"),
+        own(u"In_P4eR1_16 X_92SS_16 X", u"P4eR1", 1, 92, 1, rating=u"60"), own(u"In_P5b_16 X_152SS_Soft Insul", u"P5b", 1, 152, 0, u"X INSULATION"), own(u"In_P6_203SS", u"P6", 0, 203, 0)]
+here = lambda types: L.rows(types, [], [], u"Mine")[0]
+r, why = N.make(here(mine), 4, u"c")
+assert why is None and r.name == u"In_P4c_2x16 X_92SS" and r.mark == u"P4c" and r.start.mark == u"P4a" and [x["mm"] for x in r.t["layers"]] == [16, 16, 92] and r.t["width"] == 124, (why, r and r.name)
+assert L.note(r.t) == u"2 LAYERS 16mm X BOARD\n92mm X STUD AT 406mm\nUP TO THE DECK" and r.t["fire_rating"] == u"" and r.t["params"][u"Type Mark"] == u"P4c"
+r, why = N.make(here(mine), 4, u"h")
+assert r.name == u"In_P4h_2x16 X_92SS_16 X_Soft Insul" and r.start.mark == u"P4e" and L.note(r.t) == u"2 LAYERS 16mm X BOARD\n92mm X STUD AT 406mm\nX INSULATION\n16mm X BOARD"
+assert r.empty == [u"XX Fire Reference", u"XX STC Rating"] and u"XX STC Rating" not in r.t["params"], r.empty
+r, why = N.make(here(mine), 6, u"b")
+assert r.name == u"In_P6b_16 X_203SS_Soft Insul" and [x["core"] for x in r.t["layers"]] == [False, True] and r.t["layers"][0]["material"] == BOARD
+r, why = N.make(here(mine), 4, u"")
+assert r.name == u"In_P4_92SS" and L.note(r.t) == u"92mm X STUD AT 406mm\nUP TO THE DECK"
+for types, n, letter, words in ((mine, 2, u"a", u"no P2 wall"), (mine[2:3], 4, u"c", u"no P4 wall without a rating"), (mine[4:], 6, u"a", u"with a board"), (mine[:2], 4, u"f", u"names"),
+                                (mine + [own(u"In_P4c_other", u"P4c", 1, 92, 0)], 4, u"c", u"another way"), ([dict(mine[0], name=u"Odd name")], 4, u"c", u"no P4 wall")):
+    r, why = N.make(here(types), n, letter)
+    assert r is None and words in why, (words, why)
+assert N.make(L.rows([], [(u"Main", 1, mine)], [])[0], 4, u"c")[0] is None, "only from this project's own walls"
+r, _ = N.make(here(mine), 4, u"g")
+ask, words, detail = N.preview(r)
+assert ask == u"Make P4g in this project?" and u"no fire rating and no STC" in words and u"In_P4g_2x16 X_92SS_16 X" in detail and u"Left empty" in detail and u"XX STC Rating" in detail
+assert N.after(r, [(r.name, [])])[1].startswith(u"Poch\u00e9 read it again: it is as") and u"odd" in N.after(r, [(r.name, [u"odd"])])[2]
 print("WALL WORDS PASSED")
 if sys.version_info[0] < 3:
     sys.exit()
@@ -246,6 +278,32 @@ def helped(w):
 T.SCRIPT.append(helped)
 assert WW.show(real_rows, u"Mine") == (WW.ONE, [real_rows[at[u"P4eR1"]]])
 assert u"None found" in T.SHOWN[-1].xaml and u"only in All walls: P3l" in T.SHOWN[-1].xaml and u"2 boards, 92 stud, 1 board" in T.SHOWN[-1].xaml
+gaps = here(mine)
+
+
+def gap(w):
+    T.click(w.help_b); T.click(w.stud_4); T.click(w.gap_4_c)
+    assert w.gap == (4, u"c") and w.bring_b.Content == u"Make P4c" and w.bring_b.IsEnabled and u"In_P4c_2x16 X_92SS" in w.help_g.Child and w.line_4_c.Stroke == WW.ACCENT
+    assert not [i for i in w.at if getattr(w, "way_%d" % i).Tag == u"on"]
+    T.click(w.picture_4_e)
+    assert w.gap is None and w.bring_b.Content.startswith(u"Bring in") and w.line_4_c.Stroke != WW.ACCENT
+    T.click(w.stud_2); T.click(w.gap_2_a)
+    assert w.bring_b.Content == u"Make P2a" and not w.bring_b.IsEnabled and u"no P2 wall" in w.help_g.Child
+    T.click(w.bring_b)
+    assert not w.closed
+    T.click(w.every_b)
+    assert w.bring_b.Content == u"Bring in walls"
+    T.click(w.help_b); T.click(w.stud_4); T.click(w.rate_one); T.click(w.gap_4_c); T.click(w.bring_b)
+
+
+T.SCRIPT.append(gap)
+answer, new = WW.show(gaps, u"Mine")
+assert answer == WW.MAKE and new[0].name == u"In_P4c_2x16 X_92SS"
+T.SCRIPT.append(lambda w: (None if w.gap == (4, u"c") and not w.bring_b.IsEnabled and u"read-only" in w.help_g.Child else 1 / 0, T.press(w, T.Key.Escape)))
+assert WW.show(gaps, u"Mine", one=(4, u"c"), changes=False) == (None, None)
+rated_only = here([mine[2]])
+T.SCRIPT.append(lambda w: (T.click(w.help_b), T.click(w.gap_4_e), None if w.gap_4_e.Tag == u"on" and w.place_4_e.BorderBrush == WW.ACCENT else 1 / 0, T.press(w, T.Key.Escape)))
+assert WW.show(rated_only, u"Mine") == (None, None)
 T.SCRIPT.append(lambda w: (None if w.helping and mark(w) == u"P4eR1" and not w.ticked else 1 / 0, T.press(w, T.Key.Escape)))
 assert WW.show(real_rows, u"Mine", one=real_rows[at[u"P4eR1"]]) == (None, None)
 print("WALL WINDOW PASSED")
@@ -342,6 +400,40 @@ try:
     B.made = lambda path, fill: (lambda d: (setattr(d, "IsLinked", u"There" in path), d)[1])(linked(path, fill))
     press([over, closed])
     B.made = linked
+
+    # ---- a wall that no project has ----
+    def few():
+        F.Material(50, u"Steel Stud"); F.Material(51, u"Gypsum Board")
+        def one(i, name, mark, note, *layers):
+            tm = B.writable(F.Param(u"Type Mark", mark))
+            F.WallType(i, name, [F.Param(u"XX Wall Assembly", note), F.Param(u"XX STC Rating", u"38"), F.Param(u"XX Include", u"yes")], cs=F.Structure(*layers), built={"ALL_MODEL_TYPE_MARK": tm})
+        one(60, u"In_P4e_16 X_92SS_16 X", u"P4e", u"16mm BOARD \r\n92mm STUD\r\n16mm BOARD", (u"Finish1", 51, 16), (u"Structure", 50, 92), (u"Finish1", 51, 16))
+    def wraps(s, i, on): s.rows[i].LayerCapFlag = on
+    B.Made.SetParticipatesInWrapping = wraps
+    F.Param.Set = lambda p, v: (B.set_value(p, v), True)[1]
+    ours_before, B.ours = B.ours, few
+    made_before = B.made
+    def remembered(path, fill):
+        B.HERE = made_before(path, fill)
+        return B.HERE
+    B.made = remembered
+    gap_c = lambda w: (T.click(w.help_b), T.click(w.stud_4), T.click(w.gap_4_c), T.click(w.bring_b))
+    YES = [False]
+    doc = press([over, gap_c, lambda w: (None if w.gap == (4, u"c") else 1 / 0, shut(w))])
+    assert doc.log == [] and doc.all == doc.before and ASKED[0][0] == u"Make P4c in this project?", "no to the preview changes nothing"
+    YES = [True]
+    doc = press([over, gap_c])
+    assert doc.log == ["start", "commit"] and SAID[0][0] == u"P4c is made" and u"as in the preview" in SAID[0][1], (doc.log, SAID)
+    new = [e for k, e in doc.all.items() if k not in doc.before]
+    value = lambda name: [p.value for p in new[0].Parameters if p.Definition.Name == name][0]
+    assert len(new) == 1 and new[0]._name == u"In_P4c_2x16 X_92SS" and [(x.MaterialId.v, round(x.Width / F.FT)) for x in new[0].cs.rows] == [(51, 16), (51, 16), (50, 92)]
+    assert value(u"XX STC Rating") == u"" and value(u"XX Include") == u"yes" and value(u"XX Wall Assembly") == u"2 LAYERS 16mm BOARD\r\n92mm STUD" and new[0].built["ALL_MODEL_TYPE_MARK"].value == u"P4c"
+    assert new[0].cs.shells == {"Exterior": 2, "Interior": 0} and doc.all[60].Parameters[1].value == u"38", "the wall it starts from stays as it was"
+    B.TROUBLE[0] = "make"
+    doc = press([over, gap_c])
+    assert doc.log == ["start", "undo"] and doc.all == doc.before and SAID[0][0] == u"Nothing was changed"
+    B.TROUBLE[0] = None
+    B.ours, B.made, F.Param.Set = ours_before, made_before, B.set_value
 
     import poche_wall_library_revit as WR
     keep, WR.checked = WR.checked, None

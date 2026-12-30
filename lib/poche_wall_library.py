@@ -289,7 +289,8 @@ def older(t, there):
 
 def rows(ours, others, files, here=None):
     """([Row] in the order of the window, how many types are left out). ours = this project's wall types, others = [(project's name, the open project, types)],
-    files = [(project's name, types)]. Finish and existing walls are left out (decided 29 Dec 2026). A name is shown once: this project's own first, then an open project, then a file."""
+    files = [(project's name, types)]. Finish and existing walls are left out (decided 29 Dec 2026). A name is shown once: this project's own first, then an open project, then a file.
+    A mark that this project has already is not offered again under another name: that is the same wall, renamed (30 Dec 2026)."""
     key = lambda t: ((t.get("family") or u"").lower(), t["name"].lower())
     names = set(key(t) for types in [ours] + [x[2] for x in others] + [x[1] for x in files] for t in types)
     fits = lambda types: [t for t in types if not LEFT_OUT.match(t["name"])]
@@ -321,7 +322,8 @@ def rows(ours, others, files, here=None):
         if key(t) not in seen and older(t, there):
             seen[key(t)] = r = Row(t, state_, of, source)
             out.append(r)
-    out, marks = chosen(out), {}
+    mine = set(r.mark for r in out if r.is_here and r.mark and u"#" not in r.mark)
+    out, marks = chosen([r for r in out if r.is_here or r.mark not in mine]), {}
     for r in out:
         marks[r.mark] = marks.get(r.mark, 0) + 1
     for r in out:
