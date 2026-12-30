@@ -2,9 +2,10 @@
 """Families > Wall and Ceiling > Correct Types.  Corrects words on types from a list file (lib/poche_types_correct.py): one
 transaction, after a yes. Never script.exit() after the change is kept, because Revit would undo it."""
 __title__ = "Correct\nTypes"
-__doc__ = (u"Corrects words on wall and ceiling types, such as a rating or a description, from a list made for this project.\n\n"
+__doc__ = (u"Corrects wall and ceiling types, such as a rating, a name or how thick a layer is, from a list made for this "
+           u"project.\n\n"
            u"Use when: a check found types that say the wrong thing, and you have the list with the fixes.\n"
-           u"Changes in the model: only the fields in the list, and only where they still say what the list expected. "
+           u"Changes in the model: only the fields in the list, and only where the type still says what the list expected. "
            u"One undo step, after a preview.")
 
 import io
@@ -53,8 +54,9 @@ def main():
     lines = []
     for f in todo:
         lines += [u"%s \u00b7 %s" % (f["type"], f["parameter"]), u"Now:", f["before"] or u"nothing", u"Will be:", C.words(f["now"]) or u"nothing", u""]
-    if not D.confirm(u"Make %s in %s?" % (some(len(todo)), model), u"Only these words change. No layer, size or material does. "
-                     u"One undo takes it all back.", yes=u"Correct them", detail=u"\n".join(lines + rest), width=760, **KW):
+    if not D.confirm(u"Make %s in %s?" % (some(len(todo)), model), u"%s One undo takes it all back." % (
+                         u"Every one that is placed gets the new thickness too." if [f for f in todo if C.LAYER.match(f["parameter"])]
+                         else u"Only these words change. No layer, size or material does."), yes=u"Correct them", detail=u"\n".join(lines + rest), width=760, **KW):
         return None
 
     broke = C.correct(doc, todo)

@@ -4,22 +4,28 @@
 The list is kept outside this code:
     {"format": "poche-types-corrections", "version": 1, "name": .., "model": the project's name,
      "fixes": [{"group": "Walls", "type": .., "parameter": the name Revit shows, "was": .., "now": .., "why": ..}]}
-Only typed text, and the type's own name (parameter "Type Name"). A fix is made only where the type still says what the list
+Only typed text, the type's own name (parameter "Type Name"), and how thick a layer is (parameter "Layer 1 thickness", in mm,
+counted from the outside in or the top down). A fix is made only where the type still says what the list
 says it said, and only in the project that the list is for. So a list can't change another project, or undo someone's edit.
 
 API used, checked against the Revit API 2025 reference:
   Element: Parameters, Name; Parameter: Definition, IsReadOnly, StorageType, AsString, Set; Document.Regenerate; Transaction
+  HostObjAttributes.GetCompoundStructure, SetCompoundStructure; CompoundStructure: GetLayers, SetLayerWidth
 """
 import io
 import json
 import os
+import re
 
 from pyrevit import DB
 from poche_names import name_of
+import poche_types as T
 import poche_types_revit as R
 
 FORMAT, NAME = u"poche-types-corrections", u"Type Name"
 BIGGEST = 5000000
+LAYER = re.compile(u"^Layer ([1-9][0-9]?) thickness$")
+MM = re.compile(u"^[0-9]{1,4}([.][0-9])?$")
 BAD = u'\\/:{}[]|;<>?`~'
 
 
@@ -71,6 +77,8 @@ def faults(data):
             out.append(u"%s: it is not a wall, ceiling, floor or roof." % f["type"])
         if f["parameter"] == NAME and (not f["now"].strip() or [c for c in f["now"] if c in BAD]):
             out.append(u"%s: Revit refuses the name %s." % (f["type"], f["now"]))
+        if LAYER.match(f["parameter"]) and not (MM.match(f["was"]) and MM.match(f["now"]) and float(f["now"]) > 0):
+            out.append(u"%s: %s needs a number in mm." % (f["type"], f["parameter"]))
     return out if data.get("fixes") else [u"The list has no fixes."]
 
 
@@ -93,10 +101,21 @@ def _parameter(t, name):
     return found[0], None
 
 
+def _layer(t, name):
+    """(the type's layers, which one this is), or an error in words"""
+    i, layers = int(LAYER.match(name).group(1)) - 1, t.GetCompoundStructure()
+    if layers is None or i >= len(list(layers.GetLayers())):
+        raise ValueError(u"it has no layer %d" % (i + 1))
+    return layers, i
+
+
 def said(t, name):
     """what the type says now"""
     if name == NAME:
         return name_of(t)
+    if LAYER.match(name):
+        layers, i = _layer(t, name)
+        return T.number(list(layers.GetLayers())[i].Width * R.MM)
     p, why = _parameter(t, name)
     if why:
         raise ValueError(why)
@@ -151,6 +170,10 @@ def correct(doc, todo):
             doing = u"%s, %s: " % (f["type"], f["parameter"])
             if f["parameter"] == NAME:
                 f["element"].Name = f["now"].strip()
+            elif LAYER.match(f["parameter"]):
+                layers, i = _layer(f["element"], f["parameter"])
+                layers.SetLayerWidth(i, float(f["now"]) / R.MM)
+                f["element"].SetCompoundStructure(layers)
             else:
                 p, why = _parameter(f["element"], f["parameter"])
                 if why:
