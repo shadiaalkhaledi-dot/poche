@@ -25,9 +25,12 @@ its planes? The trial is undone, and only its report stays: see lib/poche_family
 In the family of a pivot door's leaf with a plan swing loaded, it offers to place that swing: locked to the hinge and the face, linked to the
 width and the thickness, and tested. See lib/poche_family_swing.py. In a door whose panels hold such a swing, it offers to hide everything else in plan:
 see lib/poche_family_hide.py.
+
+In a leaf with drawings of its steel loaded, it offers to put those dashed lines on the face. In the door around it, it links them to Show Steel Behind:
+see lib/poche_family_steel.py.
 """
 __title__ = "Build\nFamily"
-__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing. Or a door is open whose panels hold a swing, to hide the rest in plan.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf, or hides the parts of the open door in plan. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
+__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing. Or a door is open whose panels hold a swing, to hide the rest in plan. Or a leaf or its door is open, to put the dashed steel lines on the stone.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf, or hides the parts of the open door in plan, or adds the steel lines. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
 
 import io
 import os
@@ -45,6 +48,7 @@ import poche_family_run as run
 import poche_family_set as parts
 import poche_family_share as sharing
 import poche_family_start as start
+import poche_family_steel as steel
 import poche_family_swing as swing
 import poche_family_wall as wall
 import poche_outside as outside
@@ -58,7 +62,11 @@ SHARE = u"shared"                                    # tick Shared in the 2D par
 WALL = u"wall"                                       # the trial in an empty wall based family
 SWING = u"swing"                                     # place a loaded plan swing in the open leaf
 HIDE = u"hide door"                                  # hide everything in plan but the panels that hold a swing
+STEEL = u"steel lines"                               # put loaded drawings of the steel on the face of the open leaf
+SWITCH = u"steel switch"                             # link them to the door's Show Steel Behind
 HIDE_CARD = (HIDE, u"Hide the door in plan", u"Frames and hardware too. Only the swings in the panels stay visible")
+STEEL_CARDS = {STEEL: (STEEL, u"Put the steel lines on the stone", u"In the open leaf: places them, links them and tests them"),
+               SWITCH: (SWITCH, u"Link Show Steel Behind", u"In the open door: the panels follow it, and the old covered lines go off")}
 SHOWN = 6                                            # how many files the first window lists
 
 doc = revit.doc
@@ -301,6 +309,52 @@ def hide_door():
         open_folder(os.path.dirname(done["file"]))
 
 
+def steel_lines():
+    """the loaded drawings of this leaf's steel go on its face."""
+    if steel.placed(doc):
+        stop(u"The lines are in already", u"Nothing was changed. To place them again, delete them first.")
+    side = steel.side_of(doc.Title) or D.choose(u"Which leaf is this?", [(u"left", u"The left leaf", u"Seen from the front"), (u"right", u"The right leaf", u"Seen from the front")],
+                                               eyebrow=u"Families", section=SEC, message=u"The name of the open family doesn't say it.")
+    if side is None:
+        script.exit()
+    items = steel.for_side(doc, side)
+    names = [n for n, _ in items]
+    if not items or steel.lacking(names):
+        stop(u"Load the drawings first", u"The %s leaf needs two drawings of its steel. Use Insert > Load Family, then click Build Family again." % side,
+             u"\n".join(steel.lacking(names)) or u"The two with Steel %s in the name" % side.capitalize())
+    if not D.confirm(u"Put the steel lines in %s?" % doc.Title, u"Poch\u00e9 places them on the face of the stone, links them to the sizes and to Show Steel Behind, and tries other sizes. "
+                     u"Nothing is saved, and one Ctrl+Z takes it back.", yes=u"Put them in", detail=u"\n".join(names), eyebrow=u"Families", section=SEC):
+        script.exit()
+    show_steel(steel.put_in(doc, items, reports, u"Poche button", listen=listen.listen))
+
+
+def steel_switch():
+    """the door's Show Steel Behind works the new lines, and the old ones go off."""
+    try:
+        inside = steel.look_inside(doc)
+    except Exception as ex:
+        stop(u"Poch\u00e9 couldn't look inside the parts", u"Nothing was changed.", u"%s" % ex)
+    unknown = [n for n in sorted(inside) if inside[n] not in (True, False)]
+    new, old = [[n for n in sorted(inside) if inside[n] is w] for w in (True, False)]
+    if unknown:
+        stop(u"Poch\u00e9 couldn't look inside a part", u"Close it if it is open in Revit, then click again. Nothing was changed.", u"\n".join(u"%s: %s" % (n, inside[n]) for n in unknown))
+    if not new:
+        stop(u"No panel with the new lines", u"Load the panels with their steel lines into this door first. Nothing was changed.")
+    if not D.confirm(u"Link Show Steel Behind?", u"The panels follow the switch, and the old lines behind the stone go off. Nothing is saved, and one Ctrl+Z takes it back.",
+                     yes=u"Link it", detail=u"\n".join([u"Follow the switch:"] + new + [u"", u"Old lines off:"] + (old or [u"none"])), eyebrow=u"Families", section=SEC):
+        script.exit()
+    show_steel(steel.connect(doc, inside, reports, u"Poche button", listen=listen.listen))
+
+
+def show_steel(done):
+    out = script.get_output()                        # no script.exit() from here on (see stop)
+    ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
+    out.print_html(steel.page(done))
+    if done["file"] and D.confirm(u"The report is saved", steel.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
+                                  detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
+        open_folder(os.path.dirname(done["file"]))
+
+
 def show_swing(done):
     """bring the floor plan up, add its picture to the report, and show the page."""
     try:
@@ -341,6 +395,8 @@ tidy()
 # ---- 0. is this a family that waits for its check? -------------------------------
 note = run.built_here(doc, notes) if open_family else None
 is_door = open_family and hiding.is_offered(doc)
+extra = ([HIDE_CARD] if is_door else []) + [STEEL_CARDS[k] for k, there in (
+    (STEEL, open_family and steel.leaf_is_offered(doc)), (SWITCH, open_family and steel.door_is_offered(doc))) if there]
 choice = None
 if note:
     swap = u" and ".join(p["name"] for p in R.swaps(R.family_of(note["recipe"], note["name"])))
@@ -349,7 +405,7 @@ if note:
     choice = D.choose(u"Check %s?" % note["name"], [
         (u"check", u"Check this family", u"Tries every test size%s. Nothing is changed" % (
             u", with %s doing the swapping" % swap if swap else u"")),
-        (u"build", u"Build another family", u"Open a new, empty family for it first")] + ([HIDE_CARD] if is_door else []),
+        (u"build", u"Build another family", u"Open a new, empty family for it first")] + extra,
         eyebrow=u"Families", section=SEC, message=u"Poch\u00e9 built the open family on %s. Check it once %s." % (
             note["when"], u" and ".join(([u"you have placed " + by_hand] if by_hand else []) + ([u"you have linked " + linked] if linked else []) + ([u"its parts are tied to " + swap] if swap else []))))
     if choice is None:
@@ -365,14 +421,13 @@ if note:
 found = run.find([os.path.join(home, "recipes"), downloads])[:SHOWN]
 options = [(i, u"%s, version %s" % (f["recipe"].get("detail") or f["recipe"].get("id"), f["recipe"].get("version")),
             os.path.basename(f["path"])) for i, f in enumerate(found)]
-if is_door:
-    options.insert(0, HIDE_CARD)
+options = extra[::-1] + options
 if open_family and swing.is_offered(doc):
     options.insert(0, (SWING, u"Place the plan swing", u"In the open leaf: locks it, links it and tests it"))
 if open_family and wall.is_wall_based(doc):
     options.append((WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
-choice = HIDE if choice == HIDE else D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
+choice = choice if choice in (HIDE, STEEL, SWITCH) else D.choose(u"Build a family", options, eyebrow=u"Families", section=SEC,
                   message=u"Pick the file from the family page. These are the newest in your Downloads folder." + (
                       u"\n\nA newer Poch\u00e9 is out. Click Help > Update, then pyRevit > Reload, and come back." if is_newer else u""))
 if choice is None:
@@ -463,5 +518,9 @@ if choice == SWING:
     place_swing()
 elif choice == HIDE:
     hide_door()
+elif choice == STEEL:
+    steel_lines()
+elif choice == SWITCH:
+    steel_switch()
 else:
     build(choice)
