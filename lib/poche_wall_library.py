@@ -210,7 +210,11 @@ def faults(t, marks):
     if named_tile and t["layers"] and u"tile" not in [material_kind(x["material"]) for x in t["layers"]]:
         out.append(u"Named tile, made of %s" % (material_kind(t["layers"][0]["material"]) or u"something else"))
     if T.no_listing(t):
-        out.append(u"No ULC number")
+        solid = len(t["layers"]) == 1 and material_kind(t["layers"][0]["material"]) in (u"concrete", u"block")     # the building code rates these by their thickness
+        if not solid:
+            out.append(u"No ULC number")
+        elif not (parameter(t, u"fire reference") or parameter(t, u"frr reference")):
+            out.append(u"No fire reference")
     return out
 
 
