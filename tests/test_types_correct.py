@@ -15,11 +15,11 @@ class Transaction(object):
     def __init__(s, doc, name): s.doc, s.on, s.over = doc, False, False
     def Start(s):
         s.on = True; s.doc.log.append("start")
-        s.kept = [(p, p.value) for e in s.doc.all.values() for p in e.Parameters] , [(e, e._name) for e in s.doc.all.values()]
+        s.kept = [(p, p.value) for e in s.doc.all.values() for p in e.Parameters] , [(e, e._name, getattr(e, "cs", None)) for e in s.doc.all.values()]
     def RollBack(s):
         s.over = True; s.doc.log.append("undo")
         for p, v in s.kept[0]: p.value = v
-        for e, v in s.kept[1]: e._name = v
+        for e, v, cs in s.kept[1]: e._name, e.cs = v, cs
     def Commit(s): s.over = True; s.doc.log.append("commit"); return STATUS[0]
     def HasStarted(s): return s.on
     def HasEnded(s): return s.over
@@ -32,6 +32,18 @@ def put(p, v):
 F.Param.Set, F.Param.IsReadOnly = put, False
 def rename(t, v): t._name = v
 F.WallType.Name = property(F.Thing.Name.fget, rename)
+def widths(cs): return [round(x.Width / F.FT, 1) for x in cs.rows]
+def copied(cs):
+    """as Revit: what a type gives is a copy, and nothing changes until it is set"""
+    new = F.Structure()
+    new.rows = [F.Plain(**x.__dict__) for x in cs.rows]
+    new.SetLayerWidth = lambda i, w: setattr(new.rows[i], "Width", w)
+    return new
+def set_layers(t, cs):
+    assert F.pyrevit.revit.doc.log[-1] == "start", "outside a transaction"
+    t.cs = cs
+F.Layered.GetCompoundStructure = lambda t: t.cs and copied(t.cs)
+F.Layered.SetCompoundStructure = set_layers
 import poche_types_correct as C
 
 
@@ -44,7 +56,7 @@ def mine():
     text = [F.Param(u"Note", u"one\r\ntwo"), F.Param(u"Rate", u"60"), F.Param(u"Rate", u""), F.Param(u"Refuses", u"x"), F.Param(u"Odd", u"x"), F.Param(u"Size", 3, u"3 mm")]
     F.WallType(20, u"A \u00e9", text)
     F.WallType(21, u"B", [F.Param(u"Note", u"edited"), F.Param(u"Twice", u"x"), F.Param(u"Twice", u"x")])
-    F.WallType(22, u"C", [F.Param(u"Rate", u"120")])
+    F.WallType(22, u"C", [F.Param(u"Rate", u"120"), F.Param(u"Refuses", u"x")], cs=F.Structure((u"Finish1", 1, 16), (u"Structure", 1, 63.5)))
 value = lambda d, i, n: [p.value for p in d.all[i].Parameters if p.Definition.Name == n][0]
 fix = lambda t, p, was, now, group=u"Walls": {"group": group, "type": t, "parameter": p, "was": was, "now": now}
 ASKED, ANSWER = [], [True]
@@ -105,13 +117,26 @@ try:
     todo, right, left = C.plan(d, names)
     assert not todo and right == names[:2] and len(left) == 1, "a second click has nothing to do"
 
+    # ---- how thick a layer is ----
+    thick = [fix(u"C", u"Layer 1 thickness", u"16", u"19"), fix(u"C", C.NAME, u"C", u"C 19"), fix(u"C", u"Layer 2 thickness", u"63.5", u"64")]
+    d = press(thick)
+    assert widths(d.all[22].cs) == [19, 64] and d.all[22]._name == u"C 19" and F.SAID[0][0] == u"3 fixes made", F.SAID
+    assert C.plan(d, thick)[1] == thick, "a second click has nothing to do"
+    d = press(thick + [fix(u"C", u"Refuses", u"x", u"y")])
+    assert d.log == ["start", "undo"] and widths(d.all[22].cs) == [16, 63.5] and d.all[22]._name == u"C"
+    d = press([fix(u"C", u"Layer 1 thickness", u"12", u"19"), fix(u"C", u"Layer 3 thickness", u"1", u"2"), fix(u"B", u"Layer 1 thickness", u"1", u"2")])
+    assert d.log == [] and u"it says \u201c16\u201d" in F.SAID[0][2] and u"no layer 3" in F.SAID[0][2] and u"no layer 1" in F.SAID[0][2]
+    for now in (u"thick", u"0", u"-3", u""):
+        assert press([fix(u"C", u"Layer 1 thickness", u"16", now)]).log == [] and F.SAID[0][0] == u"The list has mistakes"
+
     if os.environ.get("POCHE_LIST"):
         with io.open(os.environ["POCHE_SURVEY"], encoding="utf-8") as f:
             survey = json.loads(f.read())
         def real():
             for i, t in enumerate(survey["types"]):
                 getattr(F, {u"Walls": "WallType", u"Ceilings": "CeilingType", u"Floors": "FloorType", u"Roofs": "RoofType"}[t["group"]])(
-                    100 + i, t["name"], [F.Param(n, t["params"][n]) for n in t["texts"]])
+                    100 + i, t["name"], [F.Param(n, t["params"][n]) for n in t["texts"]],
+                    cs=F.Structure(*[(x["function"], 1, x["mm"]) for x in t["layers"]]) if t["layers"] else None)
         todo, right, left = C.plan(project(real), C.read(os.environ["POCHE_LIST"])["fixes"])
         assert C.read(os.environ["POCHE_LIST"])["model"] == survey["model"]
         print("REAL LIST: %d to make, %d right already, %d left alone" % (len(todo), len(right), len(left)), [w for _, w in left])
