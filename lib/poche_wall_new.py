@@ -180,8 +180,11 @@ def make(rows, n, letter):
     return r, None
 
 
-def preview(r):
-    """(question, words, detail) before it is made"""
+def preview(rows):
+    """(question, words, detail) before they are made. One wall is told in full, several get a few lines each"""
+    if len(rows) > 1:
+        return _several(rows)
+    r = rows[0]
     lines = [u"Name:   " + r.name, u"Mark:   " + r.mark, u"", u"Layers, %s mm in all:" % T.number(r.t["width"])]
     lines += [u"   %s   %s" % (T.number(x["mm"]), x["material"]) for x in r.t["layers"]]
     if r.field:
@@ -194,8 +197,33 @@ def preview(r):
     return (u"Make %s in this project?" % r.mark, u"Worked out from your other walls, starting from %s. It has no fire rating%s. One undo takes it back." % (r.start.mark, u"" if r.sound else u" and no STC"), u"\n".join(lines))
 
 
-def after(r, checked):
-    """(title, words, detail). checked = [(name, [what is wrong])] from reading it again"""
+def _several(rows):
+    lines = []
+    for r in rows:
+        board = u" + ".join(u"%s %s" % (T.number(x["mm"]), x["material"]) for x in r.t["layers"])
+        lines += [u"%s   %s" % (r.mark, r.name), u"   Layers: %s = %s mm" % (board, T.number(r.t["width"]))]
+        lines += [u"   With insulation, in the note"] if L.insulated(r.t) else []
+        lines += [u"   STC: %s" % (u"%d, code row %s" % r.sound[:2] if r.sound else u"left empty"), u"   The rest as in %s" % r.start.mark, u""]
+    coded = [r for r in rows if r.sound]
+    if coded:
+        lines += [u"The STC is from the 2023 Alberta code. Its rows ask for 15.9 mm Type X board on every layer."]
+        lines += [u"With insulation, it has to fill the stud space: %s." % u", ".join(
+            u"%d mm in a %d stud" % (FILLED[n], L.STUDS[n]) for n in sorted(set(M.place(r)[0] for r in coded if L.insulated(r.t))))] if [r for r in coded if L.insulated(r.t)] else []
+        lines += [u""]
+    empty = sorted(set(k for r in rows for k in r.empty if not (u"stc" in k.lower() and r.sound)), key=T.natural)
+    if empty:
+        lines += [u"Left empty where the wall has nothing for it:", u"   " + u", ".join(empty)]
+    return u"Make these %d walls in this project?" % len(rows), u"Worked out from your other walls. None gets a fire rating. One undo takes them all back.", u"\n".join(lines)
+
+
+def after(rows, checked):
+    """(title, words, detail). checked = [(name, [what is wrong])] from reading them again"""
     wrong = [w for _, some in checked for w in some]
+    if len(rows) > 1:
+        odd = len([1 for _, some in checked if some])
+        return (u"%d walls are made" % len(rows), u"Poch\u00e9 read them again: %s One undo takes them all back." % (
+            u"all are as in the preview." if not odd else u"look at the %d marked below." % odd),
+            u"\n".join(u"%s   %s" % (u"LOOK" if some else u"OK", name) + u"".join(u"\n      " + w for w in some) for name, some in checked))
+    r = rows[0]
     return (u"%s is made" % r.mark, u"Poch\u00e9 read it again: %s One undo takes it back." % (u"it is as in the preview." if not wrong else u"look at what is below."),
             u"\n".join([r.name] + wrong))
