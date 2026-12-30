@@ -185,6 +185,15 @@ for types, n, letter, words in ((mine, 2, u"a", u"no P2 wall"), (mine[2:3], 4, u
                                 (mine + [own(u"In_P4c_other", u"P4c", 1, 92, 0)], 4, u"c", u"another way"), ([dict(mine[0], name=u"Odd name")], 4, u"c", u"no P4 wall")):
     r, why = N.make(here(types), n, letter)
     assert r is None and words in why, (words, why)
+coded = [dict(mine[0]), own(u"In_P4e_16 X_92SS_16 X", u"P4e", 1, 92, 1, XX_STC_Rating=u"38", XX_STC_Reference=u"Code"), mine[2], mine[3], mine[4]]
+coded = [dict(t, empty=[u"XX Fire Reference"] + [k for k in (u"XX STC Rating", u"XX STC Reference") if k not in t["params"]]) for t in coded]
+r, _ = N.make(here(coded), 4, u"h")
+assert r.t["params"][u"XX STC Rating"] == u"52" and r.t["params"][u"XX STC Reference"] == u"NBC2023(AE) [S5b] TABLE 9.10.3.1.-A" and r.empty == [u"XX Fire Reference"] and len(r.write) == 3
+assert u"STC:    52, from row S5b" in N.preview(r)[2] and u"Type X board on every layer, and insulation that fills the stud space (89 mm)." in N.preview(r)[2] and u"no STC" not in N.preview(r)[1]
+r, _ = N.make(here(coded), 4, u"c")
+assert r.sound is None and list(r.write) == [u"XX Wall Assembly"] and u"XX STC Rating" in r.empty and u"no STC" in N.preview(r)[1], "no row in the code, so nothing is filled in"
+wide = [dict(t, params=dict(t["params"], **{u"XX Wall Assembly": t["params"][u"XX Wall Assembly"].replace(u"406", u"610")})) for t in coded]
+assert N.make(here(wide), 4, u"g")[0].sound is None, "the rows are for studs at 400 mm"
 assert N.make(L.rows([], [(u"Main", 1, mine)], [])[0], 4, u"c")[0] is None, "only from this project's own walls"
 r, _ = N.make(here(mine), 4, u"g")
 ask, words, detail = N.preview(r)

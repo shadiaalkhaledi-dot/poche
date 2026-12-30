@@ -131,12 +131,12 @@ def make(doc, r):
                 if p.AsString():
                     t["stayed"].append(name)
         K._write(new, "ALL_MODEL_TYPE_MARK", t["type_mark"])
-        if r.field:
-            p, why = C._parameter(new, r.field)
+        for name in sorted(r.write):                   # the note, and the STC when the code has one
+            p, why = C._parameter(new, name)
             if why:
                 raise ValueError(why)
-            if not p.Set(t["params"][r.field]):
-                raise ValueError(u"Revit didn't take the note")
+            if not p.Set(r.write[name]):
+                raise ValueError(u"Revit didn't take the %s" % name)
         if change.Commit() != DB.TransactionStatus.Committed:
             return u"Revit did not keep the change."
     except Exception as ex:

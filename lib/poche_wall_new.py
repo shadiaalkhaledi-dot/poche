@@ -3,7 +3,8 @@
 words. Nothing is made here: lib/poche_wall_library_revit.py does that, after a preview.
 
 It starts from this project's own nearest wall with the same stud and no rating. The board, the insulation and the way to write
-them come from this project's walls too. A rating, a fire reference and an STC are never worked out: they stay empty.
+them come from this project's walls too. A fire rating and a fire reference are never filled in. An STC only where the building
+code has a row for exactly this build-up: ROWS, from Table 9.10.3.1.-A of the National Building Code 2023 Alberta Edition.
 """
 import re
 
@@ -16,6 +17,12 @@ RATED = re.compile(r"stc|fire|frr", re.I)
 STUD = re.compile(r"stud|furring|channel|track|framing", re.I)
 BOARD = re.compile(r"gypsum|gyp\b|board", re.I)
 SOFT = re.compile(r"insul", re.I)
+ROWS = {(3, u"e"): (35, u"S1c"), (3, u"f"): (39, u"S1b"), (3, u"g"): (37, u"S2f"), (3, u"h"): (44, u"S2b"), (3, u"j"): (42, u"S3h"), (3, u"k"): (51, u"S3b"),
+        (4, u"e"): (38, u"S4d"), (4, u"f"): (47, u"S4b"), (4, u"g"): (42, u"S5f"), (4, u"h"): (52, u"S5b"), (4, u"j"): (45, u"S6h"), (4, u"k"): (55, u"S6b"),
+        (5, u"e"): (41, u"S7b"), (5, u"f"): (51, u"S7a"), (5, u"g"): (45, u"S8c"), (5, u"h"): (55, u"S8a"), (5, u"j"): (49, u"S9d"), (5, u"k"): (59, u"S9a")}
+CODE = u"NBC2023(AE) [%s] TABLE 9.10.3.1.-A"
+SPACED = re.compile(r"(?<![\d.])40[06](?![\d.])")                               # the rows are the ones for studs at 400 mm
+FILLED = {3: 65, 4: 89, 5: 150}                                                 # mm of insulation that a row with insulation asks for
 
 
 def _lines(t):
@@ -70,6 +77,29 @@ def _twice(line, rows):
     return u"2 LAYERS " + line
 
 
+def _field(start, near, *words):
+    """the typed field of this project's walls whose name holds these words: the one most walls fill in, and that the start has too"""
+    many = {}
+    for r in near:
+        for k in r.t.get("texts", []):
+            if all(w in k.lower() for w in words) and r.t["params"].get(k):
+                many[k] = many.get(k, 0) + 1
+    has = set(start.t["params"]) | set(start.t.get("empty", []))
+    return _first(sorted((k for k in many if k in has), key=lambda k: (-many[k], k)))
+
+
+def _sound(start, rows, n, letter, layers, stud_line):
+    """({field: text}, (STC, row, what that row asks for)), or ({}, None) when the code has no row for exactly this wall"""
+    ours = [r for r in rows if r.is_here]
+    value, reference = _field(start, ours, u"stc", u"rating"), _field(start, ours, u"stc", u"reference")
+    boards = [x for x in layers if L.material_kind(x["material"]) == u"board"]
+    if (n, letter) not in ROWS or not value or not reference or not SPACED.search(stud_line or u"") or [x for x in boards if not 15.8 <= x["mm"] <= 16]:
+        return {}, None
+    stc, row = ROWS[(n, letter)]
+    asks = u"15.9 mm Type X board on every layer" + (u", and insulation that fills the stud space (%d mm)" % FILLED[n] if M.built(letter)[1] else u"")
+    return {value: u"%d" % stc, reference: CODE % row}, (stc, row, asks)
+
+
 def missing(some, rows):
     """True when none of these walls is without a rating"""
     return not [i for i in some or [] if M.hours(rows[i].t) is None]
@@ -121,7 +151,7 @@ def make(rows, n, letter):
     field = _first(k for k in sorted(start.t["params"]) if u"wall assembly" in k.lower())
     params = dict((k, v) for k, v in start.t["params"].items() if not LEFT_EMPTY.search(k))
     params[u"Type Name"], params[u"Type Mark"] = name, mark
-    said, fresh = _lines(start.t), []
+    said, fresh, stud_line = _lines(start.t), [], None
     if field:
         lines = lambda fits: _first(x for r in near for x in _lines(r.t) if fits(x))
         stud_line = _first(x for x in said if _is_stud(x, stud["mm"]))
@@ -136,15 +166,17 @@ def make(rows, n, letter):
         params[field] = u"\r\n".join(fresh)
     elif soft:
         return None, u"These walls have no note, so nothing would say that this one has insulation."
+    more, sound = _sound(start, rows, n, letter, layers, stud_line)
+    params.update(more)
     t = dict(start.t, name=name, type_mark=mark, fire_rating=u"", layers=layers, width=round(sum(x["mm"] for x in layers), 2), params=params, used={"count": 0},
-             problems=[], texts=[k for k in start.t.get("texts", []) if k in params], start=start.name, empty=[])
+             problems=[], texts=sorted(set([k for k in start.t.get("texts", []) if k in params] + list(more))), start=start.name, empty=[])
     for k in ("id", "uid"):
         t.pop(k, None)
     r = L.Row(t, L.NEW, start.of)
-    r.start, r.field = start, field
+    r.start, r.field, r.sound, r.write = start, field, sound, dict(more, **({field: params[field]} if field else {}))
     if M.place(r) != (n, letter):                          # read back the same way as every other wall
         return None, u"Poch\u00e9 could not work this one out."
-    r.empty = [k for k in sorted(set(list(start.t["params"]) + list(start.t.get("empty", []))), key=T.natural) if LEFT_EMPTY.search(k)]
+    r.empty = [k for k in sorted(set(list(start.t["params"]) + list(start.t.get("empty", []))), key=T.natural) if LEFT_EMPTY.search(k) and k not in more]
     return r, None
 
 
@@ -154,10 +186,12 @@ def preview(r):
     lines += [u"   %s   %s" % (T.number(x["mm"]), x["material"]) for x in r.t["layers"]]
     if r.field:
         lines += [u"", u"%s:" % r.field] + [u"   " + x for x in _lines(r.t)]
+    if r.sound:
+        lines += [u"", u"STC:    %d, from row %s of the 2023 Alberta code" % r.sound[:2], u"   The row asks for %s." % r.sound[2]]
     lines += [u"", u"The rest is the same as in %s." % r.start.mark]
     if r.empty:
         lines += [u"", u"Left empty, for you to fill in:", u"   " + u", ".join(r.empty)]
-    return (u"Make %s in this project?" % r.mark, u"Worked out from your other walls, starting from %s. It has no fire rating and no STC. One undo takes it back." % r.start.mark, u"\n".join(lines))
+    return (u"Make %s in this project?" % r.mark, u"Worked out from your other walls, starting from %s. It has no fire rating%s. One undo takes it back." % (r.start.mark, u"" if r.sound else u" and no STC"), u"\n".join(lines))
 
 
 def after(r, checked):

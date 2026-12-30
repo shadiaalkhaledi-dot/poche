@@ -224,7 +224,8 @@ def explain_gap(n, letter, r, why):
     row = lambda label, inside: line(label, inside)
     if r:
         rows = [row(u"Name", text(r.name)), row(u"Layers", u"".join(text(u"%s  %s" % (L.T.number(x["mm"]), x["material"])) for x in r.t["layers"])),
-                row(u"Assembly", text(L.note(r.t))) if r.field else u"", row(u"From", text(u"%s, for all the rest" % r.start.mark)),
+                row(u"Assembly", text(L.note(r.t))) if r.field else u"",
+                row(u"STC", text(u"%d, code row %s" % r.sound[:2]) + small(u"The row asks for %s." % r.sound[2])) if r.sound else u"", row(u"From", text(u"%s, for all the rest" % r.start.mark)),
                 row(u"Left empty", text(u", ".join(r.empty))) if r.empty else u""]
         inside = u"".join(rows)
         picture = canvas(r.t, 280, 166, 28, 134, 1.25, 250, True)
