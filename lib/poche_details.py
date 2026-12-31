@@ -325,7 +325,8 @@ class Plan(object):
     """what will be made: views (set view, name, box on the sheet or None), notes, and where the list goes."""
     def __init__(self, s, views, matches, sheet, taken, list_there):
         self.set, self.matches, self.sheet, self.taken = s, matches, sheet, list(taken)
-        self.views, self.ways, self.why, self.there = list(views), None, [], 0         # ways: {(view, note): PART or POINT}, after the trial
+        self.views, self.ways, self.why, self.there = list(views), None, [], 0
+        self.said, self.unsure = [], 0           # what Revit says each keynote shows, and how many it says nothing about         # ways: {(view, note): PART or POINT}, after the trial
         self.codes = sorted(set(matches[k].code for k in keys_of(views) if matches[k].code))
         sizes = [(size(v)[0], size(v)[1] + TITLE) for v in views]
         self.list_new = bool(self.codes) and not list_there
