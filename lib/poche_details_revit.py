@@ -130,7 +130,7 @@ class Paper(object):
 
 
 def tag_type(doc):
-    """the keynote tag this project uses most, else its default, else any. None when there is none."""
+    """the keynote tag Revit itself would place now, else the one this project uses most, else any. None when there is none."""
     types = dict((s.Id.ToString(), s) for s in symbols(doc, DB.BuiltInCategory.OST_KeynoteTags))
     count = {}
     for t in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType():
@@ -138,7 +138,7 @@ def tag_type(doc):
         count[key] = count.get(key, 0) + 1
     used = [k for k in sorted(count, key=lambda k: -count[k]) if k in types]
     usual = doc.GetDefaultFamilyTypeId(DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags)).ToString()
-    for key in used + [usual] + sorted(types):
+    for key in [usual] + used + sorted(types):
         if key in types:
             return types[key]
     return None
