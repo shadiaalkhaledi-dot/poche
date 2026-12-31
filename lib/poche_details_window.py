@@ -349,8 +349,6 @@ class _Preview(D.PocheWindow):
         if left:
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
                                u"%d notes aren't in the keynote file, so they are left out."))
-        if plan.unsure:
-            warn.append(u"Revit doesn't say yet what %d of these keynotes will show. Look at the codes once they are placed." % plan.unsure)
         off = [] if here else plan.beside()
         if here and here.notes:
             warn += here.notes
