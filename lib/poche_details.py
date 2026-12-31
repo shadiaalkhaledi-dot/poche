@@ -32,6 +32,7 @@ HEAD, OVER, OFF_LINE = 22.0, 0.25, 5.0          # in a cell: height kept for the
 LIST_WIDTH, LIST_ROW = 80.0, 7.0                # the keynote list
 SIDES = (u"L", u"R", u"TL", u"TR", u"BL", u"BR")
 FOUND, MISSING, OFF = u"found", u"missing", u"off"
+RETIRED = u"X"
 UNTICKED = u"#off"                              # beside the words a person changed: the notes they don't want
 CLOSE_FROM = 0.6                                # how close a note must be to offer it
 PART, POINT = u"part", u"point"                 # what a keynote is on: the part itself, or the keynote point
@@ -75,6 +76,8 @@ def faults(s):
                 out.append(u"%s: its small picture can't be drawn." % v[u"title"])
             for n in v[u"notes"]:
                 x, y = n[u"at"]
+                if not _text(*s[u"notes"][n[u"note"]].get(u"also") or []):
+                    out.append(u"The note %s has other words that can't be read." % n[u"note"])
                 if n[u"side"] not in SIDES or not _text(s[u"notes"][n[u"note"]][u"text"]) or not _number(x, y) or not (x0 <= x <= x1 and y0 <= y <= y1):
                     out.append(u"%s: the note %s has no words or points outside the detail." % (v[u"title"], n[u"note"]))
                 if n.get(u"part"):
@@ -182,9 +185,17 @@ plain = K.plain                                 # how the Keynotes tool compares
 
 
 def open_notes(entries):
-    """[(code, text)] a tag may show. entries: [(code, text, code of its title)]. Titles are left out."""
+    """[(code, text)] a tag may show. entries: [(code, text, code of its title)]. Titles are left out, and so are rows with
+    only an X, which a project keeps for codes it has retired."""
     parents = set(p for _, _, p in entries if p)
-    return [(c, t) for c, t, _ in entries if c and plain(t) and c not in parents]
+    rows = [(c, _bare(t)) for c, t, _ in entries if c and c not in parents]
+    return [(c, t) for c, t in rows if plain(t) not in (u"", RETIRED)]
+
+
+def _bare(text):
+    """a text that Excel put in quotes, because of a comma in it, without them."""
+    t = (text or u"").strip()
+    return t[1:-1].replace(u'""', u'"') if len(t) > 1 and t[0] == t[-1] == u'"' else text
 
 
 class Match(object):
@@ -210,6 +221,9 @@ def match(s, keys, table, mine=None):
     for key in keys:
         text = words_of(s, key, mine)
         code = code_for(text, table)
+        for other in [] if code or key in (mine or {}) else s[u"notes"][key].get(u"also") or []:
+            code = code or code_for(other, table)                # the same note in another project's words: those are used
+            text = other if code and code_for(other, table) == code else text
         if not plain(text) or key in (mine or {}).get(UNTICKED, ()):
             out[key] = Match(text if plain(text) else s[u"notes"][key][u"text"], OFF)
         elif code:
@@ -265,6 +279,20 @@ class Memory(object):
                 mine[key] = text
         self.data.setdefault(model, {})[s[u"id"]] = mine
         write_json(self.path, self.data)
+
+
+class Locks(object):
+    """which models may get new notes from Poché: {model: true}. Every other one is only read: that is the start for a model."""
+    def __init__(self, path):
+        self.path, self.data = path, Memory(path).data
+
+    def locked(self, model):
+        return self.data.get(model) is not True
+
+    def keep(self, model, locked):
+        if locked != self.locked(model):
+            self.data[model] = not locked
+            write_json(self.path, self.data)
 
 
 def write_json(path, data):
@@ -340,18 +368,20 @@ def border(lines, sheet):
     return out[0][0], out[1][0], out[0][1], out[1][1]
 
 
-def from_one(a, b, sheet):
-    """the cells of a title block, from two corners of one of them, or None when that is no cell. The others follow in each
-    direction as far as the sheet goes; the strip at the right is the title block's own."""
-    (x0, x1), (y0, y1) = sorted((a[0], b[0])), sorted((a[1], b[1]))
-    wide, high = x1 - x0, y1 - y0
-    if wide < 60 or high < 60 or x0 < 0 or y0 < 0 or x1 > sheet[0] or y1 > sheet[1]:
+def from_three(a, b, c, sheet):
+    """the cells of a title block, or None. a: the upper left corner of all of them, b: the lower right corner of the first,
+    c: the lower right corner of all. b only tells how many there are, so a click that is a little off doesn't add up."""
+    out = []
+    for first, one, last in ((a[0], b[0], c[0]), (-a[1], -b[1], -c[1])):
+        if one - first < 60 or last - first < one - first - 5:
+            return None
+        n = int(round((last - first) / float(one - first)))
+        if abs((last - first) / float(n) - (one - first)) > 0.15 * (one - first):
+            return None
+        out.append(((last - first) / float(n), n))
+    if min(a[0], c[1]) < 0 or c[0] > sheet[0] or a[1] > sheet[1]:
         return None
-    while x0 - wide > 3:
-        x0 -= wide
-    while y1 + high < sheet[1] - 3:
-        y1 += high
-    return x0, y1, wide, high, max(1, int((sheet[0] * 0.93 - x0) / wide)), max(1, int((y1 - 3) / high))
+    return a[0], a[1], out[0][0], out[1][0], out[0][1], out[1][1]
 
 
 def grid(lines, sheet):

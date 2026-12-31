@@ -17,6 +17,7 @@ class Run(object):
         self.doc, self.exchange, self.name = doc, exchange, name
         self.home, self.sets = os.path.join(exchange, u"details"), []
         self.memory = P.Memory(os.path.join(self.home, u"words", u"words.json"))
+        self.locks = P.Locks(os.path.join(self.home, u"words", u"may write.json"))
 
     def say(self, title, message, detail=None):
         D.notice(title, message, detail=detail, eyebrow=self.name)
@@ -61,19 +62,22 @@ class Run(object):
 
     def notes(self, state, alone=False):
         """what the notes say, until each has a code or is left out on purpose. False when the window was closed.
-        alone: nothing is drawn after this."""
+        alone: nothing is drawn after this. Poché only writes to the keynote file when a person allowed it for this model."""
         doc, memory, model = self.doc, self.memory, self.model
         keys = P.keys_of(state.views())
         while True:
             table = P.open_notes(R.keynotes(doc))
             state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
             state.words, state.ticks = {}, {}
+            state.locked = self.locks.locked(model)
             what = W.words(state, table, alone)
+            if state.locked or what in (W.ADD, W.GO):                    # closing the window never allows it
+                self.locks.keep(model, state.locked)
             memory.keep(model, state.set, state.words, state.ticks)
             if what in (None, W.BACK):
                 return False
             state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
-            if what == W.GO:
+            if what == W.GO or self.locks.locked(model):                 # then nothing reaches the keynote file
                 return True
             codes = A.add(doc, os.path.join(self.exchange, u"keynotes"), P.to_add(state.set, state.matches))
             if codes is None:                                            # its window has said why
@@ -100,6 +104,9 @@ class Run(object):
         lines += [u"Keynotes on a part: %d, on a keynote point: %d, left out: %d" % (
             sum(1 for w in ways.values() if w == R.PART), sum(1 for w in ways.values() if w == R.POINT), len(plan.why))]
         lines += [u"%s, %s: %s" % (title, text, u" ".join(said)) for title, text, said in plan.why]
+        gone = sorted(m.text for m in plan.matches.values() if m.state == P.MISSING)
+        lines += [u"This project's keynote file is %s." % (u"only read" if self.locks.locked(self.model) else u"one Poch\u00e9 may add notes to")]
+        lines += [u"Not in the keynote file, so left out: %s" % text for text in gone]
         lines += plan.said
         try:
             P.write_text(path, u"\n".join(lines))

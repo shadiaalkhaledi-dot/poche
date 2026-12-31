@@ -25,17 +25,19 @@ run = Run(doc, ui.exchange_dir(__file__), u"Place Details")
 
 
 def boxes(paper):
-    """the title block's boxes: read, known, or shown by one of them. Returns what to report."""
+    """the title block's boxes: read, known, or shown by three corners. Returns what to report."""
     frame = F.Frame(doc, paper, run.home)
     if not frame.cells and D.confirm(
-            u"Show Poch\u00e9 one box?", u"Poch\u00e9 can't read the boxes of this title block. Click two opposite corners of any one box. "
-            u"It is asked once for this title block.", yes=u"Show it", no=u"Skip", eyebrow=run.name):
+            u"Show Poch\u00e9 the boxes?", u"Poch\u00e9 can't read the boxes of this title block. Click three corners: the upper left corner of "
+            u"all the boxes, the lower right corner of the first box, and the lower right corner of all the boxes. Zoom in for each, "
+            u"so it is exact. It is asked once for this title block.", yes=u"Show them", no=u"Skip", eyebrow=run.name):
         try:
             from Autodesk.Revit.UI.Selection import ObjectSnapTypes
             snap, x, y = ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections, paper.corner[0], paper.corner[1]
-            a, b = [revit.uidoc.Selection.PickPoint(snap, u"Click %s of one box" % w) for w in (u"a corner", u"the opposite corner")]
-            if not frame.shown(*[(p.X * R.MM - x, p.Y * R.MM - y) for p in (a, b)]):
-                frame.said.append(u"The two corners don't make a box on this sheet.")
+            spots = [revit.uidoc.Selection.PickPoint(snap, u"Click the %s" % w) for w in (
+                u"upper left corner of all the boxes", u"lower right corner of the first box", u"lower right corner of all the boxes")]
+            if not frame.shown(*[(p.X * R.MM - x, p.Y * R.MM - y) for p in spots]):
+                frame.said.append(u"The three corners don't make boxes on this sheet.")
         except Exception as ex:                                      # Esc too: even gaps instead
             frame.said.append(u"No box was shown: %s" % ex)
     paper.cells, paper.border = frame.cells, frame.border

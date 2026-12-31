@@ -259,18 +259,23 @@ class _Words(D.PocheWindow):
                 u'ToolTip="Untick to leave this note off"/><TextBlock x:Name="c%d_t" Grid.Column="1" Margin="0,9,0,0"/><StackPanel Grid.Column="2">'
                 u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="3" Text="%s" Foreground="#5D6168" FontSize="12" '
                 u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, i, links, D.esc(u", ".join(where[k]))))
-        body = (u'<ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
-                u'BasedOn="{StaticResource Thin}"/>%s</ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>'
+        body = (u'<StackPanel><StackPanel.Resources>%s</StackPanel.Resources><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions>'
+                u'<ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><CheckBox x:Name="lock_cb" '
+                u'Style="{StaticResource Tick}" VerticalAlignment="Top"/><TextBlock x:Name="lock_t" Grid.Column="1" Margin="0,9,0,0" '
+                u'TextWrapping="Wrap"/></Grid><ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources>'
+                u'<Style TargetType="ScrollBar" BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel>'
+                u'</ScrollViewer></StackPanel>'
                 % (TICK.replace(u"@ACCENT@", D.ui.MATERIALS["sheets"]), u"".join(rows)))
         D.PocheWindow.__init__(self, u"What will the notes say?", body,
                                [(u"back_b", u"Close" if alone else u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
                                 (u"go_b", u"Show preview", u"primary")],
                                message=u"Untick the notes you don't want, and change any words. A note that says the same as one in "
                                        u"this project gets its code.",
-                               eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file. You see where each one goes before it is saved."
-                               if alone else u"New notes go in this project's keynote file first, then on the drawing.")
+                               eyebrow=EYE, width=960, foot=u"You see where each new note goes before it is saved.")
         self.boxes = [getattr(self, "w%d_tb" % i) for i in range(len(self.keys))]
         self.ticks = [getattr(self, "k%d_cb" % i) for i in range(len(self.keys))]
+        self.lock_cb.IsChecked = state.locked
+        self.lock_cb.Click += self._look
         for box, tick, k in zip(self.boxes, self.ticks, self.keys):
             box.Text, tick.IsChecked = state.matches[k].text, state.matches[k].state != P.OFF
             tick.Click += self._look
@@ -289,19 +294,22 @@ class _Words(D.PocheWindow):
     def _look(self, sender=None, args=None):
         """the code of each note as it reads now, and what the button will do."""
         from System.Windows import Visibility
-        new = set()
+        new, locked = set(), self.lock_cb.IsChecked == True              # noqa: E712
+        self.lock_t.Text = u"Use this project's keynotes, never write to them. " + (
+            u"A note that isn't there is left out." if locked else u"This is off: Poch\u00e9 may add new notes to the keynote file.")
         for i, box in enumerate(self.boxes):
             wanted = self.ticks[i].IsChecked == True                 # noqa: E712   (a .NET value that can also be empty)
             code, words = (P.code_for(box.Text, self.table), P.plain(box.Text)) if wanted else (None, u"")
             box.Opacity = 1.0 if wanted else 0.45
-            getattr(self, "c%d_t" % i).Text = code or (u"New" if words else u"Left off")
+            getattr(self, "c%d_t" % i).Text = code or ((u"Not there" if locked else u"New") if words else u"Left off")
             if words and not code:
                 new.add(words)
-        self.new = len(new)
-        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if new else u"Done" if self.alone else u"Show preview"
-        self.skip_b.Visibility = Visibility.Visible if new and not self.alone else Visibility.Collapsed
+        self.new = 0 if locked else len(new)
+        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if self.new else u"Done" if self.alone else u"Show preview"
+        self.skip_b.Visibility = Visibility.Visible if self.new and not self.alone else Visibility.Collapsed
 
     def _leave(self, what):
+        self.state.locked = self.lock_cb.IsChecked == True               # noqa: E712
         self.state.words = dict((k, box.Text) for k, box in zip(self.keys, self.boxes))
         self.state.ticks = dict((k, tick.IsChecked == True and bool(P.plain(box.Text)))      # noqa: E712
                                 for k, tick, box in zip(self.keys, self.ticks, self.boxes))
@@ -357,7 +365,8 @@ class _Preview(D.PocheWindow):
                         (u"\nAll of it is in %s" % report if report else u""))
         if left:
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
-                               u"%d notes aren't in the keynote file, so they are left out."))
+                               u"%d notes aren't in the keynote file, so they are left out.") + u"\n" + u"\n".join(
+                                   sorted(m.text for m in plan.matches.values() if m.state == P.MISSING)[:6]))
         off = [] if here else plan.beside()
         warn += plan.notes
         if here and here.notes:
