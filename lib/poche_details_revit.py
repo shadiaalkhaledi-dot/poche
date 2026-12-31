@@ -43,7 +43,7 @@ API (Revit API 25.5):
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
   WorksharingUtils.GetCheckoutStatus, CheckoutStatus.OwnedByOtherUser, Element.DesignOption db-u-v.md, db-b-c.md, db-e.md
-  IndependentTag.TagOrientation, Element.BoundingBox(View) .............................. db-g-i.md, db-e.md
+  IndependentTag.TagOrientation / RotationAngle, Element.BoundingBox(View) .............................. db-g-i.md, db-e.md
   Element.IsValidType / ChangeTypeId, TransactionGroup.Assimilate ........................ db-e.md, db-t.md
 """
 from System.Collections.Generic import List
@@ -75,6 +75,23 @@ def symbols(doc, category):
 def loaded(doc):
     """{(family, type): FamilySymbol} of the detail items in the model."""
     return dict(((name_of(s.Family), name_of(s)), s) for s in symbols(doc, DB.BuiltInCategory.OST_DetailComponents))
+
+
+def is_break(family):
+    """does a family's name read as a break line?"""
+    return u"break" in family.lower() and u"breaker" not in family.lower()
+
+
+def break_lines(doc):
+    """[(FamilySymbol, how many times it is placed)] of the loaded detail items that read as a break line, the most used first."""
+    mine = dict((s.Id.ToString(), [s, 0]) for (f, t), s in loaded(doc).items()
+                if is_break(f))
+    if mine:
+        for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
+            k = e.GetTypeId().ToString()
+            if k in mine:
+                mine[k][1] += 1
+    return sorted([tuple(x) for x in mine.values()], key=lambda x: (-x[1], name_of(x[0].Family), name_of(x[0])))
 
 
 def view_names(doc):
@@ -536,8 +553,19 @@ def _on_point(doc, view, note, code, place):
 
 
 def _upright(tag):
-    """does its text stand on its side?"""
-    return tag.TagOrientation == DB.TagOrientation.Vertical
+    """does its text stand on its side, or at an angle?"""
+    way = tag.TagOrientation
+    return way == DB.TagOrientation.Vertical or way == DB.TagOrientation.AnyModelDirection and abs(tag.RotationAngle) > 0.001
+
+
+def _level(tag):
+    """a copy keeps the direction and the angle of the keynote it comes from: both go. The angle can only be set while the
+    direction is free, and a level tag has none."""
+    if tag.TagOrientation == DB.TagOrientation.AnyModelDirection:
+        tag.RotationAngle = 0.0
+    if tag.TagOrientation != DB.TagOrientation.Horizontal:
+        tag.TagOrientation = DB.TagOrientation.Horizontal
+    return True
 
 
 def _tag_size(doc, view, tag):
@@ -567,7 +595,7 @@ def turn(doc, tags, said):
     try:
         for tag in tags:
             n += 1 if _soft(doc, said, u"turning keynote %s" % _shown(tag)[0],
-                            lambda: _set(tag, "TagOrientation", DB.TagOrientation.Horizontal)) else 0
+                            lambda: _level(tag)) else 0
         if t.Commit() != DB.TransactionStatus.Committed:
             raise Exception(u"Revit didn't keep the level keynotes.")
         return n
@@ -579,8 +607,7 @@ def _tag(doc, view, on, one, code, place, start, corner, end, head):
     """one keynote on an element, and a check of its source and place. start, corner, end and head in mm."""
     doc.Regenerate()
     tag = _copy(doc, one, view, on)
-    if tag.TagOrientation != DB.TagOrientation.Horizontal:           # the copied one, or the project's tag, may stand upright
-        tag.TagOrientation = DB.TagOrientation.Horizontal
+    _level(tag)
     half = _tag_size(doc, view, tag)[0] / 2.0 * view.Scale
     head = end[0] + (half if head[0] > end[0] else -half), head[1]
     if not tag.HasLeader:

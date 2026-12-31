@@ -52,6 +52,14 @@ for bad in (changed(scale=float("inf")), changed(scale=u"5"), changed(title=5), 
             dict(SET, notes=[]), changed(notes=[{u"note": u"hss", u"at": [u"1", 0], u"side": u"L"}]),
             changed(notes=[{u"note": u"hss", u"at": [-9, 0], u"side": u"L", u"part": [1, 2]}])):
     assert P.faults(bad), bad
+# cut ends: the line sits inside the end, hides outwards, and may not hide a note
+box_ = dict(SET[u"views"][0], notes=[], scale=5, box=[-100, 0, -50, 250], cuts=[
+    {u"side": u"T", u"at": 250, u"from": -100, u"to": 0}, {u"side": u"L", u"at": -100, u"from": -50, u"to": 250}])
+top_, left_ = P.breaks(box_)
+assert (top_.at, top_.turn, top_.wide, top_.hides()) == ((-50, 235), 0, 130, (-115, 15, 235, 275))
+assert (left_.at, left_.turn, left_.hides()) == ((-85, 100), 90, (-125, -85, -65, 265))
+assert P.covered(dict(box_, notes=[{u"note": u"hss", u"at": [-50, 240], u"side": u"R"}])) and not P.covered(
+    dict(box_, cuts=box_[u"cuts"][:1], notes=[{u"note": u"hss", u"at": [-50, 100], u"side": u"R"}]))
 home = tempfile.mkdtemp()
 older, newer = dict(SET, name=u"Old"), dict(SET, version=2)
 for name, s in ((u"Poche details a.json", newer), (u"Poche details b.json", older), (u"Poche details c.json", {}), (u"other.json", older)):
@@ -156,6 +164,8 @@ if len(sys.argv) > 1:
     assert P.faults(real) == [], P.faults(real)
     print("%s PASSED: %d details, %d notes" % (real[u"name"], len(real[u"views"]), len(P.keys_of(real[u"views"]))))
     SET = real
+for v in SET[u"views"]:
+    v.pop(u"cuts", None)                                          # their own test, and one below
 if sys.version_info[0] == 2:                                                # IronPython: no stand-in windows there
     shutil.rmtree(home, ignore_errors=True)
     print("PASSED")
@@ -306,6 +316,7 @@ class Inst(Element):
         for e in self.subs:
             e.SuperComponent = self
     def GetTypeId(self): return self.Symbol.Id
+    def get_BoundingBox(self, view): return None
     def GetSubComponentIds(self): return [e.Id for e in self.subs]
 
 
@@ -1126,6 +1137,16 @@ try:
         ALL.remove(e)
     press(on("go_b"), on("no_b"), on("make_b"), on("ok_b"), script=SHEET)
     assert made(Tag) and all(t.kind == own_.Id for t in made(Tag))
+    # the break line that the project uses most; an angle goes with the direction
+    for n_, k_ in ((1, u"Break Line"), (2, u"Office Break"), (3, u"Circuit Breaker")):
+        TX["open"], kind_ = True, FamilySymbol(Family(k_, True), u"A", "OST_DetailComponents")
+        kind_.IsActive = True
+        gone_ = [Inst(XYZ(0, 0, 0), kind_, made(View)[0]) for _ in range(n_)]
+        TX["open"] = False
+    assert [(R.name_of(k.Family), n) for k, n in R.break_lines(Doc())] == [(u"Office Break", 2), (u"Break Line", 1)]
+    tilted = made(Tag)[0]
+    tilted.TagOrientation, tilted.RotationAngle = "AnyModelDirection", 1.57
+    assert R._upright(tilted) and R._level(tilted) and not R._upright(tilted) and tilted.RotationAngle == 0
     # upright ones that Poché placed are turned, a view that a person made is left; a detail with another family name is named
     for t in made(Tag):
         t.TagOrientation = "Vertical"
@@ -1139,6 +1160,35 @@ try:
     next(k for k in made(FamilySymbol) if k.Family.Name == last_).Family.Name = last_[:-1]
     shown = press(on("no_b"), on("back_b"), script=SHEET)
     assert u"Poché looks for the family %s. This project has %s." % (last_, last_[:-1]) in D_plain(shown[1].xaml)
+    # break lines: which one is asked when none is placed, all of it is one step, and the choice is kept
+    sheet, view, _ = placed()
+    x0_, x1_, y0_, y1_ = FIRST[u"box"]
+    for side_, at_, a_, b_ in ((u"T", y1_, x0_, x1_), (u"B", y0_, x0_, x1_), (u"L", x0_, y0_, y1_), (u"R", x1_, y0_, y1_)):
+        FIRST[u"cuts"] = [{u"side": side_, u"at": at_, u"from": a_, u"to": b_}]
+        if not P.covered(FIRST):
+            break
+    assert P.faults(SET) == [], P.faults(SET)
+    Doc.ActiveView = sheet
+    P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
+    import poche_details_breaks as B
+    got_, old_, DB.FilledRegion = [], B.place, type("Region", (Element,), {})
+    B.place = lambda doc, views, s, pick, side, said: got_.append((pick, len(views))) or 1
+    shown = press(on("go_b"), on("opt_0"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"Cut ends that need one: 1." in shown[1].xaml and u"break line, on a cut end" in shown[2].xaml and u"Break lines: 1 of 1" in shown[-1].xaml
+    assert got_ == [(B.DRAWN, len(SET[u"views"]))]
+    with io.open(os.path.join(work, u"details", u"break lines.json"), encoding="utf-8") as f:
+        assert list(json.load(f).values()) == [B.DRAWN]
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    TX["open"], kind_ = True, FamilySymbol(Family(u"Office Break", True), u"A", "OST_DetailComponents")
+    kind_.IsActive = True
+    Inst(XYZ(0, 0, 0), kind_, view)
+    TX["open"] = False
+    press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)                     # a person placed one: that is the one, nothing is asked
+    assert got_[-1][0] is kind_
+    B.place = old_
+    del SET[u"views"][0][u"cuts"]
+    P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))

@@ -25,6 +25,8 @@ import poche_keynotes as K
 from poche_printsets import bad_chars
 
 FORMAT = u"poche-details/1"
+CUT_IN, CUT_OVER, CUT_DEEP = 3.0, 3.0, 8.0         # paper mm: a break line inside the cut end, past the drawing, and how deep it hides
+TURNS = {u"T": 0, u"L": 90, u"B": 180, u"R": 270}
 LEAD, STUB, TAG, ROW = 8.0, 4.0, 12.0, 4.5      # paper mm: leader past the drawing, to the note, a note's width, notes apart
 GAP, EDGE, TITLE, STRIP = 8.0, 12.0, 14.0, 0.2  # between views, at the sheet's edge, a view's title, share kept for the title block
 PAD, SPACE = 6.0, 15.0                          # inside a title block's cell; between details without cells
@@ -88,7 +90,7 @@ def faults(s):
                     if about.setdefault((family, kind), n[u"note"]) != n[u"note"]:
                         out.append(u"%s, %s has two notes: %s and %s." % (family, kind, about[(family, kind)], n[u"note"]))
             if not out:
-                out += [u"%s: %s" % (v[u"title"], x) for x in clashes(v)]
+                out += [u"%s: %s" % (v[u"title"], x) for x in clashes(v) + covered(v)]
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError) as ex:
         out.append(u"Something is missing in it: %s." % ex)
     return out
@@ -162,6 +164,51 @@ def clashes(view, wide=TAG, high=ROW):
                 out.append(u"the notes %s and %s lie on each other." % (a[u"note"], b[u"note"]))
             elif any(_cross(m, n) for m in _pieces(view, a) for n in _pieces(view, b)):
                 out.append(u"the leaders of %s and %s cross." % (a[u"note"], b[u"note"]))
+    return out
+
+
+class Break(object):
+    """one break line: the side of the drawing that is cut, the middle of the line, how far to turn it (degrees, counted from one
+    that hides what is above it), its length, and how deep it hides. All in the family's mm."""
+    def __init__(self, side, at, wide, deep, cut, span):
+        self.cut, self.span = cut, span                              # where the drawing ends, and from where to where
+        self.side, self.at, self.turn, self.wide, self.deep = side, at, TURNS[side], wide, deep
+
+    def hides(self):
+        """(left, right, bottom, top) of what it covers."""
+        (x, y), w, d = self.at, self.wide / 2.0, self.deep
+        return {u"T": (x - w, x + w, y, y + d), u"B": (x - w, x + w, y - d, y), u"L": (x - d, x, y - w, y + w), u"R": (x, x + d, y - w, y + w)}[self.side]
+
+
+    def done_by(self, box, near):
+        """does something with this box (left, right, bottom, top) hide the whole end already? near: mm that it may be short."""
+        along, out = (box[:2], box[2:]) if self.side in (u"T", u"B") else (box[2:], box[:2])
+        return along[0] <= self.span[0] + near and along[1] >= self.span[1] - near and out[0] <= self.cut + near and out[1] >= self.cut - near
+
+
+def breaks(view):
+    """[Break] of a detail. Its file gives the cut ends: {"side": T, B, L or R, "at": where, "from", "to"}. The line sits a bit inside,
+    so it hides the end itself, and runs a bit past the drawing."""
+    out, s = [], float(view[u"scale"])
+    for c in view.get(u"cuts") or []:
+        side, a, b = c[u"side"], float(c[u"from"]), float(c[u"to"])
+        inside, middle = c[u"at"] - (CUT_IN if side in (u"T", u"R") else -CUT_IN) * s, (a + b) / 2
+        out.append(Break(side, (middle, inside) if side in (u"T", u"B") else (inside, middle), abs(b - a) + 2 * CUT_OVER * s, CUT_DEEP * s,
+                         c[u"at"], (min(a, b), max(a, b))))
+    return out
+
+
+def covered(view):
+    """the notes that a break line would hide: their words, their leader, or what they point at."""
+    out, s = [], float(view[u"scale"])
+    for k in breaks(view):
+        left, right, low, high = k.hides()
+        for n in view[u"notes"]:
+            a, corner, b, (mx, my) = leader(view, n)
+            spots = [(min(p[0], q[0]), max(p[0], q[0]), min(p[1], q[1]), max(p[1], q[1])) for p, q in _pieces(view, n)]
+            spots.append((mx - TAG / 2 * s, mx + TAG / 2 * s, my - ROW / 2 * s, my + ROW / 2 * s))
+            if any(x0 < right and left < x1 and y0 < high and low < y1 for x0, x1, y0, y1 in spots):
+                out.append(u"the break line at side %s would hide the note %s." % (k.side, n[u"note"]))
     return out
 
 
@@ -540,6 +587,7 @@ class Plan(object):
         self.views, self.ways, self.why, self.there = list(views), None, [], 0
         self.again = 0                                       # keynotes whose part gets its lost code back
         self.absent = []                                     # details whose family isn't found, in words
+        self.breaks = 0                                      # cut ends that get a break line
         self.recoded = 0                                     # parts whose code from another project is replaced
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
         self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say

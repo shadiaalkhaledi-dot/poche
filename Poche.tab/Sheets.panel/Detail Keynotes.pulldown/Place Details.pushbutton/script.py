@@ -12,9 +12,11 @@ __doc__ = (u"Puts the details of a door or wall type on the open sheet: two abov
            u"One undo step.")
 
 import difflib
+import os
 
 from pyrevit import DB, revit
 import poche_details as P
+import poche_details_breaks as B
 import poche_details_frame as F
 import poche_details_revit as R
 import poche_details_window as W
@@ -63,6 +65,38 @@ def on_views(plan, matches, paper, one, titles):
         if sub.ways or sub.again or sub.updated:
             out.append((sub, there[v[u"family"]]))
     return out
+
+
+def cuts(s, views, sheet):
+    """(which break line, how many ends need one). The one that a person placed on these details, or else asked once for the model."""
+    here = [x for x in R.spots(doc, sheet) if x.family in [v[u"family"] for v in views]]
+    count = len(B.ends(doc, here, s)) + sum(len(v.get(u"cuts") or []) for v in views if v[u"family"] not in [x.family for x in here])
+    if not count:
+        return None, 0
+    pick, all_ = B.placed(doc, here), R.break_lines(doc)
+    if pick is not None:
+        return pick, count
+    names = dict((u"%s | %s" % (R.name_of(k.Family), R.name_of(k)), k) for k, _ in all_)
+    path = os.path.join(run.home, u"break lines.json")
+    kept = P.Memory(path)
+    start = kept.data.get(run.model)
+    if start != B.DRAWN and start not in names:
+        start = next((n for n in sorted(names) if u"single" in n.lower()), sorted(names)[0] if names else B.DRAWN)
+    options = [(u"%s | %s" % (R.name_of(k.Family), R.name_of(k)), R.name_of(k.Family), u"Type %s, placed %d times in this project" % (R.name_of(k), n))
+               for k, n in all_[:8]]
+    if start in names and start not in [x[0] for x in options]:
+        options.append((start, R.name_of(names[start].Family), u"Type %s" % R.name_of(names[start])))
+    options += [(B.DRAWN, u"Drawn by Poch\u00e9", u"Lines on a masking region, no family"), (u"none", u"No break lines", None)]
+    got = D.choose(u"Which break line?", options, message=u"Cut ends that need one: %d. Poch\u00e9 sizes and turns it, and it hides what is beyond." % count,
+                   eyebrow=run.name, start=start)
+    if got in (None, u"none"):
+        return None, 0
+    kept.data[run.model] = got
+    try:
+        P.write_json(path, kept.data)
+    except (IOError, OSError):
+        pass
+    return names.get(got, B.DRAWN), count
 
 
 def main():
@@ -126,6 +160,10 @@ def main():
     plan.notes += paper.elsewhere + [u"%s uses its view from an earlier run, %s." % (t, R.name_of(paper.loose[t][0])) for _, t in sorted(plan.loose.items())]
     plan.notes += [u"%s stays at 1 : %d. The detail file has 1 : %d." % (v[u"title"], paper.old[v[u"title"]][1], v[u"scale"])
                    for v in views if v[u"title"] in paper.old and paper.old[v[u"title"]][1] != v[u"scale"]]
+    pick, wanted = cuts(s, views, sheet)
+    plan.breaks = wanted
+    if pick is not None:
+        plan.notes.append(u"Break lines: %s" % (u"drawn by Poch\u00e9." if pick == B.DRAWN else u"%s, sized and turned for each end." % R.name_of(pick.Family)))
     if paper.upright:
         plan.notes.append(u"%d keynote%s on %s side. Poché turns %s level." % ((len(paper.upright),) + (
             (u" stands", u"its", u"it") if len(paper.upright) == 1 else (u"s stand", u"their", u"them"))))
@@ -147,6 +185,7 @@ def main():
     path = run.report(plan, one)
     if not W.preview(plan, sheet.SheetNumber, path):
         return
+    side = B.side(doc, pick.Family, plan.said) if pick not in (None, B.DRAWN) else None         # reads the family: before any change
     group = DB.TransactionGroup(doc, u"Poch\u00e9: place details")
     group.Start()
     try:
@@ -168,6 +207,13 @@ def main():
                 plan, paper = again, now
         made = R.make(doc, plan, paper, one)
         made.tags, made.blank = made.tags + placed, made.blank + blank
+        cut = B.place(doc, R.spots(doc, sheet), s, pick, side, plan.said) if pick is not None else 0
+        if cut:                                                      # the views have grown: centre them again
+            now = R.OnSheet(doc, sheet, s)
+            now.cells, now.border = paper.cells, paper.border
+            again = P.Placed(s, [v for v in views if v[u"title"] in now.old], matches, now)
+            if again.fits:
+                made.said += [x for x in R.make(doc, again, now, one).said if x not in made.said]
         group.Assimilate()
         run.done = u"The change is made, but Poch\u00e9 stopped after that. Ctrl+Z takes it back."
     except Exception as ex:
@@ -181,6 +227,9 @@ def main():
     if swaps:
         lines.append(u"Codes replaced: %s" % u", ".join(sorted(set(u"%s to %s" % (x.old, x.new) for x in swaps))))
     lines.append(u"Keynotes: %d%s" % (made.tags, u", and %d more came out blank" % made.blank if made.blank else u""))
+    if pick is not None:
+        lines.append(u"Break lines: %d of %d" % (cut, wanted))
+        lines += [x for x in plan.said if x.startswith(u"Break line on") and u"doesn't fit" in x]
     if turned:
         lines.append(u"Turned level: %d" % turned)
     if made.said:
