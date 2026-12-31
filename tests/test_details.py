@@ -855,6 +855,96 @@ try:
         spots_now = [(p.at.X, p.at.Y) for p in made(Viewport)]
         press(on("make_b"), on("ok_b"), script=SHEET)                            # again: nothing new, and nothing walks away
         assert all(abs(a[0] - p.at.X) < 1e-6 and abs(a[1] - p.at.Y) < 1e-6 for a, p in zip(spots_now, made(Viewport)))
+    # the trial: a linked part, reached from keynotes placed by hand. Each way is read after a commit, and nothing stays
+    sheet, view, _ = placed()
+    TRIAL = os.path.join(KEYNOTES, "Keynote Trial.pushbutton", "script.py")
+    keep_doc = Doc.GetElement
+    links = types.SimpleNamespace(all={})
+    links.GetElement = lambda i: links.all.get(i)
+    wall_type = types.SimpleNamespace(params={"KEYNOTE_PARAM": Param(u"")}, get_Parameter=lambda k: wall_type.params.get(k))
+    wall = types.SimpleNamespace(Id=EID(9001), Category=types.SimpleNamespace(Name=u"Walls"), Symbol=wall_type, GetTypeId=lambda: EID(9002))
+    links.all = {wall.Id: wall, EID(9002): wall_type}
+    link = types.SimpleNamespace(Id=EID(9000), GetLinkDocument=lambda: links)
+    Doc.GetElement = lambda self, i: link if i == link.Id else keep_doc(self, i)
+
+    class LinkRef(Ref):
+        ElementId, LinkedElementId, GlobalPoint = link.Id, wall.Id, XYZ(1, 2, 3)
+
+    class Group(Step):
+        def Start(self): assert not TX["open"]; Step.Start(self); self.was = [(e, e.refs) for e in ALL if isinstance(e, Tag)]
+        def RollBack(self):
+            assert not TX["open"]
+            Step.RollBack(self)
+            for e, x in self.was:
+                e.refs, e.ref = x, x[0]
+
+    class User(Seed):
+        """a user keynote: its code is its own"""
+        def __init__(self, kind, view, ref, code):
+            Element.__init__(self, quiet=True)
+            self.kind, self.view, self.OwnerViewId, self.refs, self.ref = kind, view, view, [ref], ref
+            self.params.update(KEY_SOURCE_PARAM=Param(u"User", True), KEY_VALUE=Param(code))
+        def _on(self, refs): assert TX["open"] and refs; self.refs, self.ref = refs, refs[0]
+        def AddReferences(self, new): assert LINKS["taggable"], "can't be tagged"; self._on(self.refs + new)
+
+    def ids_of(self):
+        return [types.SimpleNamespace(LinkInstanceId=link.Id, LinkedElementId=wall.Id, HostElementId=NONE) if isinstance(r, LinkRef) else
+                types.SimpleNamespace(LinkInstanceId=NONE, LinkedElementId=NONE, HostElementId=r.of.Id) for r in self.refs]
+
+    class CopyUser(object):
+        @staticmethod
+        def CopyElements(home, ids, to, move, options):
+            assert TX["open"]
+            tag = Doc().GetElement(ids[-1])
+            if not isinstance(tag, User):
+                return Copies.CopyElements(home, ids, to, move, options)
+            if len(ids) == 1:
+                return [User(tag.kind, to.Id, tag.ref, tag.params["KEY_VALUE"].value).Id]
+            new = Inst(XYZ(50, 50, 0), Doc().GetElement(ids[0]).Symbol, to)
+            return [new.Id, User(tag.kind, to.Id, Ref(new), tag.params["KEY_VALUE"].value).Id]
+    LINKS = {"taggable": True}
+    Tag.GetTaggedElementIds, Ref.CreateLinkReference = ids_of, lambda self, to: LinkRef(self.of)
+    DB.TransactionGroup, DB.ElementTransformUtils, DB.ViewType = Group, CopyUser, Names()
+    names = {"Autodesk": {}, "Autodesk.Revit": {}, "Autodesk.Revit.Exceptions": {"OperationCanceledException": KeyboardInterrupt},
+             "Autodesk.Revit.UI": {}, "Autodesk.Revit.UI.Selection": {"ObjectType": Names()}}
+    for k in names:
+        sys.modules[k] = types.SimpleNamespace(**names[k])
+    old_ui = getattr(T.pyrevit.revit, "uidoc", None)
+    T.pyrevit.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(PickObject=lambda k, words: LinkRef(wall)))
+    home_view = made(ViewDrafting)[0] if made(ViewDrafting) else view
+    live = View(u"Section", True)
+    live.ViewType, View.ViewType = "Section", "DraftingView"
+    Doc.ActiveView = home_view
+    assert u"Open the section" in press(on("ok_b"), script=TRIAL)[0].xaml
+    Doc.ActiveView = live
+    assert u"User Keynote" in press(on("ok_b"), script=TRIAL)[0].xaml
+    first = next(e for e in ALL if type(e) is Seed)
+    codes = [c for c, _ in P.open_notes(R.keynotes(Doc()))]
+    mine = User(first.kind, first.OwnerViewId, first.ref, codes[0])
+    size = len(ALL)
+
+    def tried(count):
+        shown = press(on("ok_b"), on("ok_b"), script=TRIAL)
+        with io.open(os.path.join(work, u"details", u"report", u"keynote trial.txt"), encoding="utf-8") as f:
+            said = f.read()
+        assert u"%d of 5 ways worked" % count in shown[1].xaml, said
+        assert len(ALL) == size and mine.ref is first.ref and mine.params["KEY_VALUE"].value == codes[0], said
+        return said
+    said = tried(3)
+    assert u"can't be judged" in said and u"not tried: no user keynote sits on a linked part" in said and u"at the end: source [User]" in said, said
+    User(first.kind, live.Id, LinkRef(wall), codes[0])
+    size, wall_type.params["KEYNOTE_PARAM"] = len(ALL), Param(u"LINK")
+    said = tried(5)
+    LINKS["taggable"] = False
+    said = tried(3)
+    assert said.count(u"add the linked part: refused") == 2, said
+    old_text, User.TagText = Tag.TagText, u""                                    # reads back, but the box stays blank: that is no
+    User.TagText = property(lambda self: u"Z" if self in ALL[:size] else u"")
+    assert u"RESULT: it works" not in tried(1).split(u"4. ")[0]
+    del User.TagText
+    press(on("no_b"), script=TRIAL)
+    Doc.GetElement, DB.ElementTransformUtils, T.pyrevit.revit.uidoc = keep_doc, Copies, old_ui
+    del Tag.GetTaggedElementIds, Ref.CreateLinkReference, View.ViewType
     # none placed by hand: it says so in one step, and nothing changes
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
