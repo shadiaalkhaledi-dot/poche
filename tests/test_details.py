@@ -151,6 +151,15 @@ NONE = EID(-1)
 
 class XYZ(object):
     def __init__(self, x, y, z): self.X, self.Y, self.Z = x, y, z
+    def DotProduct(self, o): return self.X * o.X + self.Y * o.Y + self.Z * o.Z
+
+
+class Transform(object):
+    """a move, with an optional mirror left to right."""
+    def __init__(self, at, flip=1): self.at, self.flip, self.BasisX, self.BasisY = at, flip, XYZ(flip, 0, 0), XYZ(0, 1, 0)
+    def OfPoint(self, p): return XYZ(self.at.X + self.flip * p.X, self.at.Y + p.Y, 0)
+    @property
+    def Inverse(self): return Transform(XYZ(-self.flip * self.at.X, -self.at.Y, 0), self.flip)
 
 
 class Param(object):
@@ -186,7 +195,7 @@ class FamilySymbol(Element):
 
 
 class View(Element):
-    IsTemplate = False
+    IsTemplate, RightDirection, UpDirection = False, XYZ(1, 0, 0), XYZ(0, 1, 0)
 
 
 class ViewSheet(View):
@@ -194,6 +203,7 @@ class ViewSheet(View):
     def __init__(self, number, name):
         View.__init__(self, name, True)
         self.SheetNumber = number
+    def GetAllPlacedViews(self): return [v.view for v in ALL if isinstance(v, Viewport) and v.sheet == self.Id]
     def GetAllViewports(self): return [v.Id for v in ALL if isinstance(v, Viewport) and v.sheet == self.Id]
 
 
@@ -215,6 +225,8 @@ class ViewDrafting(View):
 class Inst(Element):
     """a placed detail also brings its shared parts, each where a note points, and one more of the first part far away."""
     category = "OST_DetailComponents"
+    SuperComponent, flip = None, 1
+    def GetTransform(self): return Transform(self.Location.Point, self.flip)
     def __init__(self, at, symbol, view, inside=False):
         assert symbol.IsActive or inside
         Element.__init__(self)
@@ -223,7 +235,9 @@ class Inst(Element):
         for note in mine[0][u"notes"] if mine else []:
             if note.get(u"part"):
                 spots = [note[u"at"]] if self.subs else [[9999, 9999], note[u"at"]]
-                self.subs += [Inst(XYZ(x / 304.8, y / 304.8, 0), R.loaded(None)[tuple(note[u"part"])], view, True) for x, y in spots]
+                self.subs += [Inst(XYZ(at.X + x / 304.8, at.Y + y / 304.8, 0), R.loaded(None)[tuple(note[u"part"])], view, True) for x, y in spots]
+        for e in self.subs:
+            e.SuperComponent = self
     def GetSubComponentIds(self): return [e.Id for e in self.subs]
 
 
@@ -237,6 +251,7 @@ class Tag(Element):
         t.params["KEY_VALUE"] = ref.of.Symbol.params["KEYNOTE_PARAM"] if WAYS["tag"] else Param(u"?")
         return t
     def GetTypeId(self): return self.kind
+    def GetTaggedLocalElementIds(self): return [self.ref.of.Id]
     def CanLeaderEndConditionBeAssigned(self, c): return True
     def SetLeaderEnd(self, ref, p): assert self.LeaderEndCondition == "Free"; self.end = p
     def SetLeaderElbow(self, ref, p): self.elbow = p
@@ -298,7 +313,8 @@ class Collector(object):
     def WhereElementIsNotElementType(self): self.items = [e for e in self.items if not isinstance(e, FamilySymbol)]; return self
     def _here(self):
         if self.view is not None:
-            self.items = [e for e in self.items if getattr(e, "sheet", None) == self.view]
+            self.items = [e for e in self.items if getattr(e, "sheet", None) == self.view or
+                          getattr(getattr(e, "view", None), "Id", getattr(e, "view", None)) == self.view]
         return self
 
 
@@ -384,13 +400,14 @@ def model(families=None, point=False, tag=True):
     return sheet
 
 
-def press(*steps):
-    """runs the button; each step answers one window. Returns the windows it showed."""
+def press(*steps, **more):
+    """runs a button; each step answers one window. Returns the windows it showed."""
+    script = more.get("script", SCRIPT_FILE)
     del T.SCRIPT[:], T.SHOWN[:]
     T.SCRIPT.extend(steps)
-    with io.open(SCRIPT_FILE, encoding="utf-8") as f:
+    with io.open(script, encoding="utf-8") as f:
         code = f.read()
-    exec(compile(code, SCRIPT_FILE, "exec"), {"__file__": SCRIPT_FILE, "__name__": "__main__"})
+    exec(compile(code, script, "exec"), {"__file__": script, "__name__": "__main__"})
     assert not T.SCRIPT and not TX["open"], "windows not shown: %d" % len(T.SCRIPT)
     return list(T.SHOWN)
 
@@ -561,6 +578,102 @@ try:
     shown = press(show(u"A-801"), on("go_b"), on("skip_b"), on("make_b"), on("ok_b"))
     assert u"aren't in the keynote file" in D_plain(shown[3].xaml) and set(t.params["KEY_VALUE"].value for t in made(Tag)) == {u"N00"}
     print("BUTTON PASSED")
+
+    # ---- a detail that is on a sheet already: two buttons, on the open view -----------------------------------------
+    KEYNOTES = os.path.join(HERE, "..", "Poche.tab", "Sheets.panel", "Detail Keynotes.pulldown")
+    CHECK, PLACE = [os.path.join(KEYNOTES, x + ".pushbutton", "script.py") for x in ("Check Notes", "Place Keynotes")]
+    os.remove(os.path.join(work, u"details", u"words", u"words.json"))
+    uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(GetElementIds=lambda: PICKED))
+    PICKED = []
+
+    def placed(point=True, scale=None, times=1):
+        """a model with the first detail in a view of its own on the sheet, away from zero. Returns (sheet, view, details)."""
+        sheet = model(point=point)
+        t = Transaction(None, u"by hand")
+        t.Start()
+        view = ViewDrafting.Create(None, None)
+        view.Name, view.ViewTemplateId, view.sheet = u"3 / A-801", NONE, None
+        view.Scale = scale or FIRST[u"scale"]
+        symbol = R._ready(R.loaded(None)[(FIRST[u"family"], FIRST[u"type"])])
+        details = [Inst(XYZ(7 + 3 * i, -2, 0), symbol, view) for i in range(times)]
+        Viewport.Create(None, sheet.Id, view.Id, XYZ(0, 0, 0))
+        t.Commit()
+        TX["done"] = 0
+        T.pyrevit.revit = types.SimpleNamespace(doc=Doc(), uidoc=uidoc)
+        Doc.ActiveView = view
+        return sheet, view, details
+
+    # step 1: the notes, and the new ones through the Keynotes tool. Nothing is drawn
+    first_keys = P.keys_of([FIRST])
+    NOTES["now"] = [(u"Z9", SET[u"notes"][first_keys[0]][u"text"], u"")]
+    ADD["says"] = add
+    sheet, view, (detail,) = placed()
+
+    def step1(w):
+        assert w.go_b.Content == u"Add %d notes" % (len(first_keys) - 1) and w.skip_b.Visibility == T.Vis.Collapsed
+        T.click(w.go_b)
+    shown = press(step1, on("ok_b"), script=CHECK)
+    assert u"%d notes are ready" % len(first_keys) in shown[-1].xaml and not made(Tag) and TX["done"] == 0
+    assert len(ADD["calls"][-1][1]) == len(first_keys) - 1
+    shown = press(on("go_b"), on("ok_b"), script=CHECK)                          # again: nothing new to add
+    assert shown[0].go_b.Content == u"Done" and len(shown) == 2
+    press(esc, script=CHECK)
+
+    # step 2: each keynote where its part is, also when the detail sits away from zero, and from the open sheet
+    size = len(ALL)
+    press(esc, script=PLACE)
+    assert len(ALL) == size and TX["done"] == 0                                  # the trial left nothing
+    Doc.ActiveView = sheet
+    shown = press(on("make_b"), on("ok_b"), script=PLACE)
+    assert u"Keynotes for 3 / A-801" in shown[0].xaml and u"%d keynotes placed" % len(FIRST[u"notes"]) in shown[-1].xaml
+    tags, now = made(Tag), dict((P.plain(t), c) for c, t, _ in NOTES["now"])
+    assert len(tags) == len(FIRST[u"notes"]) and TX["done"] == 1 and len(made(ViewDrafting)) == 1 and not made(ViewSchedule)
+    for t, x in zip(tags, FIRST[u"notes"]):
+        a, c, b, m = P.leader(FIRST, x)
+        assert t.params["KEY_VALUE"].value == now[P.plain(SET[u"notes"][x[u"note"]][u"text"])]
+        assert abs((t.end.X - 7) * 304.8 - a[0]) < 1e-6 and abs((t.end.Y + 2) * 304.8 - a[1]) < 1e-6
+        assert abs((t.TagHeadPosition.X - 7) * 304.8 - m[0]) < 1e-6
+        assert abs((t.ref.of.Location.Point.X - 7) * 304.8 - a[0]) < 1e-6        # not the part far away
+    shown = press(lambda w: (T.click(w.make_b) if w.make_b.IsEnabled else None, esc(w)), script=PLACE)
+    assert not shown[0].make_b.IsEnabled and u"there already" in shown[0].xaml and len(made(Tag)) == len(tags)
+    # a note that now has another code: the old keynote isn't doubled
+    old = NOTES["now"]
+    NOTES["now"] = [(c + u"B", t, p) for c, t, p in old]
+    shown = press(esc, script=PLACE)
+    assert u"Delete that one to place" in shown[0].xaml and not shown[0].make_b.IsEnabled
+    NOTES["now"] = old
+
+    # not shared, no point: every reason is named. Another scale: said. Flipped: refused. Two of them: it asks, or takes the picked one
+    WAYS["shared"] = False
+    placed(point=False)
+    shown = press(esc, script=PLACE)
+    assert u"isn't a shared family yet" in D_plain(shown[0].xaml) and not shown[0].make_b.IsEnabled
+    WAYS["shared"] = True
+    _, _, (detail,) = placed(scale=50)
+    shown = press(esc, script=PLACE)
+    assert u"This view is at 1 : 50" in shown[0].xaml or not P.clashes(dict(FIRST, scale=50))
+    detail.flip = -1
+    assert u"turned or flipped" in press(on("ok_b"), script=PLACE)[0].xaml and not made(Tag)
+    _, _, details = placed(times=2)
+    shown = press(on("opt_1"), on("make_b"), on("ok_b"), script=PLACE)
+    assert abs(made(Tag)[0].end.X - 10) < 9 and all(t.end.X * 304.8 - 10 * 304.8 <= FIRST[u"box"][1] + 1 for t in made(Tag))
+    PICKED.append(details[0].Id)
+    press(on("make_b"), on("ok_b"), script=PLACE)
+    assert len(made(Tag)) == 2 * len(FIRST[u"notes"])
+    del PICKED[:]
+    # nothing it knows, no notes yet, and a view that Revit refuses half way
+    sheet, view, _ = placed()
+    Doc.ActiveView = made(ViewSheet)[1]
+    assert u"No detail Poch" in press(on("ok_b"), script=PLACE)[0].xaml
+    Doc.ActiveView, NOTES["now"] = view, []
+    assert u"Check the notes first" in press(on("ok_b"), script=PLACE)[0].xaml
+    NOTES["now"] = old
+    keep, size = Transaction.Commit, len(ALL)
+    Transaction.Commit = lambda self: "RolledBack"
+    shown = press(on("make_b"), on("ok_b"), script=PLACE)
+    Transaction.Commit = keep
+    assert u"Nothing was changed" in shown[-1].xaml and len(ALL) == size
+    print("DETAIL KEYNOTES PASSED")
 finally:
     shutil.rmtree(work, ignore_errors=True)
     shutil.rmtree(home, ignore_errors=True)

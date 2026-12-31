@@ -10,6 +10,8 @@ Every keynote is an element keynote: it shows the code on the type of what it po
           A type that has another code already is left alone, because other drawings may show it
   POINT   a small loaded family that marks the place, with one type per code, where there is no part to point at
 A note that can't have either is left out, and the preview says why.
+
+place_here(doc, plan, kind, spot) does the same for a detail that is placed already, in the view it is in.
 Families are never loaded from here.
 
 API (Revit API 25.5):
@@ -17,6 +19,8 @@ API (Revit API 25.5):
   ViewSheet.GetAllViewports, Viewport.Create / SetBoxCenter / GetBoxOutline / CanAddViewToSheet,
   ViewSchedule.CreateKeynoteLegend ...................................................... db-u-v.md
   ItemFactoryBase.NewFamilyInstance(XYZ, FamilySymbol, View)
+  Instance.GetTransform, Transform.OfPoint / Inverse, View.RightDirection / UpDirection .. db-g-i.md, db-t.md, db-u-v.md
+  IndependentTag.GetTaggedLocalElementIds, FamilyInstance.SuperComponent, ViewSheet.GetAllPlacedViews
   FamilyInstance.GetSubComponentIds / Symbol, LocationPoint.Point, SubTransaction ........ db-f.md, db-j-l.md, db-s.md
   FamilySymbol.IsActive / Activate, Family.GetFamilySymbolIds, ElementType.Duplicate ..... db-e.md, db-f.md
   IndependentTag.Create(doc, type, view, reference, leader, orientation, point), LeaderEndCondition,
@@ -186,13 +190,44 @@ def _parts(doc, detail):
     return out
 
 
-def _nearest(parts, note):
+class Flat(object):
+    """a detail that sits at zero in its own view: its mm are the view's."""
+    def at(self, x, y):
+        return _at(x, y)
+
+    def back(self, point):
+        return point.X * MM, point.Y * MM
+
+
+class On(Flat):
+    """a detail as someone placed it, anywhere in a view."""
+    def __init__(self, detail):
+        self.way = detail.GetTransform()
+
+    def at(self, x, y):
+        return self.way.OfPoint(_at(x, y))
+
+    def back(self, point):
+        return Flat.back(self, self.way.Inverse.OfPoint(point))
+
+    def upright(self, view):
+        """does it stand as it was drawn, not turned or flipped?"""
+        return self.way.BasisX.DotProduct(view.RightDirection) > 0.999 and self.way.BasisY.DotProduct(view.UpDirection) > 0.999
+
+
+FLAT = Flat()
+
+
+def _nearest(parts, note, place):
     """the part a note is about. When the detail has it more than once: the one nearest to where the note points."""
     mine = [e for key, e in parts if key == tuple(note[u"part"])]
 
     def far(e):
         p = getattr(e.Location, "Point", None)
-        return (p.X * MM - note[u"at"][0]) ** 2 + (p.Y * MM - note[u"at"][1]) ** 2 if p is not None else 1e12
+        if p is None:
+            return 1e12
+        x, y = place.back(p)
+        return (x - note[u"at"][0]) ** 2 + (y - note[u"at"][1]) ** 2
     return min(mine, key=far) if mine else None
 
 
@@ -202,11 +237,11 @@ def _code_on(e):
     return (p.AsString() or u"") if p is not None else u""
 
 
-def _on_part(doc, parts, note, code):
+def _on_part(parts, note, code, place):
     """the part to tag, its type holding the code. Raises in words when it can't be."""
     if not note.get(u"part"):
         raise Exception(u"It has no part of its own.")
-    part = _nearest(parts, note)
+    part = _nearest(parts, note, place)
     if part is None:
         raise Exception(u"%s isn't a shared family yet." % note[u"part"][0])
     has = _code_on(part.Symbol)
@@ -217,32 +252,32 @@ def _on_part(doc, parts, note, code):
     return part
 
 
-def _on_point(doc, view, note, code):
+def _on_point(doc, view, note, code, place):
     if not _point_types(doc):
         raise Exception(u"%s isn't loaded." % POINT_FAMILY)
-    return doc.Create.NewFamilyInstance(_at(*note[u"at"]), _point_symbol(doc, code), view)
+    return doc.Create.NewFamilyInstance(place.at(*note[u"at"]), _point_symbol(doc, code), view)
 
 
-def _tag(doc, view, on, kind, code, start, corner, end, head):
+def _tag(doc, view, on, kind, code, place, start, corner, end, head):
     """one keynote on an element, and a check that it shows its code. start, corner, end and head in mm."""
     doc.Regenerate()
     ref = DB.Reference(on)
-    tag = DB.IndependentTag.Create(doc, kind.Id, view.Id, ref, True, DB.TagOrientation.Horizontal, _at(*start))
+    tag = DB.IndependentTag.Create(doc, kind.Id, view.Id, ref, True, DB.TagOrientation.Horizontal, place.at(*start))
     if tag.CanLeaderEndConditionBeAssigned(DB.LeaderEndCondition.Free):
         tag.LeaderEndCondition = DB.LeaderEndCondition.Free
-    tag.TagHeadPosition = _at(*head)
+    tag.TagHeadPosition = place.at(*head)
     if tag.LeaderEndCondition == DB.LeaderEndCondition.Free:
-        tag.SetLeaderEnd(ref, _at(*start))
+        tag.SetLeaderEnd(ref, place.at(*start))
     middle = corner or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
-    tag.SetLeaderElbow(ref, _at(*middle))                            # on the line itself for a straight leader
+    tag.SetLeaderElbow(ref, place.at(*middle))                            # on the line itself for a straight leader
     doc.Regenerate()
     if _code_on(tag) != code:
         raise Exception(u"The keynote shows %s instead of %s." % (_code_on(tag) or u"nothing", code))
 
 
-def _note(doc, view, parts, note, code, kind, way, v):
-    on = _on_part(doc, parts, note, code) if way == PART else _on_point(doc, view, note, code)
-    _tag(doc, view, on, kind, code, *P.leader(v, note))
+def _note(doc, view, parts, note, code, kind, way, v, place=FLAT):
+    on = _on_part(parts, note, code, place) if way == PART else _on_point(doc, view, note, code, place)
+    _tag(doc, view, on, kind, code, place, *P.leader(v, note))
 
 
 def _draw(doc, v):
@@ -258,6 +293,22 @@ def _back(t):
         t.RollBack()
 
 
+def _try(doc, view, parts, note, code, kind, v, place):
+    """(PART, POINT or None, [why not])"""
+    said = []
+    for way in (PART, POINT):
+        s = DB.SubTransaction(doc)
+        s.Start()
+        try:
+            _note(doc, view, parts, note, code, kind, way, v, place)
+            s.Commit()
+            return way, said
+        except Exception as ex:
+            said.append(u"%s" % ex)
+            _back(s)
+    return None, said
+
+
 def try_notes(doc, plan, kind):
     """finds out what each keynote can sit on: plan.ways, and plan.why for the ones left out. Nothing stays in the model."""
     ways, why = {}, []
@@ -268,18 +319,9 @@ def try_notes(doc, plan, kind):
         for i, v in enumerate(plan.views):
             view, parts = _draw(doc, v)
             for k, note, code in plan.tags(i):
-                said = []
-                for way in (PART, POINT):
-                    s = DB.SubTransaction(doc)
-                    s.Start()
-                    try:
-                        _note(doc, view, parts, note, code, kind, way, v)
-                        s.Commit()
-                        ways[(i, k)] = way
-                        break
-                    except Exception as ex:
-                        said.append(u"%s" % ex)
-                        _back(s)
+                way, said = _try(doc, view, parts, note, code, kind, v, FLAT)
+                if way:
+                    ways[(i, k)] = way
                 else:
                     why.append((v[u"title"], plan.matches[note[u"note"]].text, said))
     finally:
@@ -343,3 +385,80 @@ def make(doc, plan, paper, kind):
     except Exception:
         _back(t)
         raise
+
+
+# ---- a detail that is placed already -----------------------------------------------------------
+class Spot(object):
+    """a placed detail: its view, the element, and its family and type."""
+    def __init__(self, view, detail):
+        self.view, self.detail = view, detail
+        self.family, self.type = name_of(detail.Symbol.Family), name_of(detail.Symbol)
+
+
+def spots(doc, view):
+    """[Spot] of the details in the open view, or in the views of the open sheet. Parts inside a detail don't count."""
+    views = [view]
+    if isinstance(view, DB.ViewSheet):
+        views += [doc.GetElement(i) for i in view.GetAllPlacedViews()]
+    out = []
+    for v in views:
+        for e in DB.FilteredElementCollector(doc, v.Id).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
+            if isinstance(e, DB.FamilyInstance) and e.SuperComponent is None and name_of(e.Symbol.Family) != POINT_FAMILY:
+                out.append(Spot(v, e))
+    return out
+
+
+def _tagged(doc, view):
+    """[(element, code)] of the keynotes in a view."""
+    return [(doc.GetElement(i), _code_on(t)) for t in DB.FilteredElementCollector(doc, view.Id)
+            .OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType() for i in t.GetTaggedLocalElementIds()]
+
+
+def _there(tagged, parts, note, place):
+    """the code a note's place shows already, or None: on its part, or on a keynote point where the note points."""
+    part = _nearest(parts, note, place) if note.get(u"part") else None
+    for e, code in tagged:
+        if part is not None and e is not None and e.Id == part.Id:
+            return code
+        if isinstance(e, DB.FamilyInstance) and name_of(e.Symbol.Family) == POINT_FAMILY:
+            x, y = place.back(e.Location.Point)
+            if abs(x - note[u"at"][0]) < 1 and abs(y - note[u"at"][1]) < 1:
+                return code
+    return None
+
+
+def place_here(doc, plan, kind, spot, keep=False):
+    """keynotes on a placed detail, plan.views holding only that one. Without keep it is a trial: it fills plan.ways,
+    plan.why and plan.there, and takes everything back. With keep: one undo step, or nothing. Returns how many."""
+    v = dict(plan.views[0], scale=spot.view.Scale)
+    ways, why, n = {}, [], 0
+    if not keep:
+        plan.ways, plan.why, plan.there = None, why, 0
+    t = DB.Transaction(doc, u"Poch\u00e9: keynotes on a detail" if keep else u"Poch\u00e9: try the keynotes")
+    t.Start()
+    try:
+        place, parts, tagged = On(spot.detail), _parts(doc, spot.detail), _tagged(doc, spot.view)
+        if not place.upright(spot.view):
+            raise Exception(u"This detail is turned or flipped in its view. Poch\u00e9 places keynotes on an upright one.")
+        for k, note, code in plan.tags(0):
+            if keep:
+                _note(doc, spot.view, parts, note, code, kind, plan.ways[(0, k)], v, place)
+                n += 1
+                continue
+            has = _there(tagged, parts, note, place)
+            if has == code:
+                plan.there += 1
+                continue
+            way, said = (None, [u"It has keynote %s already. Delete that one to place %s." % (has or u"(empty)", code)]) \
+                if has is not None else _try(doc, spot.view, parts, note, code, kind, v, place)
+            if way:
+                ways[(0, k)] = way
+            else:
+                why.append((v[u"title"], plan.matches[note[u"note"]].text, said))
+        if keep and t.Commit() != DB.TransactionStatus.Committed:
+            raise Exception(u"Revit didn't keep the change.")
+    finally:
+        _back(t)
+    if not keep:
+        plan.ways = ways
+    return n if keep else len(ways)

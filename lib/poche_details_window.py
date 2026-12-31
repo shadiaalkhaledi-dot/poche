@@ -3,8 +3,8 @@
 before anything is made. They only show and pick. None of them touches the model or writes a file.
 
     pick(state)                 -> LOOK | GO | SET | None     what was ticked is in the state
-    words(state, table)         -> ADD | GO | BACK | None     what the notes say now is in state.words
-    preview(plan, sheet number) -> True to make it
+    words(state, table, alone)  -> ADD | GO | BACK | None     what the notes say now is in state.words
+    preview(plan, sheet number) -> True to make it; with here, the keynotes of a detail that is placed already
 """
 import poche_dialogs as D
 import poche_details as P
@@ -227,8 +227,9 @@ def pick(state):
 
 # ---- what the notes say ------------------------------------------------------------------------
 class _Words(D.PocheWindow):
-    def __init__(self, state, table):
+    def __init__(self, state, table, alone):
         self.state, self.table, self.keys = state, table, P.keys_of(state.views())
+        self.alone = alone                                           # only the notes: nothing is drawn after this
         where = dict((k, []) for k in self.keys)
         for v in state.views():
             for k in P.keys_of([v]):
@@ -251,11 +252,12 @@ class _Words(D.PocheWindow):
         body = (u'<ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
                 u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>' % u"".join(rows))
         D.PocheWindow.__init__(self, u"What will the notes say?", body,
-                               [(u"back_b", u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
+                               [(u"back_b", u"Close" if alone else u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
                                 (u"go_b", u"Show preview", u"primary")],
                                message=u"Change any words here. A note that says the same as one in this project gets its code. "
                                        u"Clear a note to leave it off.",
-                               eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file first, then on the drawing.")
+                               eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file. You see where each one goes before it is saved."
+                               if alone else u"New notes go in this project's keynote file first, then on the drawing.")
         self.boxes = [getattr(self, "w%d_tb" % i) for i in range(len(self.keys))]
         for box, k in zip(self.boxes, self.keys):
             box.Text = state.matches[k].text
@@ -280,8 +282,8 @@ class _Words(D.PocheWindow):
             if words and not code:
                 new.add(words)
         self.new = len(new)
-        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if new else u"Show preview"
-        self.skip_b.Visibility = Visibility.Visible if new else Visibility.Collapsed
+        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if new else u"Done" if self.alone else u"Show preview"
+        self.skip_b.Visibility = Visibility.Visible if new and not self.alone else Visibility.Collapsed
 
     def _leave(self, what):
         self.state.words = dict((k, box.Text) for k, box in zip(self.keys, self.boxes))
@@ -291,8 +293,8 @@ class _Words(D.PocheWindow):
         self._leave(ADD if self.new else GO)
 
 
-def words(state, table):
-    w = _Words(state, table)
+def words(state, table, alone=False):
+    w = _Words(state, table, alone)
     w.ShowDialog()
     return w.result
 
@@ -309,12 +311,15 @@ def left_out(plan, most=None):
 
 
 class _Preview(D.PocheWindow):
-    def __init__(self, plan, sheet, report):
+    def __init__(self, plan, sheet, report, here):
         tags = plan.tag_count()
         lines = [(len(plan.views), u"drafting view, set to Fine", u"drafting views, set to Fine"),
                  (len(plan.views), u"detail placed", u"details placed, one in each view"),
                  (tags, u"keynote, grey", u"keynotes, grey"),
                  (1 if tags and plan.list_new else 0, u"keynote list for this sheet", u"")]
+        if here:
+            lines = [(tags, u"keynote, on its own part or on a keynote point", u"keynotes, each on its own part or on a keynote point"),
+                     (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
@@ -326,7 +331,9 @@ class _Preview(D.PocheWindow):
         if left:
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
                                u"%d notes aren't in the keynote file, so they are left out."))
-        off = plan.beside()
+        off = [] if here else plan.beside()
+        if here and here.notes:
+            warn += here.notes
         if off:
             warn.append(u"No room on the sheet: %s. Poch\u00e9 puts it to the right of the sheet, for you to move." % u", ".join(off))
         side += u"".join(u'<Border BorderBrush="#E0960F" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,6">'
@@ -334,19 +341,28 @@ class _Preview(D.PocheWindow):
         body = (u'<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
                 u'%s<StackPanel Grid.Column="1" Margin="24,0,0,0"><TextBlock Text="%s" %s Margin="0,0,0,12"/>%s</StackPanel></Grid>'
                 % (sheet_xaml(plan, bool(tags)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
-        D.PocheWindow.__init__(self, u"Sheet %s, before you make it" % sheet, body,
-                               [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Make them", u"primary")],
-                               message=u"Dashed boxes are already on the sheet. You can move anything in Revit afterwards.",
+        D.PocheWindow.__init__(self, u"Keynotes for %s" % here.view if here else u"Sheet %s, before you make it" % sheet, body,
+                               [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Place them" if here else u"Make them", u"primary")],
+                               message=u"The picture shows where each one goes. Your view and sheet stay as they are." if here else
+                               u"Dashed boxes are already on the sheet. You can move anything in Revit afterwards.",
                                eyebrow=EYE, width=1080, foot=u"One undo takes it all back.")
         self.back_b.Click += self._cancel
         self.make_b.Click += lambda a, b: self.done(True)
+        self.make_b.IsEnabled = bool(tags) or not here
 
     def accept(self):
-        self.done(True)
+        if self.make_b.IsEnabled:
+            self.done(True)
 
 
-def preview(plan, sheet, report=None):
-    """report: the file that holds every reason."""
-    w = _Preview(plan, sheet, report)
+class Here(object):
+    """for a detail that is placed already: the name of its view, and what else to say."""
+    def __init__(self, view, notes=()):
+        self.view, self.notes = view, list(notes)
+
+
+def preview(plan, sheet, report=None, here=None):
+    """report: the file that holds every reason. here: a Here, or None for a new sheet."""
+    w = _Preview(plan, sheet, report, here)
     w.ShowDialog()
     return w.result is True
