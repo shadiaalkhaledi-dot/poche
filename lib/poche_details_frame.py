@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The boxes that a title block draws on its sheet. Revit gives no lines for a title block on a sheet, so they are read in a
 copy of its family, which is opened in memory and closed without saving. Read once for each title block and size, then kept
-in exchange\\details\\sheets.json. When the family can't tell, a person shows one box and that is kept.
+in exchange\\details\\sheets.json. When the family can't tell, a person clicks three corners and those are kept.
 
 API (Revit API 25.5):
   Document.EditFamily(family) (never while a change is open), Document.Close(false) ........ the project is not changed
@@ -88,9 +88,9 @@ class Frame(object):
         block = max(blocks, key=lambda b: self._area(b, paper.sheet))
         self.key = u"%s | %s | %d x %d" % (R.name_of(block.Symbol.Family), R.name_of(block.Symbol), round(paper.size[0]), round(paper.size[1]))
         kept = _read(self.path).get(self.key)
-        if kept:
-            self.cells = tuple(kept)
-            self.said.append(u"The boxes are known from an earlier run.")
+        if isinstance(kept, dict):                                   # a plain list is from one box shown by hand: too rough
+            self.cells = tuple(kept[u"cells"])
+            self.said.append(u"The boxes are known from an earlier run: %s." % kept[u"from"])
             return
         lines = []
         try:
@@ -106,25 +106,25 @@ class Frame(object):
         self.said.append(u"Title block %s: %d straight lines. Long upright ones at %s, long level ones at %s" % (
             (self.key, len(lines)) + tuple(u", ".join(u"%d" % x for x in xs) or u"none" for xs in P.long_lines(lines, paper.size))))
         if self.cells:
-            self._keep()
+            self._keep(u"read in the title block")
 
     @staticmethod
     def _area(block, sheet):
         b = block.get_BoundingBox(sheet)
         return (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y) if b is not None else 0.0
 
-    def _keep(self):
+    def _keep(self, how):
         known = _read(self.path)
-        known[self.key] = list(self.cells)
+        known[self.key] = {u"cells": list(self.cells), u"from": how}
         try:
             P.write_json(self.path, known)
         except (IOError, OSError):
             pass
 
-    def shown(self, a, b):
-        """one box that a person showed, by two corners in mm from the sheet's lower left. False when it is no box."""
-        self.cells = P.from_one(a, b, self.size)
+    def shown(self, a, b, c):
+        """three corners that a person clicked, in mm from the sheet's lower left. False when they don't make boxes."""
+        self.cells = P.from_three(a, b, c, self.size)
         if self.cells and self.key:
-            self.said.append(u"The boxes come from the one you showed.")
-            self._keep()
+            self.said.append(u"The boxes come from the corners you clicked.")
+            self._keep(u"from the corners you clicked")
         return bool(self.cells)

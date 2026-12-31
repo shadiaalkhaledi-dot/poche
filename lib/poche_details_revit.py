@@ -309,15 +309,27 @@ def _whole(e):
     return e
 
 
+def _grouped(e):
+    """in a group: a copy of it would bring trouble."""
+    return e.GroupId is not None and e.GroupId != DB.ElementId.InvalidElementId
+
+
 def seed(doc, view=None):
     """a real element keynote on a detail item, to copy: from this view if it has one, else from any. None without.
-    One whose part has lost its code, because its family was loaded again, still does when there is no other."""
-    spare = None
+    One whose part has lost its code, because its family was loaded again, still does when there is no other.
+    From the whole model it is one with the tag that the project uses most, and then one in a drafting view."""
+    spare, used = None, {}
     for where in ([view, None] if view is not None else [None]):
-        for t in _keynotes_in(doc, where):
+        tags = _keynotes_in(doc, where)
+        for t in tags:
+            used[t.GetTypeId().ToString()] = used.get(t.GetTypeId().ToString(), 0) + 1
+        drafting = set(v.Id.ToString() for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewDrafting))
+        for t in sorted(tags, key=lambda t: (-used[t.GetTypeId().ToString()], t.OwnerViewId.ToString() not in drafting)):
+            if _grouped(t):
+                continue
             ids = list(t.GetTaggedLocalElementIds())
             on = doc.GetElement(ids[0]) if len(ids) == 1 else None
-            if isinstance(on, DB.FamilyInstance) and _whole(on).OwnerViewId == t.OwnerViewId:
+            if isinstance(on, DB.FamilyInstance) and _whole(on).OwnerViewId == t.OwnerViewId and not _grouped(_whole(on)):
                 if _real(t, _type_code(doc, on)):
                     return t
                 if spare is None and _source(t).lower() == u"element":

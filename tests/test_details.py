@@ -88,6 +88,14 @@ assert sorted(memory.of(u"model", SET)) == [u"seal"]
 assert P.to_add(SET, m) == [{u"text": u"STONE ANCHOR CLIP", u"group": u"05", u"prefix": u""}, {u"text": u"SEALANT, CONTINUOUS", u"group": u"07", u"prefix": u""}]
 same = P.match(SET, [u"clip", u"seal"], table, {u"clip": u"A new note.", u"seal": u"a  NEW note"})
 assert len(P.to_add(SET, same)) == 1                                       # one wording, one note
+# another project says the same in other words: its own are used, and quotes, titles and retired rows don't count
+other = dict(SET, notes=dict((k, dict(n)) for k, n in SET[u"notes"].items()))
+other[u"notes"][u"clip"][u"also"] = [u"CLIP, FOR STONE"]
+sample = P.open_notes([(u"", u"How to use this", u""), (u"T", u"A title", u""), (u"05001", u'"CLIP, FOR STONE"', u"T"), (u"05002", u"X", u"T"), (u"05003", u"x ", u"T")])
+assert sample == [(u"05001", u"CLIP, FOR STONE")], sample
+got = P.match(other, [u"clip"], sample)[u"clip"]
+assert (got.state, got.code, got.text) == (P.FOUND, u"05001", u"CLIP, FOR STONE") and P.faults(other) == P.faults(SET)
+assert P.match(SET, [u"clip"], sample)[u"clip"].state == P.MISSING
 print("NOTES PASSED")
 
 
@@ -129,12 +137,11 @@ for o, r, p in zip(got, rooms, door):                                         # 
     assert o[1] + p[0][1] + P.TITLE >= r[1] + P.HEAD - .01 and o[1] + p[0][3] <= r[3] - P.PAD + .01, (o, r, p)
 assert P.aside([202.5, 40], [0, 206.2], -3) == -1.5 and P.aside([100], [0, 206.2], -3) == 0 and P.aside([204], [0, 206.2], 0) == 7.5
 assert P.arrange(door[:3], A0, [], A0_CELLS)[1][2] == rooms[2]                 # the same place while the others aren't loaded
-# a big sheet with 5 by 4 boxes: from one that is shown, whichever, and its border when there are no boxes
-for col, row in ((0, 0), (4, 3), (2, 1)):
-    a = (42 + 206.2 * col, 826 - 202 * row)
-    big = P.from_one((a[0] + 206.2, a[1]), (a[0], a[1] - 202), (1189, 841))
-    assert big[4:] == (5, 4) and abs(big[0] - 42) < 1e-6 and abs(big[1] - 826) < 1e-6, big
-assert P.from_one((10, 10), (30, 300), (1189, 841)) is None
+# a big sheet with 5 by 4 boxes, from three corners: a click on the first box that is a little off changes nothing
+for off in (0, 3, -4):
+    big = P.from_three((42, 826), (248.2 + off, 624 + off), (1073, 18), (1189, 841))
+    assert big[:2] == (42, 826) and big[4:] == (5, 4) and abs(big[2] - 206.2) < 1e-6 and abs(big[3] - 202) < 1e-6, big
+assert P.from_three((42, 826), (150, 500), (1073, 18), (1189, 841)) is None and P.from_three((42, 826), (50, 820), (1073, 18), (1189, 841)) is None
 assert P.border([(42, 18, 42, 826), (1073, 18, 1073, 826), (42, 18, 1073, 18), (42, 826, 1073, 826)], (1189, 841)) == (42, 18, 1073, 826)
 assert P.arrange(four[:2], (1189, 841), [], None, None, (42, 18, 1073, 826))[0][0] == (48 + 90 , 820 - 54)
 one = P.arrange([None, four[1], None, None], (914, 640), [(30, 400, 300, 640)], cells)
@@ -209,7 +216,7 @@ class Param(object):
 
 
 class Element(object):
-    category = None
+    category, GroupId = None, None
     def __init__(self, name=u"", quiet=False):
         assert quiet or TX["open"], "made outside a transaction"
         TX["id"] = TX.get("id", 100) + 1
@@ -588,6 +595,9 @@ try:
     model()
     assert u"No details yet" in press(on("ok_b"))[0].xaml
     P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
+    from poche_sheetcheck_revit import model_key, model_path
+    LOCK, KEY = os.path.join(work, u"details", u"words", u"may write.json"), model_key(model_path(Doc()))
+    P.write_json(LOCK, {KEY: True})                                               # this model's keynote file may get new notes
 
     # everything loaded and shared: a keynote on each part, the keynote point where there is no part
     allnotes = [(u"C%02d" % i, n[u"text"], u"") for i, (_, n) in enumerate(sorted(SET[u"notes"].items()))]
@@ -633,7 +643,7 @@ try:
     with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
         told = f.read()
     assert u"last run.txt" in shown[2].xaml and u"Copied from: HAND in Elsewhere, Keynote Tag" in told and u"left out: %d" % len(want) in told
-    assert len(told.splitlines()) == 4 + len(want)
+    assert len(told.splitlines()) == 5 + len(want)
     assert not made(Tag) and not made(ViewSchedule) and len(made(Viewport)) == n
     model(point=True)
     press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
@@ -940,11 +950,11 @@ try:
         press(*ask + [on("make_b"), on("ok_b")], script=SHEET)                   # again: nothing new, and nothing walks away
         assert all(abs(a[0] - p.at.X) < 1e-6 and abs(a[1] - p.at.Y) < 1e-6 for a, p in zip(spots_now, made(Viewport)))
     # one box is shown, and is known the next time
-    picks = [XYZ(1.6 / 304.8, 449.5 / 304.8, 0), XYZ(160.6 / 304.8, 293.5 / 304.8, 0)]
+    picks = [XYZ(x / 304.8 - .1, y / 304.8 - .1, 0) for x, y in ((32, 600), (193, 452), (827, 0.5))]
     sys.modules["Autodesk.Revit.UI.Selection"] = types.SimpleNamespace(ObjectSnapTypes=types.SimpleNamespace(Endpoints=1, Intersections=2))
     T.pyrevit.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(PickPoint=lambda snap, words: picks.pop(0)))
     shown = press(on("ok_b"), on("make_b"), on("ok_b"), script=SHEET)
-    assert u"The boxes come from the one you showed" in told() and u"boxes" in told().split(u"Places: ")[1], told()
+    assert u"The boxes come from the corners you clicked" in told() and u"boxes" in told().split(u"Places: ")[1], told()
     press(on("make_b"), on("ok_b"), script=SHEET)
     assert u"known from an earlier run" in told()
     # Revit refuses half way: the keynotes on what was there go back too
@@ -1005,6 +1015,47 @@ try:
     ALL[:], Viewport.CanAddViewToSheet = keep_all, staticmethod(can)
     assert len(made(Viewport)) == len(SET[u"views"]) - 1 
     assert u"Left out: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml) and not any(e.Symbol.Family.Name == bad for e in made(Inst))
+    # a model that nobody allowed: only matched, whatever is pressed, and what isn't there is named and left out
+    def tick(name):
+        return lambda w: (setattr(getattr(w, name), "IsChecked", not getattr(w, name).IsChecked), w._look())
+    P.write_json(LOCK, {})
+    CHECK, full, calls = os.path.join(KEYNOTES, "Check Notes.pushbutton", "script.py"), NOTES["now"], len(ADD["calls"])
+    last = SET[u"notes"][SET[u"views"][1][u"notes"][-1][u"note"]][u"text"]
+    NOTES["now"] = [x for x in full if P.plain(x[1]) != P.plain(last)]
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert last in D_plain(shown[1].xaml) and u"left out: %s" % last in told() and u"is only read" in told()
+    assert len(ADD["calls"]) == calls and len(made(Viewport)) == len(SET[u"views"])
+    d_, _ = port_of(1)
+    Doc.ActiveView = d_.view
+    press(on("go_b"), on("ok_b"), script=CHECK)
+    assert len(ADD["calls"]) == calls and not P.Locks(LOCK).data
+
+    def close_open(w):
+        tick("lock_cb")(w)
+        T.click(w.back_b)
+    press(close_open, script=CHECK)                                               # opened and closed again: not allowed
+    assert P.Locks(LOCK).locked(KEY)
+
+    def allow(w):
+        assert w.go_b.Content == u"Done"
+        tick("lock_cb")(w)
+        assert w.go_b.Content == u"Add 1 note"
+        T.click(w.go_b)
+    ADD["says"] = lambda notes: None
+    press(allow, lambda w: T.click(w.back_b), script=CHECK)
+    assert len(ADD["calls"]) == calls + 1 and not P.Locks(LOCK).locked(KEY)
+    NOTES["now"] = full
+    # the tag that the project uses most is copied, not the first one found
+    placed()
+    first = next(e for e in ALL if type(e) is Seed)
+    other_ = FamilySymbol(Family(u"Office tag", True), u"Box", "OST_KeynoteTags")
+    more_ = [Seed(other_.Id, first.OwnerViewId, first.ref) for _ in range(2)]
+    assert R.seed(Doc()) in more_
+    for e in more_:
+        e.GroupId = EID(5)
+    assert R.seed(Doc()) is first                                                 # never one in a group
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
