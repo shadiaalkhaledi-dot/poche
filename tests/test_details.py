@@ -325,6 +325,8 @@ class Tag(Element):
     def AddReferences(self, new): assert not isinstance(self, Seed); self._on(self.refs + new)
     def RemoveReferences(self, old): self._on([x for x in self.refs if x not in old])
     def GetTypeId(self): return self.kind
+    def IsValidType(self, k): return True
+    def ChangeTypeId(self, k): assert TX["open"] and not isinstance(self, Seed); self.kind = k
     def GetTaggedLocalElementIds(self): return [x.of.Id for x in self.refs]
     def CanLeaderEndConditionBeAssigned(self, c): return True
     def SetLeaderEnd(self, ref, p): assert self.LeaderEndCondition == "Free" and self.HasLeader; self.end = p
@@ -820,8 +822,16 @@ try:
     # a note that now has another code: the old keynote isn't doubled
     old = NOTES["now"]
     NOTES["now"] = [(c + u"B", t, p) for c, t, p in old]
-    shown = press(esc, script=PLACE)
-    assert u"Delete that one to place" in shown[0].xaml and not shown[0].make_b.IsEnabled
+    held = lambda: sorted(e.params["KEYNOTE_PARAM"].value or u"" for e in made(FamilySymbol))
+    was = held()
+    shown = press(on("no_b"), esc, script=PLACE)
+    assert u"Delete that one to place" in shown[1].xaml and not shown[1].make_b.IsEnabled and held() == was
+    # codes from another project: shown first, replaced on the parts, and the keynotes that are there follow
+    shown = press(on("ok_b"), esc, script=PLACE)
+    assert u"Replace these codes" in shown[0].xaml and held() == was and not TX["open"]
+    shown = press(on("ok_b"), on("make_b"), on("ok_b"), script=PLACE)
+    tagged_ = [t.params["KEY_VALUE"].value for t in made(Tag) if t.ref.of.Symbol.Family.Name != R.POINT_FAMILY]
+    assert tagged_ and all(c.endswith(u"B") for c in tagged_)
     NOTES["now"] = old
 
     # not shared, no point: every reason is named. Another scale: said. Flipped: refused. Two of them: it asks, or takes the picked one
@@ -1080,6 +1090,37 @@ try:
     shown = press(on("ok_b"), script=SHEET)
     assert u"Nothing was changed" in shown[0].xaml and u"ZeroDivisionError" in told() and len(ALL) == size and not TX["open"]
     R.seed, Doc.IsWorkshared = was_, False
+    # pasted from another project. A part that other drawings use isn't ticked; a note without a code here is said
+    sheet, view, _ = placed()
+    Doc.ActiveView, table = sheet, P.open_notes(R.keynotes(Doc()))
+    parts_ = [(tuple(x[u"part"]), P.code_for(SET[u"notes"][x[u"note"]][u"text"], table)) for v in SET[u"views"] for x in v[u"notes"] if x.get(u"part")]
+    parts_ = sorted(dict(parts_).items())
+    for part, _ in parts_:
+        R.loaded(None)[part].params["KEYNOTE_PARAM"].value = u"T-" + part[1]
+    TX["open"] = True
+    Inst(XYZ(0, 0, 0), R.loaded(None)[parts_[0][0]], View(u"Another drawing", True), True)
+    TX["open"] = False
+    size = len(ALL)
+    code_of = lambda i: R.loaded(None)[parts_[i][0]].params["KEYNOTE_PARAM"].value
+    shown = press(on("go_b"), on("ok_b"), on("back_b"), script=SHEET)
+    assert u"also used 1 time outside our details" in shown[1].xaml and len(ALL) == size and code_of(1) == u"T-" + parts_[1][0][1]
+    press(on("go_b"), on("ok_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert code_of(0) == u"T-" + parts_[0][0][1] and all(code_of(i) == parts_[i][1] for i in range(1, len(parts_))), told()
+    assert u"kept" in told() and not TX["open"], told()
+    swaps_, stale_ = R.wrong_codes(Doc(), SET, SET[u"views"], P.match(SET, P.keys_of(SET[u"views"]), []), [], set())
+    assert not swaps_ and len(stale_) == len(parts_)
+    # the project's own tag sits on no detail item: the copies get its type
+    view = next(e for e in ALL if e.Name == u"Elsewhere")
+    own_ = FamilySymbol(Family(u"Office tag", True), u"Box", "OST_KeynoteTags")
+    lone = [Seed(own_.Id, made(ViewSheet)[1].Id, next(e for e in ALL if type(e) is Seed).ref) for _ in range(2)]
+    for e in lone:
+        e.params["KEY_SOURCE_PARAM"] = Param(u"User", True)
+    sheet, first = made(ViewSheet)[0], next(e for e in ALL if type(e) is Seed)
+    assert R.seed(Doc(), None, set(v.Id.ToString() for v in made(ViewDrafting))) is not None and R.LOOK["tag"] == own_.Id and u"Office tag" in R.where(Doc(), first)
+    for e in made(Tag):
+        ALL.remove(e)
+    press(on("go_b"), on("no_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert made(Tag) and all(t.kind == own_.Id for t in made(Tag))
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))

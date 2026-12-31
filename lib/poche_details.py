@@ -539,6 +539,7 @@ class Plan(object):
         self.set, self.matches, self.sheet, self.taken = s, matches, sheet, list(taken)
         self.views, self.ways, self.why, self.there = list(views), None, [], 0
         self.again = 0                                       # keynotes whose part gets its lost code back
+        self.recoded = 0                                     # parts whose code from another project is replaced
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
         self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say
         self.rooms, self.loose = {}, {}                      # for Placed: the area each has to stay in; views that wait off the sheet

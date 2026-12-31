@@ -355,6 +355,7 @@ class _Preview(D.PocheWindow):
                      (plan.updated, u"blank box from an earlier run goes", u"blank boxes from earlier runs go"),
                      (plan.again, u"keynote gets its lost code back", u"keynotes get their lost codes back"),
                      (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
+        lines.append((plan.recoded, u"part gets this project's code", u"parts get this project's codes"))
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
@@ -385,7 +386,7 @@ class _Preview(D.PocheWindow):
                                eyebrow=EYE, width=1080, foot=u"One undo takes it all back.")
         self.back_b.Click += self._cancel
         self.make_b.Click += lambda a, b: self.done(True)
-        self.make_b.IsEnabled = bool(tags or plan.updated or plan.again) or not here
+        self.make_b.IsEnabled = bool(tags or plan.updated or plan.again or plan.recoded) or not here
 
     def accept(self):
         if self.make_b.IsEnabled:
