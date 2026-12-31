@@ -106,6 +106,22 @@ for sheet in ((432, 279), (610, 457), (914, 610), (200, 100)):
 p = P.Plan(SET, SET[u"views"], m, (914, 610), [], True)
 assert p.list_spot is None and p.codes == [u"04007", u"05020"] and p.tag_count() == 4 and p.beside() == []
 assert P.Plan(SET, SET[u"views"], m, (200, 100), [], False).beside()
+# columns of two, lined up on the drawings' left edge, tops level, in the title block's cells or with even gaps
+CELLS = [(32 + 159 * i, y, 32 + 159 * i, y + 156) for i in range(6) for y in (12, 168, 324, 480)] + \
+    [(32, 12 + 156 * j, 827, 12 + 156 * j) for j in range(5)] + [(827, 0, 827, 700), (900, 0, 900, 700), (0, 0, 40, 9)]
+cells = P.grid(CELLS, (914, 640))
+assert cells == (32, 636, 159, 156, 5, 4), cells
+assert P.grid(CELLS[:4], (914, 640)) is None and P.grid([], (914, 640)) is None
+four = [((-76, -72, 16, 54), -64), ((-90, -70, 30, 70), -64), ((-80, -60, 110, 80), -60), ((-90, -30, 160, 30), -83)]
+for c in (cells, None):
+    got, spot = P.arrange(four, (80, 90), (914, 640), [], c)
+    assert got[0][0] == got[1][0] and got[0][1] + four[0][0][1] > got[1][1] + four[1][0][3]          # one above the other, same edge
+    assert abs(got[2][0] - 60 - got[3][0] + 83) < 1e-6 and got[0][1] + 54 == got[2][1] + 80 == spot[1]
+    assert got[2][0] - 80 > got[1][0] + 30 and spot[0] > got[3][0] + 160
+one = P.arrange([None, four[1], None, None], None, (914, 640), [(30, 400, 300, 640)], cells)
+assert one[1] is None and one[0][0] is None and one[0][1][0] - 90 > 300                              # clear of what is there
+assert P.arrange(four, (80, 90), (300, 200), [], None) is None
+assert P.arrange(four[:2], None, (914, 640), [], None, (100, 500))[0][0] == (100 + 90, 500 - 54)      # where they were
 print("SHEET PASSED")
 
 if len(sys.argv) > 1:
@@ -199,6 +215,12 @@ class FamilySymbol(Element):
 
 class View(Element):
     IsTemplate, RightDirection, UpDirection = False, XYZ(1, 0, 0), XYZ(0, 1, 0)
+    def GetModelToProjectionTransforms(self):
+        """the view's own zero is at the middle of its box, a bit off, as after keynotes are added"""
+        k = float(self.Scale)
+        q = next(e for e in ALL if isinstance(e, Inst) and e.view is self and e.SuperComponent is None).Location.Point
+        flat = types.SimpleNamespace(OfPoint=lambda p: XYZ((p.X - q.X) / k + .01, (p.Y - q.Y) / k - .02, 0))
+        return [types.SimpleNamespace(GetModelToProjectionTransform=lambda: flat)]
 
 
 class ViewSheet(View):
@@ -302,7 +324,11 @@ class Viewport(Element):
         p.sheet, p.view, p.at = s, v, at
         return p
     def SetBoxCenter(self, at): self.at = at
+    ViewId = property(lambda self: self.view)
     def GetBoxOutline(self): return Outline(self.at.X, self.at.Y, .3, .3)
+    def GetBoxCenter(self): return self.at
+    def GetLabelOutline(self): return Outline(self.at.X, self.at.Y - .18, .2, .03)
+    def GetProjectionToSheetTransform(self): return Transform(self.at)
 
 
 class ViewSchedule(View):
@@ -321,12 +347,22 @@ class SheetSchedule(Element):
         s = SheetSchedule()
         s.sheet, s.ScheduleId, s.at = sheet, schedule, at
         return s
+    Point = property(lambda self: self.at, lambda self, p: setattr(self, "at", p))
     def get_BoundingBox(self, view): return types.SimpleNamespace(Min=XYZ(self.at.X, self.at.Y - .2, 0), Max=XYZ(self.at.X + .2, self.at.Y, 0))
 
 
 class TitleBlock(Element):
     category = "OST_TitleBlocks"
     def get_BoundingBox(self, view): return types.SimpleNamespace(Min=XYZ(-.1, -.1, 0), Max=XYZ(-.1 + 914 / 304.8, -.1 + 610 / 304.8, 0))
+
+
+class Line(object):
+    def __init__(self, *b): self.b = [x / 304.8 - .1 for x in b]
+    def GetEndPoint(self, i): return XYZ(self.b[2 * i], self.b[2 * i + 1], 0)
+
+
+class Geometry(object):
+    def GetInstanceGeometry(self): return [Line(*b) for b in WAYS.get("cells", [])]
 
 
 class FamilyType(Element):
@@ -401,7 +437,7 @@ entry = lambda k: types.SimpleNamespace(Key=k[0], KeynoteText=k[1], ParentKey=k[
 NOTES = {"now": KEYS}
 DB = types.SimpleNamespace(
     XYZ=XYZ, ElementId=ElementId, FilteredElementCollector=Collector, FamilySymbol=FamilySymbol, View=View, ViewSheet=ViewSheet, ViewDrafting=ViewDrafting,
-    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, ElementTransformUtils=Copies, CopyPasteOptions=lambda: None, Transform=types.SimpleNamespace(CreateTranslation=lambda v: v), Reference=Ref,
+    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Options=type("Options", (), {}), GeometryInstance=Geometry, Line=Line, ElementTransformUtils=Copies, CopyPasteOptions=lambda: None, Transform=types.SimpleNamespace(CreateTranslation=lambda v: v), Reference=Ref,
     Transaction=Transaction, SubTransaction=SubTransaction, FamilyInstance=Inst, OverrideGraphicSettings=Look, Color=lambda *c: c, BuiltInCategory=Names(), BuiltInParameter=Names(),
     ViewFamily=Names(), ViewDetailLevel=Names(), TagOrientation=Names(), LeaderEndCondition=Names(), TransactionStatus=Names(),
     KeynoteTable=types.SimpleNamespace(GetKeynoteTable=lambda d: types.SimpleNamespace(GetKeyBasedTreeEntries=lambda: [entry(k) for k in NOTES["now"]])))
@@ -757,6 +793,49 @@ try:
     assert hand in ALL and hand.ref.of is near and hand.end is None and len(made(Inst)) == insts + points
     with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
         assert f.read().count(u"key source [Element]") == len(made(Tag)) + 2       # after all of them, before only the first
+    # the family was loaded again and its type lost its code: it comes back, and nothing is doubled
+    keep = near.Symbol.params["KEYNOTE_PARAM"].value
+    near.Symbol.params["KEYNOTE_PARAM"].value = u""
+    count = len(made(Tag))
+    shown = press(on("make_b"), on("ok_b"), script=PLACE)
+    assert u"gets its lost code back" in shown[0].xaml and near.Symbol.params["KEYNOTE_PARAM"].value == keep and len(made(Tag)) == count
+
+    # all details on the open sheet: the one that is there moves, the loaded ones are made, and again when more come in
+    SHEET = os.path.join(KEYNOTES, "Place Details.pushbutton", "script.py")
+    TitleBlock.get_Geometry = lambda self, look: [Geometry()]
+    for WAYS["cells"] in (CELLS, []):
+        sheet, view, (detail,) = placed()
+        late = R.loaded(None)[(SET[u"views"][1][u"family"], SET[u"views"][1][u"type"])]
+        ALL.remove(late)
+        press(on("ok_b"), script=SHEET)                                          # a view is open, not a sheet
+        Doc.ActiveView = sheet
+        more = len(SET[u"views"]) - 2
+        size = len(ALL)
+        shown = press(*([on("go_b")] if more else []) + [on("back_b")], script=SHEET)
+        assert len(ALL) == size and u"Not loaded yet: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml)
+        press(*([on("go_b")] if more else []) + [on("make_b"), on("ok_b")], script=SHEET)
+        assert len(made(Viewport)) == 1 + more and len(made(SheetSchedule)) == 1
+        ALL.append(late)
+        shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+        assert len(made(Viewport)) == len(SET[u"views"]) and len(made(SheetSchedule)) == 1 and len(made(ViewSchedule)) == 1
+        assert u"detail" in shown[1].xaml and u"The details are on A-801" in shown[-1].xaml
+        assert len(made(Tag)) == sum(len(v[u"notes"]) for v in SET[u"views"][1:])
+
+        def edge(n):
+            """left and top of a detail's own zero on the sheet, in mm, minus its drawing's edge"""
+            v = SET[u"views"][n]
+            d = next(e for e in made(Inst) if e.Symbol.Family.Name == v[u"family"])
+            port = next(p for p in made(Viewport) if p.view == d.view.Id)
+            x, y = R._on_sheet(port, d.view, d.Location.Point)
+            return x + v[u"box"][0] / float(v[u"scale"]), y
+        assert abs(edge(0)[0] - edge(1)[0]) < 1e-6 and edge(0)[1] > edge(1)[1]
+        if more == 2:
+            assert abs(edge(2)[0] - edge(3)[0]) < 1e-6 and edge(2)[1] > edge(3)[1] and edge(2)[0] > edge(1)[0]
+        assert made(SheetSchedule)[0].at.X * 304.8 > edge(1)[0]
+        press(on("make_b"), on("ok_b"), script=SHEET)                            # now with the sizes that Revit gives
+        spots_now = [(p.at.X, p.at.Y) for p in made(Viewport)]
+        press(on("make_b"), on("ok_b"), script=SHEET)                            # again: nothing new, and nothing walks away
+        assert all(abs(a[0] - p.at.X) < 1e-6 and abs(a[1] - p.at.Y) < 1e-6 for a, p in zip(spots_now, made(Viewport)))
     # none placed by hand: it says so in one step, and nothing changes
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
