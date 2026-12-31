@@ -114,10 +114,20 @@ assert cells == (32, 636, 159, 156, 5, 4), cells
 assert P.grid(CELLS[:4], (914, 640)) is None and P.grid([], (914, 640)) is None
 four = [((-76, -72, 16, 54), -64), ((-90, -70, 30, 70), -64), ((-80, -60, 110, 80), -60), ((-90, -30, 160, 30), -83)]
 for c in (cells, None):
-    got, spot = P.arrange(four, (80, 90), (914, 640), [], c)
+    got, spot, rooms, boxed = P.arrange(four, (80, 90), (914, 640), [], c)
+    assert boxed == bool(c) and all(r[0] <= o[0] + p[0][0] and r[1] <= o[1] + p[0][1] and r[2] >= o[0] + p[0][2] and r[3] >= o[1] + p[0][3]
+                                    for r, o, p in zip(rooms, got, four))
     assert got[0][0] == got[1][0] and got[0][1] + four[0][0][1] > got[1][1] + four[1][0][3]          # one above the other, same edge
     assert abs(got[2][0] - 60 - got[3][0] + 83) < 1e-6 and got[0][1] + 54 == got[2][1] + 80 == spot[1]
     assert got[2][0] - 80 > got[1][0] + 30 and spot[0] > got[3][0] + 160
+# a big sheet with 5 by 4 boxes: from one that is shown, whichever, and its border when there are no boxes
+for col, row in ((0, 0), (4, 3), (2, 1)):
+    a = (42 + 206.2 * col, 826 - 202 * row)
+    big = P.from_one((a[0] + 206.2, a[1]), (a[0], a[1] - 202), (1189, 841))
+    assert big[4:] == (5, 4) and abs(big[0] - 42) < 1e-6 and abs(big[1] - 826) < 1e-6, big
+assert P.from_one((10, 10), (30, 300), (1189, 841)) is None
+assert P.border([(42, 18, 42, 826), (1073, 18, 1073, 826), (42, 18, 1073, 18), (42, 826, 1073, 826)], (1189, 841)) == (42, 18, 1073, 826)
+assert P.arrange(four[:2], None, (1189, 841), [], None, None, (42, 18, 1073, 826))[0][0] == (48 + 90 , 820 - 54)
 one = P.arrange([None, four[1], None, None], None, (914, 640), [(30, 400, 300, 640)], cells)
 assert one[1] is None and one[0][0] is None and one[0][1][0] - 90 > 300                              # clear of what is there
 assert P.arrange(four, (80, 90), (300, 200), [], None) is None
@@ -214,9 +224,18 @@ class FamilySymbol(Element):
 
 
 class View(Element):
-    IsTemplate, RightDirection, UpDirection = False, XYZ(1, 0, 0), XYZ(0, 1, 0)
+    IsTemplate, RightDirection, UpDirection, Origin = False, XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 0)
+    @property
+    def Outline(self):
+        """paper size, round the detail's zero, a bit off"""
+        k = float(self.Scale)
+        q = next(e for e in ALL if isinstance(e, Inst) and e.view is self and e.SuperComponent is None).Location.Point
+        pair = lambda u, v: types.SimpleNamespace(U=u, V=v)
+        return types.SimpleNamespace(Min=pair(q.X / k - .16, q.Y / k - .13), Max=pair(q.X / k + .14, q.Y / k + .17))
     def GetModelToProjectionTransforms(self):
         """the view's own zero is at the middle of its box, a bit off, as after keynotes are added"""
+        if isinstance(self, ViewDrafting) or WAYS.get("no transforms"):
+            raise Exception("The view does not return transforms.")
         k = float(self.Scale)
         q = next(e for e in ALL if isinstance(e, Inst) and e.view is self and e.SuperComponent is None).Location.Point
         flat = types.SimpleNamespace(OfPoint=lambda p: XYZ((p.X - q.X) / k + .01, (p.Y - q.Y) / k - .02, 0))
@@ -319,6 +338,7 @@ class Outline(object):
 
 
 class Viewport(Element):
+    """as in Revit: a drafting view has no transforms, on the sheet neither"""
     @staticmethod
     def CanAddViewToSheet(doc, s, v): return True
     @staticmethod
@@ -360,12 +380,25 @@ class TitleBlock(Element):
 
 
 class Line(object):
+    IsBound = True
     def __init__(self, *b): self.b = [x / 304.8 - .1 for x in b]
     def GetEndPoint(self, i): return XYZ(self.b[2 * i], self.b[2 * i + 1], 0)
 
 
-class Geometry(object):
-    def GetInstanceGeometry(self): return [Line(*b) for b in WAYS.get("cells", [])]
+class Curve(Element): IsBound = True
+
+
+class TitleFamily(object):
+    """the copy of the title block's family that is read, and closed again"""
+    open = 0
+    FamilyManager = types.SimpleNamespace(CurrentType=types.SimpleNamespace(Name=u"A"), Types=[types.SimpleNamespace(Name=u"A")])
+    def Close(self, save): assert save is False; TitleFamily.open -= 1
+
+
+class FamilyLines(object):
+    def __init__(self, fam): pass
+    def OfClass(self, c):
+        return [types.SimpleNamespace(GeometryCurve=Line(*b), get_Parameter=lambda k: None) for b in WAYS.get("cells", [])] if c is Curve else []
 
 
 class FamilyType(Element):
@@ -405,6 +438,16 @@ class Transaction(Step):
     def RollBack(self): Step.RollBack(self); TX["open"] = False
 
 
+class Group(Step):
+    def Start(self): assert not TX["open"]; Step.Start(self); self.was = [(e, e.refs) for e in ALL if isinstance(e, Tag)]
+    def Assimilate(self): assert not TX["open"]; self.on = False
+    def RollBack(self):
+        assert not TX["open"]
+        Step.RollBack(self)
+        for e, x in self.was:
+            e.refs, e.ref = x, x[0]
+
+
 class SubTransaction(Step):
     def Start(self): assert TX["open"]; Step.Start(self)
     def Commit(self): self.on = False
@@ -425,6 +468,7 @@ class Doc(object):
             assert not any(isinstance(t, Tag) and [r.of for r in t.refs] == [x] for t in ALL if t is not e), "a keynote loses its part"
             ALL.remove(x)
     def Regenerate(self): assert TX["open"]
+    def EditFamily(self, f): assert not TX["open"]; TitleFamily.open += 1; return TitleFamily()
     def GetDefaultFamilyTypeId(self, c): return getattr(self, "usual", NONE)
 
 
@@ -440,7 +484,7 @@ entry = lambda k: types.SimpleNamespace(Key=k[0], KeynoteText=k[1], ParentKey=k[
 NOTES = {"now": KEYS}
 DB = types.SimpleNamespace(
     XYZ=XYZ, ElementId=ElementId, FilteredElementCollector=Collector, FamilySymbol=FamilySymbol, View=View, ViewSheet=ViewSheet, ViewDrafting=ViewDrafting,
-    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Options=type("Options", (), {}), GeometryInstance=Geometry, Line=Line, ElementTransformUtils=Copies, CopyPasteOptions=lambda: None, Transform=types.SimpleNamespace(CreateTranslation=lambda v: v), Reference=Ref,
+    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Options=type("Options", (), {}), CurveElement=Curve, TransactionGroup=Group, Line=Line, ElementTransformUtils=Copies, CopyPasteOptions=lambda: None, Transform=types.SimpleNamespace(CreateTranslation=lambda v: v), Reference=Ref,
     Transaction=Transaction, SubTransaction=SubTransaction, FamilyInstance=Inst, OverrideGraphicSettings=Look, Color=lambda *c: c, BuiltInCategory=Names(), BuiltInParameter=Names(),
     ViewFamily=Names(), ViewDetailLevel=Names(), TagOrientation=Names(), LeaderEndCondition=Names(), TransactionStatus=Names(),
     KeynoteTable=types.SimpleNamespace(GetKeynoteTable=lambda d: types.SimpleNamespace(GetKeyBasedTreeEntries=lambda: [entry(k) for k in NOTES["now"]])))
@@ -805,56 +849,99 @@ try:
 
     # all details on the open sheet: the one that is there moves, the loaded ones are made, and again when more come in
     SHEET = os.path.join(KEYNOTES, "Place Details.pushbutton", "script.py")
-    TitleBlock.get_Geometry = lambda self, look: [Geometry()]
+    TitleBlock.Symbol = types.SimpleNamespace(Family=types.SimpleNamespace(Name=u"Title block"), Name=u"A")
+    TitleBlock.GetTransform = lambda self: Transform(XYZ(0, 0, 0))
+    plain_collector = DB.FilteredElementCollector
+    DB.FilteredElementCollector = lambda d, *v: FamilyLines(d) if isinstance(d, TitleFamily) else plain_collector(d, *v)
+    REPORT, KEPT = [os.path.join(work, u"details", *x) for x in ((u"report", u"last run.txt"), (u"sheets.json",))]
+
+    def told():
+        with io.open(REPORT, encoding="utf-8") as f:
+            return f.read()
+
+    def port_of(n):
+        d = next(e for e in made(Inst) if e.Symbol.Family.Name == SET[u"views"][n][u"family"])
+        return d, next(p for p in made(Viewport) if p.view == d.view.Id)
+
+    def edge(n):
+        """left and top of a detail's own zero on the sheet, in mm, minus its drawing's edge"""
+        v, (d, port) = SET[u"views"][n], port_of(n)
+        x, y = R._on_sheet(port, d.view, d.Location.Point)
+        return x + v[u"box"][0] / float(v[u"scale"]), y
     for WAYS["cells"] in (CELLS, []):
+        if os.path.exists(KEPT):
+            os.remove(KEPT)
+        ask = [] if WAYS["cells"] else [on("no_b")]                                  # no box is shown: even gaps
         sheet, view, (detail,) = placed()
+        lists = len(made(SheetSchedule))
         late = R.loaded(None)[(SET[u"views"][1][u"family"], SET[u"views"][1][u"type"])]
         ALL.remove(late)
         press(on("ok_b"), script=SHEET)                                          # a view is open, not a sheet
         Doc.ActiveView = sheet
         more = len(SET[u"views"]) - 2
         size = len(ALL)
-        shown = press(*([on("go_b")] if more else []) + [on("back_b")], script=SHEET)
+        shown = press(*ask + [on("go_b"), on("back_b")], script=SHEET)
         assert len(ALL) == size and u"Not loaded yet: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml)
-        press(*([on("go_b")] if more else []) + [on("make_b"), on("ok_b")], script=SHEET)
-        assert len(made(Viewport)) == 1 + more and len(made(SheetSchedule)) == 1
+        assert u"Keynotes also go on what is here already: %s" % SET[u"views"][0][u"title"] in D_plain(shown[-1].xaml)
+        assert u"Not found: %s" % SET[u"views"][1][u"title"] in told() and TitleFamily.open == 0
+        press(*ask + [on("go_b"), on("make_b"), on("ok_b")], script=SHEET)
+        assert len(made(Viewport)) == 1 + more and len(made(Tag)) == sum(len(v[u"notes"]) for v in SET[u"views"][:1] + SET[u"views"][2:]), told()
         ALL.append(late)
-        shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
-        assert len(made(Viewport)) == len(SET[u"views"]) and len(made(SheetSchedule)) == 1 and len(made(ViewSchedule)) == 1
-        assert u"detail" in shown[1].xaml and u"The details are on A-801" in shown[-1].xaml
-        assert len(made(Tag)) == sum(len(v[u"notes"]) for v in SET[u"views"][1:])
-
-        def edge(n):
-            """left and top of a detail's own zero on the sheet, in mm, minus its drawing's edge"""
-            v = SET[u"views"][n]
-            d = next(e for e in made(Inst) if e.Symbol.Family.Name == v[u"family"])
-            port = next(p for p in made(Viewport) if p.view == d.view.Id)
-            x, y = R._on_sheet(port, d.view, d.Location.Point)
-            return x + v[u"box"][0] / float(v[u"scale"]), y
+        shown = press(*ask + [on("go_b"), on("make_b"), on("ok_b")], script=SHEET)
+        assert len(made(Viewport)) == len(SET[u"views"]) and len(made(SheetSchedule)) == lists       # a list is left to the person
+        assert u"The details are on A-801" in shown[-1].xaml and (u"5 by 4 boxes" in told()) == bool(WAYS["cells"]), told()
+        assert len(made(Tag)) == sum(len(v[u"notes"]) for v in SET[u"views"])
         assert abs(edge(0)[0] - edge(1)[0]) < 1e-6 and edge(0)[1] > edge(1)[1]
         if more == 2:
             assert abs(edge(2)[0] - edge(3)[0]) < 1e-6 and edge(2)[1] > edge(3)[1] and edge(2)[0] > edge(1)[0]
-        assert made(SheetSchedule)[0].at.X * 304.8 > edge(1)[0]
-        press(on("make_b"), on("ok_b"), script=SHEET)                            # now with the sizes that Revit gives
-        size = len(made(Tag))
+        if WAYS["cells"]:                                                        # none lies across the border at the left or the top
+            for n in range(len(SET[u"views"])):
+                b = R._port_box(port_of(n)[1])
+                assert b[0] + 30.48 > 32 and b[3] + 30.48 < 636, (n, b)
+        press(*ask + [on("make_b"), on("ok_b")], script=SHEET)                   # now with the sizes that Revit gives
         # what only changes the look or the place never stops it: it is noted, and the rest is there
-        WAYS["grey"] = False
+        size, WAYS["grey"] = len(made(Tag)), False
         sheet, view, _ = placed()
         Doc.ActiveView = sheet
         old_, R._settle = R._settle, lambda *a: 1 / 0
-        shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+        shown = press(*ask + [on("go_b"), on("make_b"), on("ok_b")], script=SHEET)
         R._settle = old_
         del WAYS["grey"]
         assert len(made(Viewport)) == len(SET[u"views"]) and len(made(Tag)) == size
-        with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
-            told = f.read()
-        assert told.count(u"Skipped: grey") == told.count(u"Skipped: lining up") == len(SET[u"views"]) - 1 and u"Skipped: moving" in told
+        assert told().count(u"Skipped: grey") == told().count(u"Skipped: lining up") == len(SET[u"views"]) - 1 and u"Skipped: moving" in told()
         assert u"Skipped: grey" in D_plain(shown[-1].xaml)
-        press(on("make_b"), on("ok_b"), script=SHEET)
-        press(on("make_b"), on("ok_b"), script=SHEET)
+        press(*ask + [on("make_b"), on("ok_b")], script=SHEET)
+        press(*ask + [on("make_b"), on("ok_b")], script=SHEET)
         spots_now = [(p.at.X, p.at.Y) for p in made(Viewport)]
-        press(on("make_b"), on("ok_b"), script=SHEET)                            # again: nothing new, and nothing walks away
+        press(*ask + [on("make_b"), on("ok_b")], script=SHEET)                   # again: nothing new, and nothing walks away
         assert all(abs(a[0] - p.at.X) < 1e-6 and abs(a[1] - p.at.Y) < 1e-6 for a, p in zip(spots_now, made(Viewport)))
+    # one box is shown, and is known the next time
+    picks = [XYZ(1.6 / 304.8, 449.5 / 304.8, 0), XYZ(160.6 / 304.8, 293.5 / 304.8, 0)]
+    sys.modules["Autodesk.Revit.UI.Selection"] = types.SimpleNamespace(ObjectSnapTypes=types.SimpleNamespace(Endpoints=1, Intersections=2))
+    T.pyrevit.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(PickPoint=lambda snap, words: picks.pop(0)))
+    shown = press(on("ok_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"The boxes come from the one you showed" in told() and u"boxes" in told().split(u"Places: ")[1], told()
+    press(on("make_b"), on("ok_b"), script=SHEET)
+    assert u"known from an earlier run" in told()
+    # Revit refuses half way: the keynotes on what was there go back too
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    size, old_, R.Made = len(ALL), R.Made, lambda: 1 / 0
+    shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    R.Made = old_
+    assert u"Nothing was changed" in shown[-1].xaml and len(ALL) == size
+    # a view with the detail that is on no sheet is used, not made again
+    port = made(Viewport)[0]
+    ALL.remove(port)
+    views = len(made(ViewDrafting))
+    shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"uses your own view" in D_plain(shown[1].xaml) and any(p.view == view.Id for p in made(Viewport))
+    assert len(made(ViewDrafting)) == views + len(SET[u"views"]) - 1 and len(made(Viewport)) == len(SET[u"views"])
+    # no keynote to copy: that is said first, and stopping there changes nothing
+    placed()
+    ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
+    Doc.ActiveView, size = made(ViewSheet)[0], len(ALL)
+    assert u"Place one keynote by hand first" in press(on("no_b"), script=SHEET)[0].xaml and len(ALL) == size
     # the trial: a linked part, reached from keynotes placed by hand. Each way is read after a commit, and nothing stays
     sheet, view, _ = placed()
     TRIAL = os.path.join(KEYNOTES, "Keynote Trial.pushbutton", "script.py")
@@ -869,14 +956,6 @@ try:
 
     class LinkRef(Ref):
         ElementId, LinkedElementId, GlobalPoint = link.Id, wall.Id, XYZ(1, 2, 3)
-
-    class Group(Step):
-        def Start(self): assert not TX["open"]; Step.Start(self); self.was = [(e, e.refs) for e in ALL if isinstance(e, Tag)]
-        def RollBack(self):
-            assert not TX["open"]
-            Step.RollBack(self)
-            for e, x in self.was:
-                e.refs, e.ref = x, x[0]
 
     class User(Seed):
         """a user keynote: its code is its own"""
@@ -904,7 +983,7 @@ try:
             return [new.Id, User(tag.kind, to.Id, Ref(new), tag.params["KEY_VALUE"].value).Id]
     LINKS = {"taggable": True}
     Tag.GetTaggedElementIds, Ref.CreateLinkReference = ids_of, lambda self, to: LinkRef(self.of)
-    DB.TransactionGroup, DB.ElementTransformUtils, DB.ViewType = Group, CopyUser, Names()
+    DB.ElementTransformUtils, DB.ViewType = CopyUser, Names()
     names = {"Autodesk": {}, "Autodesk.Revit": {}, "Autodesk.Revit.Exceptions": {"OperationCanceledException": KeyboardInterrupt},
              "Autodesk.Revit.UI": {}, "Autodesk.Revit.UI.Selection": {"ObjectType": Names()}}
     for k in names:
