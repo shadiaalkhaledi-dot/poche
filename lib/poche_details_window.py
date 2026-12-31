@@ -360,7 +360,7 @@ class _Preview(D.PocheWindow):
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
                         for n, one, many in lines if n)
-        left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), []
+        left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), list(plan.absent)
         if plan.why:
             warn.append(_count(len(plan.why), u"%d keynote is left out.\n", u"%d keynotes are left out.\n") + u"\n".join(left_out(plan, 4)) +
                         (u"\nAll of it is in %s" % report if report else u""))
@@ -377,7 +377,9 @@ class _Preview(D.PocheWindow):
         side += u"".join(u'<Border BorderBrush="#E0960F" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,6">'
                          u'<TextBlock Text="%s" TextWrapping="Wrap" FontSize="12"/></Border>' % D.esc(w) for w in warn)
         body = (u'<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
-                u'%s<StackPanel Grid.Column="1" Margin="24,0,0,0"><TextBlock Text="%s" %s Margin="0,0,0,12"/>%s</StackPanel></Grid>'
+                u'%s<ScrollViewer Grid.Column="1" MaxHeight="500" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
+                u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel Margin="24,0,6,0"><TextBlock Text="%s" %s '
+                u'Margin="0,0,0,12"/>%s</StackPanel></ScrollViewer></Grid>'
                 % (sheet_xaml(plan, bool(tags or plan.old)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
         D.PocheWindow.__init__(self, u"Keynotes for %s" % here.view if here else u"Sheet %s, before you make it" % sheet, body,
                                [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Place them" if here else u"Make them", u"primary")],

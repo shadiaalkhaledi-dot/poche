@@ -148,13 +148,13 @@ def _cross(p, q):
         max(min(ay, by), min(cy, dy)) <= min(max(ay, by), max(cy, dy))
 
 
-def clashes(view):
-    """notes that would lie on each other, and leaders that would cross."""
+def clashes(view, wide=TAG, high=ROW):
+    """notes that would lie on each other, and leaders that would cross. wide, high: a note's box in paper mm."""
     out, notes, s = [], view[u"notes"], float(view[u"scale"])
 
     def room(n):                                               # where the words lie, on paper
         x, y = leader(view, n)[3]
-        return x / s - TAG / 2, x / s + TAG / 2, y / s - ROW / 2, y / s + ROW / 2
+        return x / s - wide / 2, x / s + wide / 2, y / s - high / 2, y / s + high / 2
     for i, a in enumerate(notes):
         for b in notes[i + 1:]:
             p, q = room(a), room(b)
@@ -539,6 +539,7 @@ class Plan(object):
         self.set, self.matches, self.sheet, self.taken = s, matches, sheet, list(taken)
         self.views, self.ways, self.why, self.there = list(views), None, [], 0
         self.again = 0                                       # keynotes whose part gets its lost code back
+        self.absent = []                                     # details whose family isn't found, in words
         self.recoded = 0                                     # parts whose code from another project is replaced
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
         self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say

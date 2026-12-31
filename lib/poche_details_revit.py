@@ -43,6 +43,7 @@ API (Revit API 25.5):
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
   WorksharingUtils.GetCheckoutStatus, CheckoutStatus.OwnedByOtherUser, Element.DesignOption db-u-v.md, db-b-c.md, db-e.md
+  IndependentTag.TagOrientation, Element.BoundingBox(View) .............................. db-g-i.md, db-e.md
   Element.IsValidType / ChangeTypeId, TransactionGroup.Assimilate ........................ db-e.md, db-t.md
 """
 from System.Collections.Generic import List
@@ -346,7 +347,7 @@ def _can_copy(doc, t):
     return _type_code(doc, on)
 
 
-LOOK = {}                                                            # "tag": the tag type that the copies get, when it isn't the seed's own
+LOOK = {}                                                            # "tag": the tag type that the copies get, when it isn't the seed's own. "size": its box
 
 
 def seed(doc, view=None, homes=()):
@@ -534,10 +535,54 @@ def _on_point(doc, view, note, code, place):
     return doc.Create.NewFamilyInstance(place.at(*note[u"at"]), _point_symbol(doc, code), view)
 
 
+def _upright(tag):
+    """does its text stand on its side?"""
+    return tag.TagOrientation == DB.TagOrientation.Vertical
+
+
+def _tag_size(doc, view, tag):
+    """(wide, high) of this keynote's box in paper mm, measured once without its leader. What the plan expects when Revit gives none."""
+    if "size" not in LOOK:
+        LOOK["size"] = P.TAG, P.ROW
+        s = DB.SubTransaction(doc)
+        s.Start()
+        try:
+            tag.HasLeader = False
+            doc.Regenerate()
+            b = tag.get_BoundingBox(view)
+            d, k = b.Max.Subtract(b.Min), MM / float(view.Scale)
+            wide, high = abs(d.DotProduct(view.RightDirection)) * k, abs(d.DotProduct(view.UpDirection)) * k
+            if 1 < wide < 60 and 1 < high < 30:
+                LOOK["size"] = wide, high
+        except Exception:
+            pass
+        _back(s)
+    return LOOK["size"]
+
+
+def turn(doc, tags, said):
+    """upright keynotes made level, each where it is. Returns how many."""
+    t, n = DB.Transaction(doc, u"Poch\u00e9: level keynotes"), 0
+    t.Start()
+    try:
+        for tag in tags:
+            n += 1 if _soft(doc, said, u"turning keynote %s" % _shown(tag)[0],
+                            lambda: _set(tag, "TagOrientation", DB.TagOrientation.Horizontal)) else 0
+        if t.Commit() != DB.TransactionStatus.Committed:
+            raise Exception(u"Revit didn't keep the level keynotes.")
+        return n
+    finally:
+        _back(t)
+
+
 def _tag(doc, view, on, one, code, place, start, corner, end, head):
     """one keynote on an element, and a check of its source and place. start, corner, end and head in mm."""
     doc.Regenerate()
     tag = _copy(doc, one, view, on)
+    if tag.TagOrientation != DB.TagOrientation.Horizontal:           # the copied one, or the project's tag, may stand upright
+        tag.TagOrientation = DB.TagOrientation.Horizontal
+    half = _tag_size(doc, view, tag)[0] / 2.0 * view.Scale
+    head = end[0] + (half if head[0] > end[0] else -half), head[1]
     if not tag.HasLeader:
         tag.HasLeader = True
     ref = DB.Reference(on)
@@ -793,6 +838,10 @@ class OnSheet(Paper):
             if i.IsTitleblockRevisionSchedule or b is None:
                 continue
             self._take(_box(b.Min, b.Max))                           # a keynote list too: it is placed by hand and stays
+        self.upright = []                                            # keynotes on their side, only in views that Poché made
+        for title, view in [(t, p[1]) for t, p in self.ports.items()] + [(t, x[0]) for t, x in self.loose.items()]:
+            if name_of(view).startswith(u"%s - %s" % (s[u"name"], title)):
+                self.upright += [t for t in _keynotes_in(doc, view) if _upright(t) and not _theirs(doc, t)]
         if tops:
             self.start = min(t[0] for t in tops), max(t[1] for t in tops)
 
@@ -932,6 +981,10 @@ def make(doc, plan, paper, one):
             made.list = _soft(doc, said, u"the keynote list", put)
         if t.Commit() != DB.TransactionStatus.Committed:
             raise Exception(u"Revit didn't keep the change.")
+        if new and "size" in LOOK:
+            plan.said.append(u"A keynote's box is %.1f x %.1f mm on paper." % LOOK["size"])
+            for i, v in plan.fresh():
+                said += [u"%s: %s" % (v[u"title"], x) for x in P.clashes(v, *LOOK["size"])]
         made.tags = sum(1 for tag, code in new if _real(tag, code))
         made.blank = len(new) - made.tags
         return made

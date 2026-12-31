@@ -11,6 +11,8 @@ __doc__ = (u"Puts the details of a door or wall type on the open sheet: two abov
            u"Changes in the model: adds views with their keynotes, and moves the details on this sheet. A keynote schedule stays where it is. "
            u"One undo step.")
 
+import difflib
+
 from pyrevit import DB, revit
 import poche_details as P
 import poche_details_frame as F
@@ -108,7 +110,15 @@ def main():
         return
     missing = [v for v in s[u"views"] if v not in views]
     if missing:
-        plan.notes.append(u"Not loaded yet: %s. Press Place Details again when they are." % u", ".join(v[u"title"] for v in missing))
+        names = sorted(set(f for f, _ in have))
+        for v in missing:
+            if v[u"family"] in names:
+                near = u"The family is here, but not its type %s." % v[u"type"]
+            else:
+                near = difflib.get_close_matches(v[u"family"], [n for n in names if n not in [x[u"family"] for x in s[u"views"]]], 1, 0.8)
+                near = u"This project has %s. If that is the one, rename it." % near[0] if near else u"Load it, then press Place Details again."
+            plan.absent.append(u"Not found: %s. Poché looks for the family %s. %s" % (v[u"title"], v[u"family"], near))
+        said += plan.absent
         said += [u"Not found: %s. Its family is %s, type %s." % (v[u"title"], v[u"family"], v[u"type"]) for v in missing]
         said.append(u"Detail families here: %s" % u", ".join(sorted(set(f for f, _ in have))[:60]))
     if paper.cells and not plan.in_cells:
@@ -116,6 +126,9 @@ def main():
     plan.notes += paper.elsewhere + [u"%s uses its view from an earlier run, %s." % (t, R.name_of(paper.loose[t][0])) for _, t in sorted(plan.loose.items())]
     plan.notes += [u"%s stays at 1 : %d. The detail file has 1 : %d." % (v[u"title"], paper.old[v[u"title"]][1], v[u"scale"])
                    for v in views if v[u"title"] in paper.old and paper.old[v[u"title"]][1] != v[u"scale"]]
+    if paper.upright:
+        plan.notes.append(u"%d keynote%s on %s side. Poché turns %s level." % ((len(paper.upright),) + (
+            (u" stands", u"its", u"it") if len(paper.upright) == 1 else (u"s stand", u"their", u"them"))))
     more = []
     if one is None and state.ticked:
         plan.ways, plan.why = {}, [(u"", u"Every note", [R.NO_SEED])]
@@ -139,13 +152,14 @@ def main():
     try:
         R.put_codes(doc, swaps)
         placed = blank = 0
+        turned = R.turn(doc, paper.upright, plan.said) if paper.upright else 0
         for sub, spot in more:
             try:
                 placed += R.place_here(doc, sub, one, spot, True) - sub.unsure
                 blank += sub.unsure
             except Exception as ex:                                  # its own step is taken back, and the rest goes on
                 plan.said.append(u"No keynotes on %s. %s" % (sub.views[0][u"title"], ex))
-        if more:                                                     # their boxes have grown: measure and plan again
+        if more or turned:                                                     # their boxes have grown: measure and plan again
             now = R.OnSheet(doc, sheet, s)
             now.cells, now.border = paper.cells, paper.border
             again = P.Placed(s, views, matches, now)
@@ -167,6 +181,8 @@ def main():
     if swaps:
         lines.append(u"Codes replaced: %s" % u", ".join(sorted(set(u"%s to %s" % (x.old, x.new) for x in swaps))))
     lines.append(u"Keynotes: %d%s" % (made.tags, u", and %d more came out blank" % made.blank if made.blank else u""))
+    if turned:
+        lines.append(u"Turned level: %d" % turned)
     if made.said:
         lines += [u""] + made.said
     if plan.why:

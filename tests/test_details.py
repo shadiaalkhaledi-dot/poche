@@ -194,6 +194,7 @@ NONE = EID(-1)
 class XYZ(object):
     def __init__(self, x, y, z): self.X, self.Y, self.Z = x, y, z
     def DotProduct(self, o): return self.X * o.X + self.Y * o.Y + self.Z * o.Z
+    def Subtract(self, o): return XYZ(self.X - o.X, self.Y - o.Y, self.Z - o.Z)
 
 
 class Transform(object):
@@ -311,7 +312,11 @@ class Inst(Element):
 class Tag(Element):
     """a real element keynote, as a copy of one is in Shadi's Revit: it follows its part. WAYS["tag"]: the source it gets."""
     category = "OST_KeynoteTags"
-    LeaderEndCondition, HasLeader = "Attached", False
+    LeaderEndCondition, HasLeader, TagOrientation = "Attached", False, "Vertical"
+    def get_BoundingBox(self, view):
+        assert not self.HasLeader
+        w, h = [x * view.Scale / 304.8 for x in ((13, 4) if self.TagOrientation == "Horizontal" else (4, 13))]
+        return types.SimpleNamespace(Min=XYZ(0, 0, 0), Max=XYZ(w, h, 0))
     TagText = property(lambda self: self.params["KEY_VALUE"].value if self.params["KEY_SOURCE_PARAM"].value else u"")
     def __init__(self, kind, view, ref):
         Element.__init__(self, quiet=isinstance(self, Seed))
@@ -619,7 +624,7 @@ try:
         a, c, b, m = P.leader(v, x)
         assert t.params["KEY_VALUE"].value == codes[P.plain(SET[u"notes"][x[u"note"]][u"text"])]
         assert (round(t.end.X * 304.8, 6), round(t.end.Y * 304.8, 6)) == tuple(a) and t.elbow.Y == (c or b)[1] / 304.8
-        assert t.TagHeadPosition.X == m[0] / 304.8
+        assert abs(t.TagHeadPosition.X * 304.8 - b[0]) - 6.5 * v[u"scale"] < 1e-6 and t.TagOrientation == "Horizontal"      # by its own size
         e = t.ref.of
         assert (e.Symbol.Family.Name, e.Symbol.Name) == tuple(x[u"part"]) if x.get(u"part") else e.Symbol.Family.Name == R.POINT_FAMILY
         assert abs(e.Location.Point.X * 304.8 - a[0]) < 1e-6                    # the part under the note, not the one far away
@@ -815,7 +820,7 @@ try:
         a, c, b, m = P.leader(FIRST, x)
         assert t.params["KEY_VALUE"].value == now[P.plain(SET[u"notes"][x[u"note"]][u"text"])]
         assert abs((t.end.X - 7) * 304.8 - a[0]) < 1e-6 and abs((t.end.Y + 2) * 304.8 - a[1]) < 1e-6
-        assert abs((t.TagHeadPosition.X - 7) * 304.8 - m[0]) < 1e-6
+        assert abs(abs((t.TagHeadPosition.X - 7) * 304.8 - b[0]) - 6.5 * FIRST[u"scale"]) < 1e-6
         assert abs((t.ref.of.Location.Point.X - 7) * 304.8 - a[0]) < 1e-6        # not the part far away
     shown = press(lambda w: (T.click(w.make_b) if w.make_b.IsEnabled else None, esc(w)), script=PLACE)
     assert not shown[0].make_b.IsEnabled and u"there already" in shown[0].xaml and len(made(Tag)) == len(tags)
@@ -921,7 +926,7 @@ try:
         more = len(SET[u"views"]) - 2
         size = len(ALL)
         shown = press(*ask + [on("go_b"), on("back_b")], script=SHEET)
-        assert len(ALL) == size and u"Not loaded yet: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml)
+        assert len(ALL) == size and u"Not found: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml)
         assert u"Keynotes also go on what is here already: %s" % SET[u"views"][0][u"title"] in D_plain(shown[-1].xaml)
         assert u"Not found: %s" % SET[u"views"][1][u"title"] in told() and TitleFamily.open == 0
         press(*ask + [on("go_b"), on("make_b"), on("ok_b")], script=SHEET)
@@ -1121,6 +1126,19 @@ try:
         ALL.remove(e)
     press(on("go_b"), on("no_b"), on("make_b"), on("ok_b"), script=SHEET)
     assert made(Tag) and all(t.kind == own_.Id for t in made(Tag))
+    # upright ones that Poché placed are turned, a view that a person made is left; a detail with another family name is named
+    for t in made(Tag):
+        t.TagOrientation = "Vertical"
+    theirs_ = made(ViewDrafting)[0]
+    theirs_.Name = u"Mine"
+    shown = press(on("no_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"level." in shown[1].xaml and u"Turned level" in shown[-1].xaml
+    assert set(t.TagOrientation for t in made(Tag) if t.OwnerViewId != theirs_.Id) == set(["Horizontal"])
+    assert set(t.TagOrientation for t in made(Tag) if t.OwnerViewId == theirs_.Id) == set(["Vertical"])
+    last_ = SET[u"views"][1][u"family"]
+    next(k for k in made(FamilySymbol) if k.Family.Name == last_).Family.Name = last_[:-1]
+    shown = press(on("no_b"), on("back_b"), script=SHEET)
+    assert u"Poché looks for the family %s. This project has %s." % (last_, last_[:-1]) in D_plain(shown[1].xaml)
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
