@@ -1,6 +1,7 @@
 title: "Family\nBuilder"
-tooltip: "Make a Revit family from the family page (Build Family, in a new empty family), then give it its materials once it is loaded in the project (Family Materials). Family Library shows every family you have."
+tooltip: "Make a Revit family from the family page (Build Family, in a new empty family), load its saved parts (Load Parts), then give it its materials once it is loaded in the project (Family Materials). Family Library shows every family you have."
 layout:
   - Build Family
+  - Load Parts
   - Family Materials
   - Family Library

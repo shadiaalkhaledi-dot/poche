@@ -509,10 +509,48 @@ def crash_when_open(sim):
         raise Crash(text)
 
 
-@rule("call", "Document.LoadFamily", label="seen")
-def _(sim, d, *args):
-    crash_when_open(sim)
-    raise NotKnown("loading a family from a script", "The rules say to load families by hand")
+@rule("call", "Document.LoadFamily", label="assumed")
+def _(sim, d, path, options=None, got=None):
+    """The crash is what our rules remember, without which call it was. A file with answers and a place for the family, from the button, is the
+    way others report as working. What it leaves of links and locks is not known: sim.reload makes it lose them."""
+    if sim.host != "pyrevit" or options is None or got is None:
+        crash_when_open(sim)
+        raise NotKnown("loading a family from a script this way", "The rules say to load families by hand")
+    if not sim.open:
+        sim.fail("ModificationOutsideTransactionException", "Attempt to modify the model outside of transaction.")
+    if path not in sim.saved:
+        return False
+    name = os.path.basename(path)[:-4]
+    trouble, fresh = sim.reload.get(name), sim.saved[path].copy()
+    if trouble == "refuse":
+        sim.fail("InvalidOperationException", "The family can't be loaded.")
+    if trouble == "no":
+        return False
+    old = [f for f in sim.state.all("Family") if f.name == name and not f.owner]
+    if not old:
+        load_family(sim.state, name, fresh)
+        return True
+    fam, ticked = old[0], [f.settings.get("FAMILY_SHARED") for f in fresh.all("Family") if f.owner][0]
+    if trouble == "same" or getattr(fam, "from_file", None) == (path, ticked):
+        return False
+    boxes = [type("Box", (object,), {"Value": None})() for _ in range(2)]
+    if not (options.OnSharedFamilyFound(sim.proxy(fam), True, *boxes) if ticked else options.OnFamilyFound(True, boxes[0])) or None in [b.Value for b in boxes[:1 + bool(ticked)]]:
+        return False
+    fam.nested, fam.from_file = fresh, (path, ticked)
+    fam.settings["FAMILY_SHARED"] = ticked or 0
+    for i in sim.state.all("FamilyInstance"):
+        if sim.state.elements[i.type].family == fam.id:
+            M.exchange(sim.state, i, sim.state.elements[i.type])
+            if trouble == "links":
+                for k in [k for k in sim.state.assoc if k[0] == i.id]:
+                    del sim.state.assoc[k]
+            if trouble == "locks":
+                for a in [a for a in sim.state.all("Dimension") if a.sub == "align" and i.id in [r[1] for r in a.refs]]:
+                    sim.state.remove(a.id)
+            if trouble == "gone":
+                sim.state.remove(i.id)
+    sim.state.stale = True
+    return True
 
 
 # ================================================================== transactions
@@ -637,6 +675,29 @@ for _k in ("Transaction", "SubTransaction"):
     rule("call", _k + ".GetStatus", label="reference")(lambda sim, o: sim.value("TransactionStatus", o._status))
     rule("call", _k + ".Dispose", label="reference")(lambda sim, o: None)
 rule("call", "Transaction.GetName", label="reference")(lambda sim, o: o._name)
+
+
+@rule("new", "TransactionGroup", label="reference")
+def _(sim, o, doc, name=""):
+    o._status, o._before = "Uninitialized", None
+
+
+@rule("call", "TransactionGroup.Start", "TransactionGroup.Assimilate", "TransactionGroup.RollBack", label="reference")
+def _(sim, o):
+    what = sim.now[-1].split(".")[-1]
+    if sim.open or (o._status == "Started") == (what == "Start"):
+        sim.fail("InvalidOperationException", "A change is still open, or the group is not at this point.", "script fault")
+    if what == "Start":
+        o._before = sim.state.copy()
+    elif what == "RollBack":
+        now, sim.state = sim.state.next_id, o._before
+        sim.state.next_id = now
+    o._status = {"Start": "Started", "Assimilate": "Committed", "RollBack": "RolledBack"}[what]
+    return sim.value("TransactionStatus", o._status)
+
+
+for _n, _f in (("HasStarted", lambda s: s != "Uninitialized"), ("HasEnded", lambda s: s in ("Committed", "RolledBack"))):
+    rule("call", "TransactionGroup." + _n, label="reference")(lambda sim, o, f=_f: f(o._status))
 
 
 # ================================================================== finding things
@@ -782,6 +843,8 @@ def known_front(sim, rec):
 @rule("get", "Element.Parameters", label="reference")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls == "FamilySymbol":                    # a nested type's own can't be linked here yet
+        return []
     if rec.cls != "FamilyInstance":
         raise NotKnown("the parameters of a " + rec.cls)
     return [sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=p.name) for p in rec.nested.params.values() if p.instance] + [
@@ -2309,6 +2372,9 @@ rule("get", "FamilyInstance.HandFlipped", label="assumed")(lambda sim, i: False)
 for _n, _k in (("HandOrientation", 0), ("FacingOrientation", 1)):
     rule("get", "FamilyInstance." + _n, label="assumed")(lambda sim, i, k=_k: sim.xyz([sign if a == axis else 0.0 for axis, sign in [
         getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))[k]] for a in range(3)]))
+rule("get", "Element.OwnerViewId", label="reference")(
+    lambda sim, i: sim.eid(sim.state.all("ViewPlan")[0].id if sim.rec(i).nested.flat and sim.state.all("ViewPlan") else -1))
+rule("get", "FamilyParameter.IsReporting", label="reference")(lambda sim, p: False)      # no part here has one
 rule("get", "FamilyInstance.SuperComponent", label="reference")(lambda sim, i: None)       # no part here is shared
 rule("get", "FamilyInstance.CanFlipHand", label="reference")(lambda sim, i: sim.can_flip)
 
