@@ -88,11 +88,11 @@ class Run(object):
                 return True
 
 
-    def report(self, plan, kind, stopped=None):
+    def report(self, plan, one, stopped=None):
         """every reason, in a file: the preview shows only a few. Its path, or None when it can't be written."""
         path = os.path.join(self.home, u"report", u"last run.txt")
         lines = [u"%s, %s" % (self.name, plan.set[u"name"]),
-                 u"Keynote tag: %s" % (u"%s, %s" % (R.name_of(kind.Family), R.name_of(kind)) if kind is not None else u"none"),
+                 u"Copied from: %s" % (R.where(self.doc, one) if one is not None else u"no keynote placed by hand yet"),
                  u"Details: %s" % u", ".join(v[u"title"] for v in plan.views)]
         if stopped:
             lines += [u"Revit stopped it: %s" % stopped]
