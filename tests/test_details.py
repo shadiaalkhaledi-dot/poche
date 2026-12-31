@@ -340,7 +340,7 @@ class Outline(object):
 class Viewport(Element):
     """as in Revit: a drafting view has no transforms, on the sheet neither"""
     @staticmethod
-    def CanAddViewToSheet(doc, s, v): return True
+    def CanAddViewToSheet(doc, s, v): return not WAYS.get("refuse", lambda v: False)(v)
     @staticmethod
     def Create(doc, s, v, at):
         p = Viewport()
@@ -643,17 +643,21 @@ try:
     assert u"Place one keynote by hand first" in press(show(u"A-801"), on("go_b"), esc, esc, esc)[2].xaml
     print("WAYS OF PLACING A KEYNOTE PASSED")
 
-    # Revit refuses half way: nothing stays
+    # Revit refuses one of them: the other is made. It refuses all: nothing stays
     model()
     size, keep = len(ALL), Viewport.Create
     calls = []
 
     def refuse(*a):
         calls.append(1)
-        if len(calls) == 2:
+        if len(calls) == 2 or len(calls) > 9:
             raise Exception(u"sheet is borrowed")
         return keep(*a)
     Viewport.Create = staticmethod(refuse)
+    shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
+    assert u"Left out: %s. sheet is borrowed" % SET[u"views"][1][u"title"] in D_plain(shown[3].xaml) and len(made(Viewport)) == len(SET[u"views"]) - 1
+    model()
+    size, calls, TX["done"] = len(ALL), [1] * 9, 0
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"), esc, esc)
     Viewport.Create = staticmethod(keep)
     with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
@@ -937,6 +941,26 @@ try:
     shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
     assert u"uses your own view" in D_plain(shown[1].xaml) and any(p.view == view.Id for p in made(Viewport))
     assert len(made(ViewDrafting)) == views + len(SET[u"views"]) - 1 and len(made(Viewport)) == len(SET[u"views"])
+    # a view that Revit won't put on this sheet: a new one is made beside it, and nothing stops
+    for _ in (1,):
+        sheet, view, _ = placed()
+        Doc.ActiveView = sheet
+        ALL.remove(made(Viewport)[0])
+        views, own = len(made(ViewDrafting)), view.Id
+        WAYS["refuse"] = lambda v: v == own
+        shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+        assert u"won't put that one on this sheet" in D_plain(shown[1].xaml) and u"won't put that one on this sheet" in told()
+        assert len(made(Viewport)) == len(SET[u"views"]) and not any(p.view == own for p in made(Viewport))
+        assert len(made(ViewDrafting)) == views + len(SET[u"views"])
+    # one detail that is refused at the last moment is left out with its reason, and the others are there
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    bad = SET[u"views"][1][u"family"]
+    WAYS["refuse"] = lambda v: any(e.OwnerViewId == v and e.Symbol.Family.Name == bad for e in made(Inst))
+    shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    del WAYS["refuse"]
+    assert len(made(Viewport)) == len(SET[u"views"]) - 1 and u"Left out: %s. Revit won't put" % SET[u"views"][1][u"title"] in told(), told()
+    assert u"Left out: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml) and not any(e.Symbol.Family.Name == bad for e in made(Inst))
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))

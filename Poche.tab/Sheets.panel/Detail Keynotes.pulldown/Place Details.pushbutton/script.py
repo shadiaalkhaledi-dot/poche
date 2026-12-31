@@ -123,7 +123,7 @@ def main():
             return
     if more:
         plan.notes.append(u"Keynotes also go on what is here already: %s." % u", ".join(sub.views[0][u"title"] for sub, _ in more))
-    plan.said += said + [u"Places: %s" % (u"the title block's %d by %d boxes" % paper.cells[4:] if plan.in_cells else u"even gaps")]
+    plan.said += plan.notes + said + [u"Places: %s" % (u"the title block's %d by %d boxes" % paper.cells[4:] if plan.in_cells else u"even gaps")]
     path = run.report(plan, one)
     if not W.preview(plan, sheet.SheetNumber, path):
         return
@@ -132,8 +132,11 @@ def main():
     try:
         placed = blank = 0
         for sub, spot in more:
-            placed += R.place_here(doc, sub, one, spot, True) - sub.unsure
-            blank += sub.unsure
+            try:
+                placed += R.place_here(doc, sub, one, spot, True) - sub.unsure
+                blank += sub.unsure
+            except Exception as ex:                                  # its own step is taken back, and the rest goes on
+                plan.said.append(u"No keynotes on %s. %s" % (sub.views[0][u"title"], ex))
         if more:                                                     # their boxes have grown: measure and plan again
             now = R.OnSheet(doc, sheet, s)
             now.cells, now.border = paper.cells, paper.border
