@@ -564,8 +564,9 @@ def _about(doc, sheet, view, title, how):
 
 
 def _off_sheet(doc, sheet, s):
-    """where the details of a set are, besides this sheet: ({title: (view, detail)} on no sheet, [in words, on another sheet],
-    titles of those here that still need their keynotes, [a line for the report on each view]). One keynote is the one to copy; two or more are someone's choice."""
+    """where the details of a set are, besides this sheet: ({title: (view, detail)} that Poché made and is on no sheet, [in words, on another sheet],
+    titles of both that still need their keynotes, [a line for the report on each view]). One keynote is the one to copy; two or more are someone's choice.
+    A view that a person made is left as it is: it may hold the keynote to copy, or other work."""
     titles, on = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
     for x in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
         for i in x.GetAllPlacedViews():
@@ -579,15 +580,20 @@ def _off_sheet(doc, sheet, s):
         if view is None or view.IsTemplate or isinstance(view, DB.ViewSheet):
             continue
         seen.append(_about(doc, sheet, view, title, u"found in"))
+        few = sum(1 for t in _keynotes_in(doc, view) if _shown(t)[1]) < 2
         if home is None:
+            if not name_of(view).startswith(u"%s - %s" % (s[u"name"], title)):
+                continue
             if DB.Viewport.CanAddViewToSheet(doc, sheet.Id, view.Id):
-                if title not in loose or isinstance(view, DB.ViewDrafting) and not isinstance(loose[title][0], DB.ViewDrafting):
+                if title not in loose:
                     loose[title] = (view, e)
+                    if few:
+                        bare.append(title)
             else:                                                    # Revit doesn't say why, so a new view is made
                 no[title] = u"%s is also in the view %s. Revit won't put that one on this sheet.%s" % (title, name_of(view), _on_number(view))
         elif home.Id == sheet.Id:
             here.add(title)
-            if sum(1 for t in _keynotes_in(doc, view) if _shown(t)[1]) < 2:
+            if few:
                 bare.append(title)
         else:
             other.append((title, u"%s is also on sheet %s, in %s." % (title, home.SheetNumber, name_of(view))))
@@ -671,7 +677,7 @@ def make(doc, plan, paper, one):
             """a view with its detail and keynotes, on the sheet: (its name, its viewport, [(keynote, code)])."""
             mine = []
             zero, own = _at(0, 0), i in plan.loose
-            if own:                                                  # someone's own view: it is only put on the sheet
+            if own:                                                  # from an earlier run: it is only put on the sheet
                 view, detail = paper.loose[v[u"title"]]
                 name, zero = name_of(view), On(detail).at(0, 0)
             else:

@@ -42,9 +42,9 @@ def boxes(paper):
     return frame.said
 
 
-def on_views(plan, matches, sheet, one, titles):
-    """the keynotes for details that are on the sheet already: [(Plan, Spot)]. What can be placed is added to the plan."""
-    out, there = [], dict((x.family, x) for x in R.spots(doc, sheet))
+def on_views(plan, matches, paper, one, titles):
+    """the keynotes for details that have a view already: [(Plan, Spot)]. What can be placed is added to the plan."""
+    out, there = [], dict((x.family, x) for x in [R.Spot(*x) for x in paper.loose.values()] + R.spots(doc, paper.sheet))
     for i, v in enumerate(plan.views):
         if v[u"title"] not in titles or v[u"family"] not in there:
             continue
@@ -86,8 +86,8 @@ def main():
         return
     views = [v for v in s[u"views"] if v[u"title"] in paper.old or (v[u"family"], v[u"type"]) in have]
     one, state = R.seed(doc), W.State([s])
-    bare = [t for t in paper.bare if t in paper.old]
-    state.ticked = [v[u"title"] for v in views if v[u"title"] not in paper.loose and (v[u"title"] not in paper.old or v[u"title"] in bare)]
+    bare = [t for t in paper.bare if t in paper.old or t in paper.loose]
+    state.ticked = [v[u"title"] for v in views if v[u"title"] in bare or v[u"title"] not in paper.old and v[u"title"] not in paper.loose]
     if one is None and state.ticked and not D.confirm(
             u"Place one keynote by hand first", R.NO_SEED + u" Without it the details come without keynotes.",
             yes=u"Go on without", no=u"Stop here", eyebrow=run.name):
@@ -107,7 +107,7 @@ def main():
         said.append(u"Detail families here: %s" % u", ".join(sorted(set(f for f, _ in have))[:60]))
     if paper.cells and not plan.in_cells:
         plan.notes.append(u"The details need more boxes than are free here, so they get even gaps.")
-    plan.notes += paper.elsewhere + [u"%s uses your own view, %s." % (t, R.name_of(paper.loose[t][0])) for _, t in sorted(plan.loose.items())]
+    plan.notes += paper.elsewhere + [u"%s uses its view from an earlier run, %s." % (t, R.name_of(paper.loose[t][0])) for _, t in sorted(plan.loose.items())]
     plan.notes += [u"%s stays at 1 : %d. The detail file has 1 : %d." % (v[u"title"], paper.old[v[u"title"]][1], v[u"scale"])
                    for v in views if v[u"title"] in paper.old and paper.old[v[u"title"]][1] != v[u"scale"]]
     more = []
@@ -117,7 +117,7 @@ def main():
         try:
             R.try_notes(doc, plan, one)
             if one is not None:
-                more = on_views(plan, matches, sheet, one, bare)
+                more = on_views(plan, matches, paper, one, bare)
         except Exception as ex:
             run.say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
             return
