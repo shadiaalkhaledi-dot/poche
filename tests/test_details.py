@@ -936,18 +936,33 @@ try:
     shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
     R.Made = old_
     assert u"Nothing was changed" in shown[-1].xaml and len(ALL) == size
-    # a view with the detail that is on no sheet is used, not made again
+    # a person's own view with the detail and the keynote to copy, on no sheet: it stays as it is, and a new view is made
     port = made(Viewport)[0]
     ALL.remove(port)
+    ALL.remove(next(e for e in ALL if type(e) is Seed))
+    on_ = next(e for e in made(Inst) if e.OwnerViewId == view.Id and e.SuperComponent)
+    note_ = next(n for n in SET[u"views"][0][u"notes"] if n.get(u"part") == [on_.Symbol.Family.Name, on_.Symbol.Name])
+    on_.Symbol.params["KEYNOTE_PARAM"].value = P.code_for(SET[u"notes"][note_[u"note"]][u"text"], P.open_notes(R.keynotes(Doc())))
+    seed_ = Seed(plain_collector(None).OfCategory("OST_KeynoteTags").items[0].Id, view.Id, Ref(on_))
+    views, size, was = len(made(ViewDrafting)), len(ALL), (view.Name, seed_.ref)
+    shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert len(made(ViewDrafting)) == views + len(SET[u"views"]) and not any(p.view == view.Id for p in made(Viewport)), told()
+    assert (view.Name, seed_.ref) == was and not any(t.OwnerViewId == view.Id for t in made(Tag)) and u"found in" in told()
+    # a view from an earlier run that is on no sheet is used, not made again, and gets its keynotes
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    ALL.remove(made(Viewport)[0])
+    view.Name = u"%s - %s" % (SET[u"name"], SET[u"views"][0][u"title"])
     views = len(made(ViewDrafting))
     shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
-    assert u"uses your own view" in D_plain(shown[1].xaml) and any(p.view == view.Id for p in made(Viewport))
+    assert any(t.OwnerViewId == view.Id for t in made(Tag)) and u"uses its view from an earlier run" in D_plain(shown[1].xaml) and any(p.view == view.Id for p in made(Viewport))
     assert len(made(ViewDrafting)) == views + len(SET[u"views"]) - 1 and len(made(Viewport)) == len(SET[u"views"])
     # a view that Revit won't put on this sheet: a new one is made beside it, and nothing stops
     for _ in (1,):
         sheet, view, _ = placed()
         Doc.ActiveView = sheet
         ALL.remove(made(Viewport)[0])
+        view.Name = u"%s - %s" % (SET[u"name"], SET[u"views"][0][u"title"])
         views, own = len(made(ViewDrafting)), view.Id
         WAYS["refuse"] = lambda v: v == own
         shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
