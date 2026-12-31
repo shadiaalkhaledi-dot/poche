@@ -224,6 +224,7 @@ class FamilySymbol(Element):
 
 
 class View(Element):
+    ViewType = "DraftingView"
     IsTemplate, RightDirection, UpDirection, Origin = False, XYZ(1, 0, 0), XYZ(0, 1, 0), XYZ(0, 0, 0)
     @property
     def Outline(self):
@@ -343,6 +344,7 @@ class Viewport(Element):
     def CanAddViewToSheet(doc, s, v): return not WAYS.get("refuse", lambda v: False)(v)
     @staticmethod
     def Create(doc, s, v, at):
+        assert not WAYS.get("refuse", lambda v: False)(v), "viewId cannot be added"
         p = Viewport()
         p.sheet, p.view, p.at = s, v, at
         return p
@@ -655,7 +657,7 @@ try:
         return keep(*a)
     Viewport.Create = staticmethod(refuse)
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
-    assert u"Left out: %s. sheet is borrowed" % SET[u"views"][1][u"title"] in D_plain(shown[3].xaml) and len(made(Viewport)) == len(SET[u"views"]) - 1
+    assert u"Left out: %s." % SET[u"views"][1][u"title"] in D_plain(shown[3].xaml) and u"sheet is borrowed" in D_plain(shown[3].xaml) and len(made(Viewport)) == len(SET[u"views"]) - 1
     model()
     size, calls, TX["done"] = len(ALL), [1] * 9, 0
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"), esc, esc)
@@ -958,8 +960,17 @@ try:
     bad = SET[u"views"][1][u"family"]
     WAYS["refuse"] = lambda v: any(e.OwnerViewId == v and e.Symbol.Family.Name == bad for e in made(Inst))
     shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"made" in told() and u"can't go on this sheet" in told() and u"viewId cannot be added" in told(), told()
+    # Revit's check says no, but the placing itself works: the placing decides
     del WAYS["refuse"]
-    assert len(made(Viewport)) == len(SET[u"views"]) - 1 and u"Left out: %s. Revit won't put" % SET[u"views"][1][u"title"] in told(), told()
+    can, Viewport.CanAddViewToSheet = Viewport.CanAddViewToSheet, staticmethod(lambda *a: False)
+    keep_all = list(ALL)
+    sheet_, _, _ = placed()
+    Doc.ActiveView = sheet_
+    press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+    assert len(made(Viewport)) == len(SET[u"views"]) and u"Left out" not in told() and u"found in" in told()
+    ALL[:], Viewport.CanAddViewToSheet = keep_all, staticmethod(can)
+    assert len(made(Viewport)) == len(SET[u"views"]) - 1 
     assert u"Left out: %s" % SET[u"views"][1][u"title"] in D_plain(shown[-1].xaml) and not any(e.Symbol.Family.Name == bad for e in made(Inst))
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
@@ -1016,7 +1027,7 @@ try:
     T.pyrevit.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(PickObject=lambda k, words: LinkRef(wall)))
     home_view = made(ViewDrafting)[0] if made(ViewDrafting) else view
     live = View(u"Section", True)
-    live.ViewType, View.ViewType = "Section", "DraftingView"
+    live.ViewType = "Section"
     Doc.ActiveView = home_view
     assert u"Open the section" in press(on("ok_b"), script=TRIAL)[0].xaml
     Doc.ActiveView = live
@@ -1047,7 +1058,7 @@ try:
     del User.TagText
     press(on("no_b"), script=TRIAL)
     Doc.GetElement, DB.ElementTransformUtils, T.pyrevit.revit.uidoc = keep_doc, Copies, old_ui
-    del Tag.GetTaggedElementIds, Ref.CreateLinkReference, View.ViewType
+    del Tag.GetTaggedElementIds, Ref.CreateLinkReference
     # none placed by hand: it says so in one step, and nothing changes
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
