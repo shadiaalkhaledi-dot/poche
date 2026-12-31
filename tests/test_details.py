@@ -52,6 +52,14 @@ for bad in (changed(scale=float("inf")), changed(scale=u"5"), changed(title=5), 
             dict(SET, notes=[]), changed(notes=[{u"note": u"hss", u"at": [u"1", 0], u"side": u"L"}]),
             changed(notes=[{u"note": u"hss", u"at": [-9, 0], u"side": u"L", u"part": [1, 2]}])):
     assert P.faults(bad), bad
+# cut ends: the line sits inside the end, hides outwards, and may not hide a note
+box_ = dict(SET[u"views"][0], notes=[], scale=5, box=[-100, 0, -50, 250], cuts=[
+    {u"side": u"T", u"at": 250, u"from": -100, u"to": 0}, {u"side": u"L", u"at": -100, u"from": -50, u"to": 250}])
+top_, left_ = P.breaks(box_)
+assert (top_.at, top_.turn, top_.wide, top_.hides()) == ((-50, 235), 0, 130, (-115, 15, 235, 275))
+assert (left_.at, left_.turn, left_.hides()) == ((-85, 100), 90, (-125, -85, -65, 265))
+assert P.covered(dict(box_, notes=[{u"note": u"hss", u"at": [-50, 240], u"side": u"R"}])) and not P.covered(
+    dict(box_, cuts=box_[u"cuts"][:1], notes=[{u"note": u"hss", u"at": [-50, 100], u"side": u"R"}]))
 home = tempfile.mkdtemp()
 older, newer = dict(SET, name=u"Old"), dict(SET, version=2)
 for name, s in ((u"Poche details a.json", newer), (u"Poche details b.json", older), (u"Poche details c.json", {}), (u"other.json", older)):
@@ -1126,6 +1134,16 @@ try:
         ALL.remove(e)
     press(on("go_b"), on("no_b"), on("make_b"), on("ok_b"), script=SHEET)
     assert made(Tag) and all(t.kind == own_.Id for t in made(Tag))
+    # the break line that the project uses most; an angle goes with the direction
+    for n_, k_ in ((1, u"Break Line"), (2, u"Office Break"), (3, u"Circuit Breaker")):
+        TX["open"], kind_ = True, FamilySymbol(Family(k_, True), u"A", "OST_DetailComponents")
+        kind_.IsActive = True
+        gone_ = [Inst(XYZ(0, 0, 0), kind_, made(View)[0]) for _ in range(n_)]
+        TX["open"] = False
+    assert [(R.name_of(k.Family), n) for k, n in R.break_lines(Doc())] == [(u"Office Break", 2), (u"Break Line", 1)]
+    tilted = made(Tag)[0]
+    tilted.TagOrientation, tilted.RotationAngle = "AnyModelDirection", 1.57
+    assert R._upright(tilted) and R._level(tilted) and not R._upright(tilted) and tilted.RotationAngle == 0
     # upright ones that Poché placed are turned, a view that a person made is left; a detail with another family name is named
     for t in made(Tag):
         t.TagOrientation = "Vertical"
