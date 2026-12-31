@@ -23,7 +23,8 @@ Families are never loaded from here.
 
 API (Revit API 25.5):
   ViewDrafting.Create, View.Scale / DetailLevel / ViewTemplateId / IsCategoryOverridable / SetCategoryOverrides,
-  View.Outline / Origin (paper size, for drafting views: Revit has no transforms for those), Viewport.GetLabelOutline,
+  View.Outline / Origin (paper size, for drafting views: Revit has no transforms for those), Viewport.GetLabelOutline / LabelOffset /
+  LabelLineLength,
   ViewSheet.GetAllViewports, Viewport.Create / SetBoxCenter / GetBoxOutline / CanAddViewToSheet,
   ViewSchedule.CreateKeynoteLegend ...................................................... db-u-v.md
   ItemFactoryBase.NewFamilyInstance(XYZ, FamilySymbol, View)
@@ -563,6 +564,23 @@ def _about(doc, sheet, view, title, how):
         return u"%s: %s %s. %s" % (title, how, name_of(view), ex)
 
 
+def _title(doc, port, left, bottom, wide):
+    """a view's title on its sheet: where its lower left corner sits and how wide it is with its circle, in mm."""
+    o = port.GetLabelOutline()
+    if o.MaximumPoint.X - o.MinimumPoint.X <= 0:                     # this kind of viewport shows no title
+        return
+    port.LabelLineLength = wide / MM
+    doc.Regenerate()
+    o = port.GetLabelOutline()
+    more = o.MaximumPoint.X - o.MinimumPoint.X - wide / MM           # the circle beside the line
+    if 0 < more < wide / MM / 2:
+        port.LabelLineLength = wide / MM - more
+        doc.Regenerate()
+    o, now = port.GetLabelOutline(), port.LabelOffset
+    port.LabelOffset = DB.XYZ(now.X + left / MM - o.MinimumPoint.X, now.Y + bottom / MM - o.MinimumPoint.Y, 0)
+    doc.Regenerate()
+
+
 def _off_sheet(doc, sheet, s):
     """where the details of a set are, besides this sheet: ({title: (view, detail)} that Poché made and is on no sheet, [in words, on another sheet],
     titles of both that still need their keynotes, [a line for the report on each view]). One keynote is the one to copy; two or more are someone's choice.
@@ -623,7 +641,9 @@ class OnSheet(Paper):
             view, point = here[0].view, On(here[0].detail).at(0, 0)
             x, y = _on_sheet(port, view, point)
             title = titles[here[0].family]
-            self.old[title] = ((box[0] - x, box[1] - y, box[2] - x, box[3] - y), view.Scale)
+            o = port.GetBoxOutline()                                 # without its title: that gets a place of its own
+            d = _box(o.MinimumPoint, o.MaximumPoint)
+            self.old[title] = ((d[0] - x, d[1] - y - P.TITLE, d[2] - x, d[3] - y), view.Scale)
             self.ports[title] = (port, view, point)
             tops.append((box[0] - self.corner[0], box[3] - self.corner[1]))
         for i in DB.FilteredElementCollector(doc, sheet.Id).OfClass(DB.ScheduleSheetInstance):
@@ -657,6 +677,33 @@ class OnSheet(Paper):
             for i in column:
                 if abs(dx) > 0.05 or abs(need[i][2]) > 0.05:
                     _soft(doc, said, u"moving %s into its box" % plan.views[i][u"title"], lambda: _shift(ports[i], dx, need[i][2]) or True)
+
+    def centre(self, doc, plan, ports, said):
+        """measures what Revit made of it, and centres each drawing with its keynotes in its room, what is lined up as one.
+        Its title goes to the bottom of the room, as wide as the drawing with its keynotes. No leader stays on a box line."""
+        x, y = self.corner
+        for unit in plan.units:
+            unit = [i for i in unit if i in ports]
+            boxes = {}
+            for i in unit:
+                o = ports[i].GetBoxOutline()
+                boxes[i] = _box(o.MinimumPoint, o.MaximumPoint)
+            if not unit:
+                continue
+            left, right = min(b[0] for b in boxes.values()), max(b[2] for b in boxes.values())
+            room = plan.rooms[unit[0]]
+            to = P.middle(room, right - left)
+            leaders = [plan.origins[i][0] + to + x - left + k for i in unit for k in P.upright(plan.views[i])]
+            lines = [self.cells[0] + n * self.cells[2] for n in range(self.cells[4] + 1)]
+            to += P.aside(leaders, lines, room[0] + P.PAD / 2 - to)
+            for i in unit:
+                b, room, title = boxes[i], plan.rooms[i], plan.views[i][u"title"]
+                dx, dy = to + x - left, P.level(room) + y - (b[1] + b[3]) / 2.0
+                if b[3] - b[1] > room[3] - room[1] - P.PAD - P.HEAD + 0.5:
+                    said.append(u"%s is %d mm high with its keynotes, more than its room." % (title, b[3] - b[1]))
+                _soft(doc, said, u"centring %s" % title, lambda: _shift(ports[i], dx, dy))
+                _soft(doc, said, u"the title's place of %s" % title, lambda: _title(
+                    doc, ports[i], b[0] + dx, room[1] + P.PAD + y, b[2] - b[0]))
 
     def move(self, doc, plan, said):
         """what was there already, to its place in the plan."""
@@ -696,7 +743,7 @@ def make(doc, plan, paper, one):
                 if tag is not None:
                     mine.append((tag, code))
             if mine and not own:
-                _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
+                _soft(doc, [], u"grey keynotes", lambda: _grey(view))           # a drafting view says no: not worth a line
             doc.Regenerate()
             plan.said.append(_about(doc, paper.sheet, view, v[u"title"], u"uses" if own else u"made"))
             middle = paper.at(*plan.centre(i))
@@ -734,7 +781,7 @@ def make(doc, plan, paper, one):
             paper.move(doc, plan, said)
             ports.update((i, paper.ports[title][0]) for i, title in plan.old.items())
             doc.Regenerate()
-            paper.inside(doc, plan, ports, said)
+            (paper.centre if plan.in_cells else paper.inside)(doc, plan, ports, said)
         if plan.list_spot and plan.list_new and (new or plan.old):
             def put():
                 schedule = _keynote_list(doc)

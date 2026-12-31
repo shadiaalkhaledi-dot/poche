@@ -112,14 +112,23 @@ CELLS = [(32 + 159 * i, y, 32 + 159 * i, y + 156) for i in range(6) for y in (12
 cells = P.grid(CELLS, (914, 640))
 assert cells == (32, 636, 159, 156, 5, 4), cells
 assert P.grid(CELLS[:4], (914, 640)) is None and P.grid([], (914, 640)) is None
-four = [((-76, -72, 16, 54), -64), ((-90, -70, 30, 70), -64), ((-80, -60, 110, 80), -60), ((-90, -30, 160, 30), -83)]
-for c in (cells, None):
-    got, spot, rooms, boxed = P.arrange(four, (80, 90), (914, 640), [], c)
-    assert boxed == bool(c) and all(r[0] <= o[0] + p[0][0] and r[1] <= o[1] + p[0][1] and r[2] >= o[0] + p[0][2] and r[3] >= o[1] + p[0][3]
-                                    for r, o, p in zip(rooms, got, four))
-    assert got[0][0] == got[1][0] and got[0][1] + four[0][0][1] > got[1][1] + four[1][0][3]          # one above the other, same edge
-    assert abs(got[2][0] - 60 - got[3][0] + 83) < 1e-6 and got[0][1] + 54 == got[2][1] + 80 == spot[1]
-    assert got[2][0] - 80 > got[1][0] + 30 and spot[0] > got[3][0] + 160
+four = [((-76, -72, 16, 54), -64, 5), ((-90, -70, 30, 70), -64, 5), ((-80, -60, 110, 80), -60, 5), ((-90, -30, 90, 30), -83, 2)]
+got, rooms, units = P.arrange(four, (914, 640), [])
+assert units is None and got[0][0] == got[1][0] and got[0][1] + four[0][0][1] > got[1][1] + four[1][0][3]          # above each other, same edge
+assert abs(got[2][0] - 60 - got[3][0] + 83) < 1e-6 and got[0][1] + 54 == got[2][1] + 80 and got[2][0] - 80 > got[1][0] + 30
+# in the boxes: header over base lined up and centred as one, and two flat details share a box, a bit over its right line
+A0, A0_CELLS = (1189, 841), (42, 826, 206.2, 202, 5, 4)
+door = [((-84, -64, 20, 52), -64, 5), ((-84, -62, 23, 68), -64, 5), ((-60, -69, 96, 74), -60, 5), ((-84, -24, 147, 46), -84, 2), ((-84, -27, 147, 46), -84, 2)]
+got, rooms, units = P.arrange(door, A0, [(860, 640, 1060, 810)], A0_CELLS)
+assert units == [[0, 1], [3, 4], [2]] and got[0][0] == got[1][0] and abs((got[0][0] - 84 + got[0][0] + 23) / 2 - (42 + 103.1)) < 1e-6, (got, units)
+assert rooms[0] == (42, 624, 248.2, 826) and rooms[1] == (42, 422, 248.2, 624) and rooms[2] == (248.2, 624, 454.4, 826)
+assert rooms[3][3] == 624 and rooms[3][1] == rooms[4][3] and abs(rooms[4][1] - 422) < 1e-6 and got[3][1] > got[4][1]
+assert got[3][0] - 84 == got[4][0] - 84 == 248.2 + 6 and 454.4 < got[3][0] + 147 < 454.4 + 50
+assert abs(got[2][0] + 18 - (248.2 + 103.1)) < 1e-6
+for o, r, p in zip(got, rooms, door):                                         # clear of the title and the line above
+    assert o[1] + p[0][1] + P.TITLE >= r[1] + P.HEAD - .01 and o[1] + p[0][3] <= r[3] - P.PAD + .01, (o, r, p)
+assert P.aside([202.5, 40], [0, 206.2], -3) == -1.5 and P.aside([100], [0, 206.2], -3) == 0 and P.aside([204], [0, 206.2], 0) == 7.5
+assert P.arrange(door[:3], A0, [], A0_CELLS)[1][2] == rooms[2]                 # the same place while the others aren't loaded
 # a big sheet with 5 by 4 boxes: from one that is shown, whichever, and its border when there are no boxes
 for col, row in ((0, 0), (4, 3), (2, 1)):
     a = (42 + 206.2 * col, 826 - 202 * row)
@@ -127,11 +136,11 @@ for col, row in ((0, 0), (4, 3), (2, 1)):
     assert big[4:] == (5, 4) and abs(big[0] - 42) < 1e-6 and abs(big[1] - 826) < 1e-6, big
 assert P.from_one((10, 10), (30, 300), (1189, 841)) is None
 assert P.border([(42, 18, 42, 826), (1073, 18, 1073, 826), (42, 18, 1073, 18), (42, 826, 1073, 826)], (1189, 841)) == (42, 18, 1073, 826)
-assert P.arrange(four[:2], None, (1189, 841), [], None, None, (42, 18, 1073, 826))[0][0] == (48 + 90 , 820 - 54)
-one = P.arrange([None, four[1], None, None], None, (914, 640), [(30, 400, 300, 640)], cells)
-assert one[1] is None and one[0][0] is None and one[0][1][0] - 90 > 300                              # clear of what is there
-assert P.arrange(four, (80, 90), (300, 200), [], None) is None
-assert P.arrange(four[:2], None, (914, 640), [], None, (100, 500))[0][0] == (100 + 90, 500 - 54)      # where they were
+assert P.arrange(four[:2], (1189, 841), [], None, None, (42, 18, 1073, 826))[0][0] == (48 + 90 , 820 - 54)
+one = P.arrange([None, four[1], None, None], (914, 640), [(30, 400, 300, 640)], cells)
+assert one[0][0] is None and one[0][1][0] - 90 > 300                              # clear of what is there
+assert P.arrange(four, (300, 200), [], None) is None
+assert P.arrange(four[:2], (914, 640), [], None, (100, 500))[0][0] == (100 + 90, 500 - 54)      # where they were
 print("SHEET PASSED")
 
 if len(sys.argv) > 1:
@@ -352,7 +361,11 @@ class Viewport(Element):
     ViewId = property(lambda self: self.view)
     def GetBoxOutline(self): return Outline(self.at.X, self.at.Y, .3, .3)
     def GetBoxCenter(self): return self.at
-    def GetLabelOutline(self): return Outline(self.at.X, self.at.Y - .18, .2, .03)
+    LabelLineLength, LabelOffset = .2, XYZ(.02, -.02, 0)
+    def GetLabelOutline(self):
+        """the left end of its line is LabelOffset from the lower left corner of its box; its circle sticks out to the left"""
+        x, y, w = self.at.X - .15 + self.LabelOffset.X - .01, self.at.Y - .15 + self.LabelOffset.Y - .02, self.LabelLineLength + .01
+        return Outline(x + w / 2, y + .02, w, .04)
     def GetProjectionToSheetTransform(self): return Transform(self.at)
 
 
@@ -897,12 +910,17 @@ try:
         assert len(made(Viewport)) == len(SET[u"views"]) and len(made(SheetSchedule)) == lists       # a list is left to the person
         assert u"The details are on A-801" in shown[-1].xaml and (u"5 by 4 boxes" in told()) == bool(WAYS["cells"]), told()
         assert len(made(Tag)) == sum(len(v[u"notes"]) for v in SET[u"views"])
-        assert abs(edge(0)[0] - edge(1)[0]) < 1e-6 and edge(0)[1] > edge(1)[1]
-        if more == 2:
-            assert abs(edge(2)[0] - edge(3)[0]) < 1e-6 and edge(2)[1] > edge(3)[1] and edge(2)[0] > edge(1)[0]
+        same = lambda a, b: SET[u"views"][a][u"scale"] == SET[u"views"][b][u"scale"] or not WAYS["cells"]
+        assert (abs(edge(0)[0] - edge(1)[0]) < 1e-6 or not same(0, 1)) and edge(0)[1] > edge(1)[1]
+        if more >= 2:
+            assert (abs(edge(2)[0] - edge(3)[0]) < 1e-6 or not same(2, 3)) and edge(2)[1] > edge(3)[1] and edge(2)[0] > edge(1)[0]
         if WAYS["cells"]:                                                        # none lies across the border at the left or the top
             for n in range(len(SET[u"views"])):
-                b = R._port_box(port_of(n)[1])
+                port = port_of(n)[1]
+                b, o, line = R._port_box(port), port.GetLabelOutline(), port.GetBoxOutline()
+                assert abs(o.MinimumPoint.X - line.MinimumPoint.X) < 1e-6 and abs(o.MaximumPoint.X - line.MaximumPoint.X) < 1e-6
+                low = o.MinimumPoint.Y * 304.8 + 30.48 - P.PAD                   # at the bottom of its room
+                assert min(abs(low - (636 - 156 * k / 2.0)) for k in range(1, 9)) < 1e-6, (n, low)
                 assert b[0] + 30.48 > 32 and b[3] + 30.48 < 636, (n, b)
         press(*ask + [on("make_b"), on("ok_b")], script=SHEET)                   # now with the sizes that Revit gives
         # what only changes the look or the place never stops it: it is noted, and the rest is there
@@ -914,8 +932,8 @@ try:
         R._settle = old_
         del WAYS["grey"]
         assert len(made(Viewport)) == len(SET[u"views"]) and len(made(Tag)) == size
-        assert told().count(u"Skipped: grey") == told().count(u"Skipped: lining up") == len(SET[u"views"]) - 1 and u"Skipped: moving" in told()
-        assert u"Skipped: grey" in D_plain(shown[-1].xaml)
+        assert u"grey" not in told() and told().count(u"Skipped: lining up") == len(SET[u"views"]) - 1 and u"Skipped: moving" in told()
+        assert u"Skipped: lining up" in D_plain(shown[-1].xaml)
         press(*ask + [on("make_b"), on("ok_b")], script=SHEET)
         press(*ask + [on("make_b"), on("ok_b")], script=SHEET)
         spots_now = [(p.at.X, p.at.Y) for p in made(Viewport)]
