@@ -72,6 +72,10 @@ def go(state):
     lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", %d of them on a keynote point" % points if points else u"")]
     if made.blank:
         lines.append(u"%d more came out blank" % made.blank)
+    if made.said:
+        plan.said += made.said
+        report(plan, one)
+        lines += made.said
     if made.list:
         lines.append(u"Keynote list: %s" % made.list)
     if plan.why:
