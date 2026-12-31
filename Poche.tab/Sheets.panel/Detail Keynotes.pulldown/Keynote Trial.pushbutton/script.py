@@ -47,4 +47,4 @@ def main():
             u"\n".join(good + [where]))
 
 
-main()
+run.go(main)

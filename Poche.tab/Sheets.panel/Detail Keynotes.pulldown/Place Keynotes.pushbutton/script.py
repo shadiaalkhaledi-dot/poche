@@ -52,6 +52,7 @@ def main():
     except Exception as ex:
         run.say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
         return
+    run.done = u"The change is made, but Poch\u00e9 stopped after that. Ctrl+Z takes it back."
     path = run.report(plan, one)
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
     n -= plan.unsure
@@ -61,4 +62,4 @@ def main():
                        ([u"Left out:"] + W.left_out(plan) if plan.why else []) + [u"The report: %s" % path] * bool(path)) or None)
 
 
-main()
+run.go(main)

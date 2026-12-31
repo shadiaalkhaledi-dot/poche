@@ -223,6 +223,7 @@ class Element(object):
         self.Id, self.Name, self.params = EID(TX["id"]), name, {}
         ALL.append(self)
     IsValidObject = property(lambda self: self in ALL)
+    DesignOption = None
     def get_Parameter(self, k): return self.params.get(k)
 
 
@@ -1056,6 +1057,29 @@ try:
     for e in more_:
         e.GroupId = EID(5)
     assert R.seed(Doc()) is first                                                 # never one in a group
+    # a real project: other things in the keynote category, and keynotes that Revit can't read or that sit in an option
+    TX["open"] = True
+    odd_ = Inst(XYZ(0, 0, 0), next(e for e in ALL if isinstance(e, FamilySymbol) and e.IsActive), made(View)[0], True)
+    TX["open"] = False
+    odd_.category = "OST_KeynoteTags"
+    for e in more_:
+        e.GroupId = NONE
+    more_[0].GetTaggedLocalElementIds = lambda: 1 / 0
+    more_[1].DesignOption = 3
+    assert R.seed(Doc()) is first and odd_ not in R._keynotes_in(Doc()) and R.what_is_there(Doc(), made(View)[0]) is not None
+    # what another person holds is left alone, and an error nobody expected gets a window and the report
+    Doc.IsWorkshared, held = True, set()
+    DB.CheckoutStatus = types.SimpleNamespace(OwnedByOtherUser=1)
+    DB.WorksharingUtils = types.SimpleNamespace(GetCheckoutStatus=lambda d, i: 1 if i in held else 0)
+    placed()
+    Doc.ActiveView, size = made(ViewSheet)[0], len(ALL)
+    held.add(Doc.ActiveView.Id)
+    assert u"Another person is working on this sheet" in press(on("ok_b"), script=SHEET)[0].xaml and len(ALL) == size
+    held.clear()
+    was_, R.seed = R.seed, lambda *a: 1 / 0
+    shown = press(on("ok_b"), script=SHEET)
+    assert u"Nothing was changed" in shown[0].xaml and u"ZeroDivisionError" in told() and len(ALL) == size and not TX["open"]
+    R.seed, Doc.IsWorkshared = was_, False
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
