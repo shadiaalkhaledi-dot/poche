@@ -87,7 +87,7 @@ def main():
         run.say(u"Nothing was changed", u"Poch\u00e9 can't read this sheet.", u"%s" % ex)
         return
     views = [v for v in s[u"views"] if v[u"title"] in paper.old or (v[u"family"], v[u"type"]) in have]
-    one, state = R.seed(doc), W.State([s])
+    one, state = R.seed(doc, None, paper.homes), W.State([s])
     bare = [t for t in paper.bare if t in paper.old or t in paper.loose]
     state.ticked = [v[u"title"] for v in views if v[u"title"] in bare or v[u"title"] not in paper.old and v[u"title"] not in paper.loose]
     if one is None and state.ticked and not D.confirm(
@@ -98,7 +98,11 @@ def main():
     if state.ticked and not run.notes(state):
         return
     matches = P.match(s, P.keys_of(views), P.open_notes(R.keynotes(doc)), run.memory.of(run.model, s))
+    swaps, codes, told = run.codes(s, views, matches)
+    said += told
     plan = P.Placed(s, views, matches, paper)
+    plan.recoded = len(swaps)
+    plan.notes += codes
     if not plan.fits:
         run.say(u"No room on this sheet", u"The details don't fit beside what is there. Make room, or open another sheet.")
         return
@@ -116,10 +120,11 @@ def main():
     if one is None and state.ticked:
         plan.ways, plan.why = {}, [(u"", u"Every note", [R.NO_SEED])]
     else:
-        try:
+        def trial():
             R.try_notes(doc, plan, one)
-            if one is not None:
-                more = on_views(plan, matches, paper, one, bare)
+            return on_views(plan, matches, paper, one, bare) if one is not None else []
+        try:
+            more = R.with_codes(doc, swaps, trial)
         except Exception as ex:
             run.say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
             return
@@ -132,6 +137,7 @@ def main():
     group = DB.TransactionGroup(doc, u"Poch\u00e9: place details")
     group.Start()
     try:
+        R.put_codes(doc, swaps)
         placed = blank = 0
         for sub, spot in more:
             try:
@@ -158,6 +164,8 @@ def main():
     plan.said += made.said
     path = run.report(plan, one)
     lines = [u"New: %s" % x for x in made.views] + [u"Moved: %s" % x for _, x in sorted(plan.old.items())]
+    if swaps:
+        lines.append(u"Codes replaced: %s" % u", ".join(sorted(set(u"%s to %s" % (x.old, x.new) for x in swaps))))
     lines.append(u"Keynotes: %d%s" % (made.tags, u", and %d more came out blank" % made.blank if made.blank else u""))
     if made.said:
         lines += [u""] + made.said

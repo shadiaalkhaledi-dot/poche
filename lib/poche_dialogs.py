@@ -475,7 +475,7 @@ ITEM_STYLE = u"""
 
 
 class _Pick(PocheWindow):
-    def __init__(self, rows, title, multiselect, button, noun, lead_width, preselect, **kw):
+    def __init__(self, rows, title, multiselect, button, noun, lead_width, preselect, no=u"Cancel", **kw):
         self.multi = multiselect
         self.noun = noun
         self.keys, self.texts, items = [], [], []
@@ -512,7 +512,7 @@ class _Pick(PocheWindow):
                    u"".join(items)))
         links = (u'<Button x:Name="all_b" Content="Select all" Style="{StaticResource Link}"/>'
                  u'<Button x:Name="none_b" Content="None" Style="{StaticResource Link}"/>') if multiselect else u""
-        PocheWindow.__init__(self, title, body, [(u"no_b", u"Cancel", u"secondary"), (u"ok_b", button, u"primary")],
+        PocheWindow.__init__(self, title, body, [(u"no_b", no, u"secondary"), (u"ok_b", button, u"primary")],
                              links=links, **kw)
         self.items = list(self.list_lb.Items)
         self.no_b.Click += self._cancel
@@ -592,10 +592,10 @@ class _Pick(PocheWindow):
 
 
 def pick(rows, title, message=None, multiselect=False, button=u"Use", noun=u"items", lead_width=48,
-         preselect=None, eyebrow=u"Print Sets", section="sheets", width=620):
+         preselect=None, eyebrow=u"Print Sets", section="sheets", width=620, no=u"Cancel"):
     """rows: ["text", ...] or [(key, lead, main, trail), ...] (lead/trail may be None).
     Returns key (single), [keys] (multi), or None if closed."""
-    w = _Pick(rows, title, multiselect, button, noun, lead_width, preselect,
+    w = _Pick(rows, title, multiselect, button, noun, lead_width, preselect, no=no,
               message=message, eyebrow=eyebrow, section=section, width=width)
     w.ShowDialog()
     return w.result

@@ -43,6 +43,7 @@ API (Revit API 25.5):
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
   WorksharingUtils.GetCheckoutStatus, CheckoutStatus.OwnedByOtherUser, Element.DesignOption db-u-v.md, db-b-c.md, db-e.md
+  Element.IsValidType / ChangeTypeId, TransactionGroup.Assimilate ........................ db-e.md, db-t.md
 """
 from System.Collections.Generic import List
 from pyrevit import DB
@@ -345,33 +346,51 @@ def _can_copy(doc, t):
     return _type_code(doc, on)
 
 
-def seed(doc, view=None):
+LOOK = {}                                                            # "tag": the tag type that the copies get, when it isn't the seed's own
+
+
+def seed(doc, view=None, homes=()):
     """a real element keynote on a detail item, to copy: from this view if it has one, else from any. None without.
     One whose part has lost its code, because its family was loaded again, still does when there is no other.
     From the whole model it is one with the tag that the project uses most, and then one in a drafting view.
+    homes: ids of the views with our own details. Their tags may come from another project, so they don't count for the most used.
+    When the project's own tag sits on no detail item, another is copied, and the copies get the project's type (LOOK).
     It only reads. A keynote that can't be read is passed over."""
-    spare, used = None, {}
+    spare = None
+    LOOK.clear()
     for where in ([view, None] if view is not None else [None]):
-        tags = _keynotes_in(doc, where)
-        for t in tags:
-            used[t.GetTypeId().ToString()] = used.get(t.GetTypeId().ToString(), 0) + 1
+        tags, used, best = _keynotes_in(doc, where), {}, None
+        for t in [t for t in tags if t.OwnerViewId.ToString() not in homes] or tags:
+            k = t.GetTypeId().ToString()
+            used[k] = used.get(k, 0) + 1
+            if best is None or used[k] > used[best.ToString()]:
+                best = t.GetTypeId()
+
+        def found(t):
+            if where is None and used.get(t.GetTypeId().ToString(), 0) < used[best.ToString()]:
+                LOOK["tag"] = best
+            return t
         drafting = set(v.Id.ToString() for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewDrafting))
-        for t in sorted(tags, key=lambda t: (-used[t.GetTypeId().ToString()], t.OwnerViewId.ToString() not in drafting)):
+        for t in sorted(tags, key=lambda t: (-used.get(t.GetTypeId().ToString(), 0), t.OwnerViewId.ToString() not in drafting)):
             try:
                 code = _can_copy(doc, t)
                 if code is not None and _real(t, code):
-                    return t
+                    return found(t)
             except Exception:
                 continue
             if spare is None and code is not None:
-                spare = t
+                spare = found(t)
     return spare
 
 
 def where(doc, one):
     """the seed in words, for the report."""
     kind = doc.GetElement(one.GetTypeId())
-    return u"%s in %s, %s" % (_shown(one)[0], name_of(doc.GetElement(one.OwnerViewId)), name_of(kind.Family))
+    line = u"%s in %s, %s" % (_shown(one)[0], name_of(doc.GetElement(one.OwnerViewId)), name_of(kind.Family))
+    if LOOK.get("tag") is not None:
+        kind = doc.GetElement(LOOK["tag"])
+        line += u". The copies get the tag this project uses most: %s, %s" % (name_of(kind.Family), name_of(kind))
+    return line
 
 
 def what_is_there(doc, view):
@@ -418,7 +437,78 @@ def _copy(doc, one, view, on):
             doc.Delete(i)
     if [i for i in rest if doc.GetElement(i) is not None] or not tag.IsValidObject:
         raise Exception(u"Revit didn't take the copied detail away.")
+    if LOOK.get("tag") is not None and tag.IsValidType(LOOK["tag"]):
+        tag.ChangeTypeId(LOOK["tag"])
+        doc.Regenerate()
     return tag
+
+
+class Swap(object):
+    """a part's type that holds a code which says something else here. old, new: codes. now: what the old one says in this project,
+    empty when it isn't there. other: how many times the type is used outside our details."""
+    def __init__(self, symbol, part, old, new, now, other):
+        self.symbol, self.part, self.old, self.new, self.now, self.other = symbol, part, old, new, now, other
+
+
+def wrong_codes(doc, s, views, matches, table, ours):
+    """codes from another project on the parts of these details: ([Swap], [in words, where the note has no code here to put instead]).
+    ours: the families of our details. A code whose text is one of our wordings for the note is right. It only reads."""
+    have, says, held, stale = loaded(doc), dict(table), {}, {}
+    for v in views:
+        for n in v[u"notes"]:
+            part, m = tuple(n.get(u"part") or ()), matches.get(n[u"note"])
+            symbol = have.get(part) if part else None
+            old = _code_on(symbol) if symbol is not None else u""
+            if not old or m is None or m.state == P.OFF or m.code == old:
+                continue
+            note, now = s[u"notes"][n[u"note"]], says.get(old, u"")
+            if now and P.plain(now) in [P.plain(x) for x in [m.text, note[u"text"]] + list(note.get(u"also") or [])]:
+                continue
+            if not m.code:
+                stale[part] = u"%s, %s still holds %s, %s. Its note isn't in the keynote file, so there is no code to put instead." % (
+                    part + (old, u"which says %s here" % now if now else u"which isn't in this project"))
+            elif _theirs(doc, symbol):
+                stale[part] = u"%s, %s holds %s instead of %s, and another person is working on it." % (part + (old, m.code))
+            elif part not in held:
+                held[part] = Swap(symbol, part, old, m.code, now, 0)
+    if held:
+        kinds = dict((x.symbol.Id.ToString(), x) for x in held.values())
+        for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
+            swap = kinds.get(e.GetTypeId().ToString())
+            if swap is not None and (not isinstance(e, DB.FamilyInstance) or name_of(_whole(e).Symbol.Family) not in ours):
+                swap.other += 1
+    return [held[k] for k in sorted(held)], [stale[k] for k in sorted(stale) if k not in held]
+
+
+def with_codes(doc, swaps, work, keep=False):
+    """does work() with these codes replaced. Without keep, all of it is taken back after. With keep it is one undo step, or nothing."""
+    if not swaps:
+        return work()
+    group = DB.TransactionGroup(doc, u"Poch\u00e9: keynotes on a detail")
+    group.Start()
+    try:
+        put_codes(doc, swaps)
+        out = work()
+        if keep:
+            group.Assimilate()
+        return out
+    finally:
+        _back(group)
+
+
+def put_codes(doc, swaps):
+    """the new codes on the parts' types, in a step of its own."""
+    if not swaps:
+        return
+    t = DB.Transaction(doc, u"Poch\u00e9: this project's codes on the parts")
+    t.Start()
+    try:
+        for x in swaps:
+            x.symbol.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM).Set(x.new)
+        if t.Commit() != DB.TransactionStatus.Committed:
+            raise Exception(u"Revit didn't keep the new codes.")
+    finally:
+        _back(t)
 
 
 def _on_part(parts, note, code, place):
@@ -626,9 +716,9 @@ def _title(doc, port, left, bottom, wide):
     doc.Regenerate()
 
 
-def _off_sheet(doc, sheet, s):
+def _off_sheet(doc, sheet, s, homes):
     """where the details of a set are, besides this sheet: ({title: (view, detail)} that Poché made and is on no sheet, [in words, on another sheet],
-    titles of both that still need their keynotes, [a line for the report on each view]). One keynote is the one to copy; two or more are someone's choice.
+    titles of both that still need their keynotes, [a line for the report on each view]). homes gets the id of every view that holds one. One keynote is the one to copy; two or more are someone's choice.
     A view that a person made is left as it is: it may hold the keynote to copy, or other work."""
     titles, on = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
     for x in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
@@ -641,6 +731,7 @@ def _off_sheet(doc, sheet, s):
             continue
         title, view = titles[name_of(e.Symbol.Family)], doc.GetElement(e.OwnerViewId)
         home = on.get(view.Id.ToString()) if view is not None else None
+        homes.add(e.OwnerViewId.ToString())
         if view is None or view.IsTemplate or isinstance(view, DB.ViewSheet):
             continue
         seen.append(_about(doc, sheet, view, title, u"found in"))
@@ -673,7 +764,8 @@ class OnSheet(Paper):
         Paper.__init__(self, doc, sheet)
         self.taken, self.old, self.ports, self.start = [], {}, {}, None
         self.cells = self.border = None                              # filled in by poche_details_frame
-        self.loose, self.elsewhere, self.bare, self.seen = _off_sheet(doc, sheet, s)
+        self.homes = set()
+        self.loose, self.elsewhere, self.bare, self.seen = _off_sheet(doc, sheet, s, self.homes)
         titles, found = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
         for x in spots(doc, sheet):
             if x.family in titles:

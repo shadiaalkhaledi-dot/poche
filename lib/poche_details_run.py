@@ -115,6 +115,31 @@ class Run(object):
                 return True
 
 
+    def codes(self, s, views, matches):
+        """parts that hold another project's codes: ([the Swaps a person ticked], [for the preview], [for the report]).
+        Ticked from the start, but not a part that other drawings use too: its keynotes there would change as well."""
+        ours = set(v[u"family"] for x in self.sets for v in x[u"views"])
+        swaps, stale = R.wrong_codes(self.doc, s, views, matches, P.open_notes(R.keynotes(self.doc)), ours)
+        picked, notes, said = [], [], list(stale)
+        if swaps:
+            rows = [(i, u"%s to %s" % (x.old, x.new), u"%s, %s" % x.part,
+                     (u"also used %d time%s outside our details" % (x.other, u"" if x.other == 1 else u"s")) if x.other else None)
+                    for i, x in enumerate(swaps)]
+            other = sum(1 for x in swaps if x.other)
+            got = D.pick(rows, u"Replace these codes?", u"These parts came with another project's codes. Poch\u00e9 puts this project's code on the "
+                         u"ones you tick." + (u" A part that other drawings use too isn't ticked: its keynotes there would change as well." if other else u""),
+                         multiselect=True, button=u"Replace the ticked ones", no=u"Keep them all", lead_width=130,
+                         preselect=[i for i, x in enumerate(swaps) if not x.other], eyebrow=self.name, width=760) or []
+            picked = [x for i, x in enumerate(swaps) if i in got]
+            said += [u"%s, %s: %s to %s, %s. The old one says here: %s. Used outside our details: %d." % (
+                x.part + (x.old, x.new, u"replaced" if x in picked else u"kept", x.now or u"nothing", x.other)) for x in swaps]
+            if len(picked) < len(swaps):
+                notes.append(u"Codes kept that say something else here: %s." % u", ".join(sorted(set(x.old for x in swaps if x not in picked))))
+        if stale:
+            notes.append(u"%d part%s the wrong code, and there is no code to put instead yet. Keynotes on %s read wrong." % (
+                len(stale), u" has" if len(stale) == 1 else u"s have", u"it" if len(stale) == 1 else u"them"))
+        return picked, notes, said
+
     def report(self, plan, one, stopped=None):
         """every reason, in a file: the preview shows only a few. Its path, or None when it can't be written."""
         lines = [u"%s, %s" % (self.name, plan.set[u"name"]),

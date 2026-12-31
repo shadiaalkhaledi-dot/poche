@@ -36,23 +36,26 @@ def main():
     if one is None:
         run.say(u"One keynote by hand first", R.NO_SEED)
         return
+    swaps, notes, told = run.codes(state.set, [view], matches)
+    plan.recoded = len(swaps)
     try:
-        R.place_here(doc, plan, one, spot)
+        R.with_codes(doc, swaps, lambda: R.place_here(doc, plan, one, spot))
     except Exception as ex:
         run.say(u"Nothing was changed", u"Poch\u00e9 can't place keynotes here.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
         return
-    notes = []
+    plan.said += told
     if spot.view.Scale != view[u"scale"] and P.clashes(dict(view, scale=spot.view.Scale)):
         notes.append(u"This view is at 1 : %d. The keynotes are planned for 1 : %d, so some will lie on each other." % (
             spot.view.Scale, view[u"scale"]))
     if not W.preview(plan, None, run.report(plan, one), W.Here(R.name_of(spot.view), notes)):
         return
     try:
-        n = R.place_here(doc, plan, one, spot, True)
+        n = R.with_codes(doc, swaps, lambda: R.place_here(doc, plan, one, spot, True), True)
     except Exception as ex:
         run.say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
         return
     run.done = u"The change is made, but Poch\u00e9 stopped after that. Ctrl+Z takes it back."
+    plan.said += told
     path = run.report(plan, one)
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
     n -= plan.unsure
