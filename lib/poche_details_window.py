@@ -355,6 +355,7 @@ class _Preview(D.PocheWindow):
                      (plan.updated, u"blank box from an earlier run goes", u"blank boxes from earlier runs go"),
                      (plan.again, u"keynote gets its lost code back", u"keynotes get their lost codes back"),
                      (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
+        lines.append((plan.breaks, u"break line, on a cut end", u"break lines, one on each cut end"))
         lines.append((plan.recoded, u"part gets this project's code", u"parts get this project's codes"))
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '

@@ -77,10 +77,15 @@ def loaded(doc):
     return dict(((name_of(s.Family), name_of(s)), s) for s in symbols(doc, DB.BuiltInCategory.OST_DetailComponents))
 
 
+def is_break(family):
+    """does a family's name read as a break line?"""
+    return u"break" in family.lower() and u"breaker" not in family.lower()
+
+
 def break_lines(doc):
     """[(FamilySymbol, how many times it is placed)] of the loaded detail items that read as a break line, the most used first."""
     mine = dict((s.Id.ToString(), [s, 0]) for (f, t), s in loaded(doc).items()
-                if u"break" in f.lower() and u"breaker" not in f.lower())
+                if is_break(f))
     if mine:
         for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
             k = e.GetTypeId().ToString()

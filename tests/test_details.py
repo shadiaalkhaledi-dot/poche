@@ -164,6 +164,8 @@ if len(sys.argv) > 1:
     assert P.faults(real) == [], P.faults(real)
     print("%s PASSED: %d details, %d notes" % (real[u"name"], len(real[u"views"]), len(P.keys_of(real[u"views"]))))
     SET = real
+for v in SET[u"views"]:
+    v.pop(u"cuts", None)                                          # their own test, and one below
 if sys.version_info[0] == 2:                                                # IronPython: no stand-in windows there
     shutil.rmtree(home, ignore_errors=True)
     print("PASSED")
@@ -314,6 +316,7 @@ class Inst(Element):
         for e in self.subs:
             e.SuperComponent = self
     def GetTypeId(self): return self.Symbol.Id
+    def get_BoundingBox(self, view): return None
     def GetSubComponentIds(self): return [e.Id for e in self.subs]
 
 
@@ -1157,6 +1160,35 @@ try:
     next(k for k in made(FamilySymbol) if k.Family.Name == last_).Family.Name = last_[:-1]
     shown = press(on("no_b"), on("back_b"), script=SHEET)
     assert u"Poché looks for the family %s. This project has %s." % (last_, last_[:-1]) in D_plain(shown[1].xaml)
+    # break lines: which one is asked when none is placed, all of it is one step, and the choice is kept
+    sheet, view, _ = placed()
+    x0_, x1_, y0_, y1_ = FIRST[u"box"]
+    for side_, at_, a_, b_ in ((u"T", y1_, x0_, x1_), (u"B", y0_, x0_, x1_), (u"L", x0_, y0_, y1_), (u"R", x1_, y0_, y1_)):
+        FIRST[u"cuts"] = [{u"side": side_, u"at": at_, u"from": a_, u"to": b_}]
+        if not P.covered(FIRST):
+            break
+    assert P.faults(SET) == [], P.faults(SET)
+    Doc.ActiveView = sheet
+    P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
+    import poche_details_breaks as B
+    got_, old_, DB.FilledRegion = [], B.place, type("Region", (Element,), {})
+    B.place = lambda doc, views, s, pick, side, said: got_.append((pick, len(views))) or 1
+    shown = press(on("go_b"), on("opt_0"), on("make_b"), on("ok_b"), script=SHEET)
+    assert u"Cut ends that need one: 1." in shown[1].xaml and u"break line, on a cut end" in shown[2].xaml and u"Break lines: 1 of 1" in shown[-1].xaml
+    assert got_ == [(B.DRAWN, len(SET[u"views"]))]
+    with io.open(os.path.join(work, u"details", u"break lines.json"), encoding="utf-8") as f:
+        assert list(json.load(f).values()) == [B.DRAWN]
+    sheet, view, _ = placed()
+    Doc.ActiveView = sheet
+    TX["open"], kind_ = True, FamilySymbol(Family(u"Office Break", True), u"A", "OST_DetailComponents")
+    kind_.IsActive = True
+    Inst(XYZ(0, 0, 0), kind_, view)
+    TX["open"] = False
+    press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)                     # a person placed one: that is the one, nothing is asked
+    assert got_[-1][0] is kind_
+    B.place = old_
+    del SET[u"views"][0][u"cuts"]
+    P.write_json(os.path.join(work, u"Downloads", u"Poche details sample.json"), SET)
     # no keynote to copy: that is said first, and stopping there changes nothing
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))

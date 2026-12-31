@@ -170,13 +170,20 @@ def clashes(view, wide=TAG, high=ROW):
 class Break(object):
     """one break line: the side of the drawing that is cut, the middle of the line, how far to turn it (degrees, counted from one
     that hides what is above it), its length, and how deep it hides. All in the family's mm."""
-    def __init__(self, side, at, wide, deep):
+    def __init__(self, side, at, wide, deep, cut, span):
+        self.cut, self.span = cut, span                              # where the drawing ends, and from where to where
         self.side, self.at, self.turn, self.wide, self.deep = side, at, TURNS[side], wide, deep
 
     def hides(self):
         """(left, right, bottom, top) of what it covers."""
         (x, y), w, d = self.at, self.wide / 2.0, self.deep
         return {u"T": (x - w, x + w, y, y + d), u"B": (x - w, x + w, y - d, y), u"L": (x - d, x, y - w, y + w), u"R": (x, x + d, y - w, y + w)}[self.side]
+
+
+    def done_by(self, box, near):
+        """does something with this box (left, right, bottom, top) hide the whole end already? near: mm that it may be short."""
+        along, out = (box[:2], box[2:]) if self.side in (u"T", u"B") else (box[2:], box[:2])
+        return along[0] <= self.span[0] + near and along[1] >= self.span[1] - near and out[0] <= self.cut + near and out[1] >= self.cut - near
 
 
 def breaks(view):
@@ -186,7 +193,8 @@ def breaks(view):
     for c in view.get(u"cuts") or []:
         side, a, b = c[u"side"], float(c[u"from"]), float(c[u"to"])
         inside, middle = c[u"at"] - (CUT_IN if side in (u"T", u"R") else -CUT_IN) * s, (a + b) / 2
-        out.append(Break(side, (middle, inside) if side in (u"T", u"B") else (inside, middle), abs(b - a) + 2 * CUT_OVER * s, CUT_DEEP * s))
+        out.append(Break(side, (middle, inside) if side in (u"T", u"B") else (inside, middle), abs(b - a) + 2 * CUT_OVER * s, CUT_DEEP * s,
+                         c[u"at"], (min(a, b), max(a, b))))
     return out
 
 
@@ -579,6 +587,7 @@ class Plan(object):
         self.views, self.ways, self.why, self.there = list(views), None, [], 0
         self.again = 0                                       # keynotes whose part gets its lost code back
         self.absent = []                                     # details whose family isn't found, in words
+        self.breaks = 0                                      # cut ends that get a break line
         self.recoded = 0                                     # parts whose code from another project is replaced
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
         self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say
