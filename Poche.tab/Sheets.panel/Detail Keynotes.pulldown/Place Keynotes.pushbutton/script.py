@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Sheets > Detail Keynotes > Place Keynotes. Element keynotes on the detail in the open view: no new view and no new sheet.
+"""Sheets > Detail Keynotes > Place Keynotes. Keynotes on the detail in the open view: no new view and no new sheet.
 
 First a trial that is taken back, so the preview says what holds and why the rest is left out. Then one transaction.
 """
 __title__ = "Place Keynotes"
-__doc__ = (u"Step 2. Puts an element keynote on each part of the detail in the open view, with its line. It shows a preview "
+__doc__ = (u"Step 2. Puts a keynote on each part of the detail in the open view, with its line and the part's code. It shows a preview "
            u"first, and says which parts aren't shared yet.\n\n"
-           u"Use when: Check Notes is done.\n"
+           u"Use when: Check Notes is done, or a part's code has changed.\n"
            u"Changes in the model: adds keynotes to the open view and gives each part's type its keynote. One undo step.")
 
 from pyrevit import revit
@@ -36,19 +36,10 @@ def main():
     if kind is None:
         run.say(u"Load a keynote tag first", u"This model has no keynote tag.")
         return
-    before = R.what_is_there(doc, spot.view)
     try:
         R.place_here(doc, plan, kind, spot)
-        refused, plan.said = plan.said, before + plan.said
     except Exception as ex:
         run.say(u"Nothing was changed", u"Poch\u00e9 can't place keynotes here.", u"%s\n%s" % (ex, run.report(plan, kind, ex) or u""))
-        return
-    if refused and not plan.ways and R.seed(doc, spot.view) is None:
-        path = run.report(plan, kind)
-        run.say(u"Place one keynote by hand first",
-                u"Revit doesn't let a tool make an element keynote from nothing. Poch\u00e9 copies one that you placed.",
-                u"1. Annotate > Keynote > Element Keynote.\n2. Click any part of this detail in the open view, and place it.\n"
-                u"3. Pick its code if Revit asks.\n4. Press Place Keynotes again.\n\nThe report: %s" % path)
         return
     notes = []
     if spot.view.Scale != view[u"scale"] and P.clashes(dict(view, scale=spot.view.Scale)):
@@ -63,9 +54,10 @@ def main():
         return
     path = run.report(plan, kind)
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
-    n -= plan.unsure
-    run.say(u"%d keynote%s placed" % (n, u"" if n == 1 else u"s"),
-            u"%d more came out blank. Ctrl+Z takes them all back." % plan.unsure if plan.unsure else u"Ctrl+Z takes them back.",
+    title = u"%d keynote%s placed" % (n, u"" if n == 1 else u"s")
+    if plan.updated:
+        title += u", %d brought up to date" % plan.updated
+    run.say(title, u"%d of them came out blank. Ctrl+Z takes it all back." % plan.unsure if plan.unsure else u"Ctrl+Z takes it all back.",
             u"\n".join(([u"%d of them on a keynote point" % points] if points else []) +
                        ([u"Left out:"] + W.left_out(plan) if plan.why else []) + [u"The report: %s" % path] * bool(path)) or None)
 
