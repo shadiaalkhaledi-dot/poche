@@ -28,6 +28,7 @@ FORMAT = u"poche-details/1"
 LEAD, STUB, TAG, ROW = 8.0, 4.0, 12.0, 4.5      # paper mm: leader past the drawing, to the note, a note's width, notes apart
 GAP, EDGE, TITLE, STRIP = 8.0, 12.0, 14.0, 0.2  # between views, at the sheet's edge, a view's title, share kept for the title block
 PAD, SPACE = 6.0, 15.0                          # inside a title block's cell; between details without cells
+HEAD, OVER, OFF_LINE = 22.0, 0.25, 5.0          # in a cell: height kept for the title, how far the last column may run over, a leader from a box line
 LIST_WIDTH, LIST_ROW = 80.0, 7.0                # the keynote list
 SIDES = (u"L", u"R", u"TL", u"TR", u"BL", u"BR")
 FOUND, MISSING, OFF = u"found", u"missing", u"off"
@@ -386,51 +387,114 @@ def extent(view):
     return x0 / s - l, y0 / s - b - TITLE, x1 / s + r, y1 / s + t
 
 
-def arrange(pieces, list_size, sheet, taken, cells=None, start=None, border=None):
-    """details in columns of two, in the order of the detail file, each column lined up on its drawings' left edge, and the
-    keynote list to the right, all tops level. In the title block's cells when they are known, else with even gaps.
-    pieces: [(extent, left edge of the drawing from the origin) or None]. start: (left, top) to try first.
-    border: the drawing area, for a title block without cells.
-    Returns ([origin or None], (left, top) of the list or None, [the room (left, bottom, right, top) of each or None],
-    whether it is in the cells), or
-    None when there is no room."""
-    columns = [[i for i in (n, n + 1) if i < len(pieces) and pieces[i]] for n in range(0, len(pieces), 2)]
-    columns = [c for c in columns if c]
-    if cells:
-        left, top, wide, high, nx, ny = cells
-        area = (left, top - ny * high, left + nx * wide, top)
-        starts = [(left + c * wide, top - r * high) for r in range(ny) for c in range(nx)]
-    else:
-        area = (EDGE, EDGE, sheet[0] * (1 - STRIP), sheet[1] - EDGE)
-        if border:
-            area = (border[0] + PAD, border[1] + PAD, border[2] - PAD, border[3] - PAD)
-            start = start if start and start[0] >= area[0] and start[1] <= area[3] else None
-        starts = ([start] if start else []) + [(x, y) for y in sorted(set([area[3]] + [t[1] - SPACE for t in taken]), reverse=True)
-                                               for x in sorted(set([area[0]] + [t[2] + SPACE for t in taken]))]
+def _clear(boxes, area, taken):
+    return all(b[0] >= area[0] - 0.1 and b[1] >= area[1] - 0.1 and b[2] <= area[2] + 0.1 and b[3] <= area[3] + 0.1 and
+               not any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken) for b in boxes)
 
-    def step(size, cell):
-        return math.ceil((size + 2 * PAD - 0.01) / cell) * cell if cells else size + SPACE
-    pad = PAD if cells else 0.0
+
+def middle(room, wide):
+    """the left of something this wide, centred in its room. What is wider starts inside the left line and runs over the right."""
+    return room[0] + max(PAD, (room[2] - room[0] - wide) / 2.0)
+
+
+def aside(leaders, lines, least):
+    """how far to move sideways, as little as it takes, so that no upright leader lies on or beside a box line. least: the
+    furthest to the left (0 or less). 0 when nothing near helps."""
+    for n in range(0, 41):
+        for d in (-n * 0.5, n * 0.5):
+            if d >= least and all(abs(x + d - line) >= OFF_LINE for x in leaders for line in lines):
+                return d
+    return 0.0
+
+
+def upright(view):
+    """x of each note's upright leader, in paper mm from the family's own origin."""
+    return [n[u"at"][0] / float(view[u"scale"]) for n in view[u"notes"] if n[u"side"] not in (u"L", u"R")]
+
+
+def level(room):
+    """the height of a drawing's middle in its room: above the title, which always sits at the bottom."""
+    return (room[1] + HEAD + room[3] - PAD) / 2.0
+
+
+def arrange(pieces, sheet, taken, cells=None, start=None, border=None):
+    """details in columns of two, in the order of the detail file.
+    In the title block's cells when they are known: each drawing with its keynotes centred, its title at the bottom of its
+    room. The next detail shares the box when both fit above each other at the same scale. Drawings of one scale in a column
+    stay lined up and are centred as one. The last column may run over its right line by OVER of a box.
+    Else with even gaps, lined up on the drawings' left edge, tops level.
+    pieces: [(extent, left edge of the drawing from the origin, scale) or None]. start: (left, top) to try first.
+    border: the drawing area, for a title block without cells.
+    Returns ([origin or None], [the room (left, bottom, right, top) of each or None], [[what is centred as one]] or None
+    without cells), or None when there is no room."""
+    got = _in_cells(pieces, taken, cells) if cells else None
+    if got:
+        return got
+    columns = [[i for i in (n, n + 1) if i < len(pieces) and pieces[i]] for n in range(0, len(pieces), 2)]
+    area = (EDGE, EDGE, sheet[0] * (1 - STRIP), sheet[1] - EDGE)
+    if border:
+        area = (border[0] + PAD, border[1] + PAD, border[2] - PAD, border[3] - PAD)
+        start = start if start and start[0] >= area[0] and start[1] <= area[3] else None
+    starts = ([start] if start else []) + [(x, y) for y in sorted(set([area[3]] + [t[1] - SPACE for t in taken]), reverse=True)
+                                           for x in sorted(set([area[0]] + [t[2] + SPACE for t in taken]))]
     for x, y in starts:
-        origins, rooms, boxes, at = [None] * len(pieces), [None] * len(pieces), [], x
-        for column in columns:
+        origins, boxes, at = [None] * len(pieces), [], x
+        for column in [c for c in columns if c]:
             first = min(pieces[i][0][0] - pieces[i][1] for i in column)
             width, low = max(pieces[i][0][2] - pieces[i][1] for i in column) - first, y
             for i in column:
-                e, edge = pieces[i]
-                origins[i] = (at + pad - first - edge, low - pad - e[3])
+                e, edge = pieces[i][:2]
+                origins[i] = (at - first - edge, low - e[3])
                 boxes.append((origins[i][0] + e[0], origins[i][1] + e[1], origins[i][0] + e[2], origins[i][1] + e[3]))
-                down = step(e[3] - e[1], cells[3] if cells else 0)
-                rooms[i] = (at, low - down, at + step(width, cells[2]), low) if cells else area
-                low -= down
-            at += step(width, cells[2] if cells else 0)
-        spot = (at + pad, y - pad) if list_size else None
-        if spot:
-            boxes.append((spot[0], spot[1] - list_size[1], spot[0] + list_size[0], spot[1]))
-        if all(b[0] >= area[0] - 0.1 and b[1] >= area[1] - 0.1 and b[2] <= area[2] + 0.1 and b[3] <= area[3] + 0.1 and
-               not any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken) for b in boxes):
-            return origins, spot, rooms, bool(cells)
-    return arrange(pieces, list_size, sheet, taken, None, start, border) if cells else None
+                low -= e[3] - e[1] + SPACE
+            at += width + SPACE
+        if _clear(boxes, area, taken):
+            return origins, [area if p else None for p in pieces], None
+    return None
+
+
+def _in_cells(pieces, taken, cells):
+    left, top, wide, high, nx, ny = cells
+    area = (left, top - ny * high, left + nx * wide, top)
+
+    def tall(i):
+        e = pieces[i][0]
+        return e[3] - e[1] - TITLE + HEAD + PAD
+    groups = []                                                      # what shares a box
+    for i, p in enumerate(pieces):
+        g = groups[-1] if groups else []
+        if p and g and all(pieces[k] and pieces[k][2] == p[2] for k in g) and sum(tall(k) for k in g + [i]) <= high:
+            g.append(i)
+        else:
+            groups.append([i])
+    columns = [[[i for i in g if pieces[i]] for g in groups[n:n + 2]] for n in range(0, len(groups), 2)]
+    columns = [c for c in [[g for g in c if g] for c in columns] if c]
+    for x, y in [(left + c * wide, top - r * high) for r in range(ny) for c in range(nx)]:
+        origins, rooms, boxes, units, at = [None] * len(pieces), [None] * len(pieces), [], [], x
+        for column in columns:
+            mine = [[i for g in column for i in g if pieces[i][2] == s] for s in sorted(set(pieces[i][2] for g in column for i in g))]
+            sides = [(min(pieces[i][0][0] - pieces[i][1] for i in u), max(pieces[i][0][2] - pieces[i][1] for i in u)) for u in mine]
+            over = OVER * wide if column is columns[-1] else 0.0
+            across = max(1, math.ceil((max(b - a for a, b in sides) + 2 * PAD - over - 0.01) / wide)) * wide
+            low = y
+            for g in column:
+                total = sum(tall(i) for i in g)
+                down = math.ceil((total - 0.01) / high) * high
+                for i in g:
+                    h = tall(i) + (down - total) / len(g)
+                    rooms[i] = (at, low - h, at + across, low)
+                    low -= h
+            for u, (a, b) in zip(mine, sides):
+                for i in u:
+                    e, edge, _ = pieces[i]
+                    origins[i] = (middle(rooms[i], b - a) - a - edge, level(rooms[i]) - (e[1] + TITLE + e[3]) / 2.0)
+                    r = rooms[i]
+                    boxes.append((r[0] + PAD, r[1] + PAD, max(r[2] - PAD, origins[i][0] + e[2]), r[3] - PAD))
+            units += mine
+            at += across
+        if _clear(boxes, area, taken):
+            return origins, rooms, units
+    return None
 
 
 def page(view):
@@ -508,15 +572,16 @@ class Placed(Plan):
             e = here.old[v[u"title"]][0] if v[u"title"] in here.old else extent(v)
             if v[u"title"] in here.bare:                     # its keynotes are still to come, so it will grow
                 e = tuple(f(p, q) for f, p, q in zip((min, min, max, max), e, extent(v)))
-            pieces[order.index(v[u"title"])] = (e, v[u"box"][0] / float(v[u"scale"]))
-        got = arrange(pieces, None, here.size, self.taken, here.cells, here.start, here.border)
+            pieces[order.index(v[u"title"])] = (e, v[u"box"][0] / float(v[u"scale"]), v[u"scale"])
+        got = arrange(pieces, here.size, self.taken, here.cells, here.start, here.border)
         self.fits = got is not None
         if not self.fits:
             return
-        for title, at, room in zip(order, got[0], got[2]):
+        for title, at, room in zip(order, got[0], got[1]):
             if at:
                 self.origins[where[title]], self.rooms[where[title]] = at, room
-        self.in_cells = got[3]
+        self.in_cells = got[2] is not None
+        self.units = [[where[order[i]] for i in u] for u in got[2] or []]    # what is centred as one
         self.spots = []
         for i, v in enumerate(views):
             (x, y), e = self.origins[i], extent(v)
