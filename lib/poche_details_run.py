@@ -1,0 +1,107 @@
+# -*- coding: utf-8 -*-
+"""What the Detail Starter and the two Detail Keynotes buttons share: the detail files, checking the notes, the report, and
+finding the detail in the open view. Revit API: see lib/poche_details_revit.py.
+"""
+import os
+
+import poche_details as P
+import poche_details_revit as R
+import poche_details_window as W
+import poche_dialogs as D
+import poche_keynotes_add as A
+from poche_sheetcheck_revit import model_key, model_path
+
+
+class Run(object):
+    def __init__(self, doc, exchange, name=W.EYE):
+        self.doc, self.exchange, self.name = doc, exchange, name
+        self.home, self.sets = os.path.join(exchange, u"details"), []
+        self.memory = P.Memory(os.path.join(self.home, u"words", u"words.json"))
+
+    def say(self, title, message, detail=None):
+        D.notice(title, message, detail=detail, eyebrow=self.name)
+
+    def ready(self):
+        """a project is open and there is a detail file. Otherwise it says what is missing."""
+        if self.doc is None or self.doc.IsFamilyDocument:
+            self.say(u"Open a project first", u"Details go on a project's sheet, not in a family.")
+            return False
+        self.model = model_key(model_path(self.doc))
+        self.sets, bad = P.read_sets([(self.home, u""), (os.path.join(os.path.expanduser(u"~"), u"Downloads"), u"Poche details ")])
+        if not self.sets:
+            self.say(u"No details yet", u"Put a detail file (Poche details ... .json) in Downloads, then try again.",
+                     u"\n".join(u"%s: %s" % b for b in bad) or None)
+        return bool(self.sets)
+
+    def here(self, view, picked):
+        """(Spot, State with only that detail) in the open view or sheet. picked: ids of what is selected. None when there is none."""
+        known, spots = {}, R.spots(self.doc, view)
+        for s in self.sets:
+            for v in s[u"views"]:
+                known.setdefault(v[u"family"], (s, v))
+        mine = [x for x in spots if x.family in known]
+        if not mine:
+            seen = sorted(set(x.family for x in spots))
+            self.say(u"No detail Poch\u00e9 knows is in this view",
+                     u"Open the view or the sheet that holds the detail. A detail also needs its own detail file.",
+                     u"In this view: %s" % (u", ".join(seen) if seen else u"no detail families"))
+            return None
+        chosen = [x for x in mine if x.detail.Id.ToString() in picked] or mine
+        spot = chosen[0]
+        if len(chosen) > 1:
+            i = D.choose(u"Which detail?", [(u"%d" % n, known[x.family][1][u"title"], u"%s, %s" % (R.name_of(x.view), x.family))
+                                            for n, x in enumerate(chosen)], eyebrow=self.name)
+            if i is None:
+                return None
+            spot = chosen[int(i)]
+        s, v = known[spot.family]
+        state = W.State([s])
+        state.ticked = [v[u"title"]]
+        return spot, state
+
+    def notes(self, state, alone=False):
+        """what the notes say, until each has a code or is left out on purpose. False when the window was closed.
+        alone: nothing is drawn after this."""
+        doc, memory, model = self.doc, self.memory, self.model
+        keys = P.keys_of(state.views())
+        while True:
+            table = P.open_notes(R.keynotes(doc))
+            state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
+            state.words = {}
+            what = W.words(state, table, alone)
+            memory.keep(model, state.set, state.words)
+            if what in (None, W.BACK):
+                return False
+            state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
+            if what == W.GO:
+                return True
+            codes = A.add(doc, os.path.join(self.exchange, u"keynotes"), P.to_add(state.set, state.matches))
+            if codes is None:                                            # its window has said why
+                continue
+            # the words may have been changed there too: what the file says now is what the detail says
+            now = dict(P.open_notes(R.keynotes(doc)))
+            by_words = dict((P.plain(t), now[c]) for t, c in codes.items() if c in now)
+            memory.keep(model, state.set, dict((k, by_words[P.plain(m.text)]) for k, m in state.matches.items()
+                                               if m.state == P.MISSING and P.plain(m.text) in by_words))
+            state.matches = P.match(state.set, keys, P.open_notes(R.keynotes(doc)), memory.of(model, state.set))
+            if not any(m.state == P.MISSING for m in state.matches.values()):
+                return True
+
+
+    def report(self, plan, kind, stopped=None):
+        """every reason, in a file: the preview shows only a few. Its path, or None when it can't be written."""
+        path = os.path.join(self.home, u"report", u"last run.txt")
+        lines = [u"%s, %s" % (self.name, plan.set[u"name"]),
+                 u"Keynote tag: %s" % (u"%s, %s" % (R.name_of(kind.Family), R.name_of(kind)) if kind is not None else u"none"),
+                 u"Details: %s" % u", ".join(v[u"title"] for v in plan.views)]
+        if stopped:
+            lines += [u"Revit stopped it: %s" % stopped]
+        ways = plan.ways or {}
+        lines += [u"Keynotes on a part: %d, on a keynote point: %d, left out: %d" % (
+            sum(1 for w in ways.values() if w == R.PART), sum(1 for w in ways.values() if w == R.POINT), len(plan.why))]
+        lines += [u"%s, %s: %s" % (title, text, u" ".join(said)) for title, text, said in plan.why]
+        try:
+            P.write_text(path, u"\n".join(lines))
+            return path
+        except (IOError, OSError):
+            return None

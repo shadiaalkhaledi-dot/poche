@@ -21,6 +21,7 @@ SOURCES = [
 TOOLS = [
     (u"Print Sets · Survey", u"ViewSheetSet, ViewSheet, Parameter, FilteredElementCollector", u"db-u-v.md, db-g-i.md, db-e.md, db-f.md"),
     (u"Print Sets · Apply Plan (next)", u"ViewSheetSetting.Rename, PrintManager.PrintRange = Select", u"db-u-v.md, db-n-p.md, SDK ViewPrinter/PrintMgr.cs, help: PrintManager Class example"),
+    (u"Detail Keynotes", u"IndependentTag, FamilyInstance.GetSubComponentIds, Instance.GetTransform, KeynoteTable", u"db-g-i.md, db-f.md, db-j-l.md, db-t.md"),
     (u"Detail Starter", u"ViewDrafting, Viewport, FamilyInstance.GetSubComponentIds, IndependentTag, ViewSchedule.CreateKeynoteLegend, ScheduleSheetInstance", u"db-u-v.md, db-f.md, db-g-i.md, db-s.md, db-b-c.md"),
     (u"Issue Check", u"Revision, RevisionCloud.GetSheetIds, IndependentTag.GetTaggedLocalElementIds, ViewSheet.GetAllViewports, Viewport", u"RevitAPI.xml 2025.4, 29 Dec 2026"),
     (u"Keynotes", u"KeynoteTable, KeyBasedTreeEntryTable.Reload and LoadFrom, ExternalFileReference, IndependentTag, Material, Viewport, UIDocument.ShowElements", u"db-j-l.md, db-e.md, db-m.md, db-b-c.md, db-g-i.md, db-u-v.md"),

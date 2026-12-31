@@ -1,0 +1,5 @@
+title: Detail Keynotes
+tooltip: "Keynotes for a detail that is on your sheet already: check what its notes say first, then place them."
+layout:
+  - Check Notes
+  - Place Keynotes
