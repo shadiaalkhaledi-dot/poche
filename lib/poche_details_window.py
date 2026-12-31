@@ -3,7 +3,7 @@
 before anything is made. They only show and pick. None of them touches the model or writes a file.
 
     pick(state)                 -> LOOK | GO | SET | None     what was ticked is in the state
-    words(state, table, alone)  -> ADD | GO | BACK | None     what the notes say now is in state.words
+    words(state, table, alone)  -> ADD | GO | BACK | None     what the notes say now is in state.words, which are wanted in state.ticks
     preview(plan, sheet number) -> True to make it; with here, the keynotes of a detail that is placed already
 """
 import poche_dialogs as D
@@ -105,7 +105,7 @@ class State(object):
     """what the window shows, and what was picked in it. The button fills in the first part."""
     def __init__(self, sets):
         self.sets, self.set, self.ticked, self.sheet, self.search = sets, sets[0], None, None, u""
-        self.sheets, self.stops, self.matches, self.words = [], {}, {}, {}
+        self.sheets, self.stops, self.matches, self.words, self.ticks = [], {}, {}, {}, {}
 
     def open(self, s):
         self.set, self.ticked = s, None
@@ -226,6 +226,17 @@ def pick(state):
 
 
 # ---- what the notes say ------------------------------------------------------------------------
+TICK = (u'<Style x:Key="Tick" TargetType="CheckBox"><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value>'
+        u'<ControlTemplate TargetType="CheckBox"><Border Background="Transparent" Padding="0,10,14,10"><Border x:Name="box" Width="17" Height="17" '
+        u'CornerRadius="4" BorderThickness="1" BorderBrush="#C9C2B6" Background="#FFFFFF"><Path x:Name="tick" Data="M3,7.5 L6.2,10.7 L12,4.5" '
+        u'Stroke="#FFFFFF" StrokeThickness="1.8" Visibility="Collapsed"/></Border></Border><ControlTemplate.Triggers>'
+        u'<Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/></Trigger>'
+        u'<Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/></Trigger>'
+        u'<Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="@ACCENT@"/>'
+        u'<Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/>'
+        u'</Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>')
+
+
 class _Words(D.PocheWindow):
     def __init__(self, state, table, alone):
         self.state, self.table, self.keys = state, table, P.keys_of(state.views())
@@ -238,29 +249,31 @@ class _Words(D.PocheWindow):
         for i, k in enumerate(self.keys):
             links = u""
             near = [(u"Use %s: %s" % x, x[1]) for x in state.matches[k].near]
-            if state.matches[k].state == P.OFF:
-                near = [(u"Put it back: %s" % P.words_of(state.set, k), P.words_of(state.set, k))]
             for say, text in near:
                 links += (u'<Button x:Name="o%d_b" Content="%s" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="2,4,0,0"/>'
                           % (len(self.offers), D.esc(say)))
                 self.offers.append((i, text))
             rows.append(
-                u'<Grid Margin="0,0,8,12"><Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/>'
-                u'<ColumnDefinition Width="190"/></Grid.ColumnDefinitions><TextBlock x:Name="c%d_t" Margin="0,9,0,0"/><StackPanel Grid.Column="1">'
-                u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="2" Text="%s" Foreground="#5D6168" FontSize="12" '
-                u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, links, D.esc(u", ".join(where[k]))))
+                u'<Grid Margin="0,0,8,12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/>'
+                u'<ColumnDefinition Width="190"/></Grid.ColumnDefinitions><CheckBox x:Name="k%d_cb" Style="{StaticResource Tick}" VerticalAlignment="Top" '
+                u'ToolTip="Untick to leave this note off"/><TextBlock x:Name="c%d_t" Grid.Column="1" Margin="0,9,0,0"/><StackPanel Grid.Column="2">'
+                u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="3" Text="%s" Foreground="#5D6168" FontSize="12" '
+                u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, i, links, D.esc(u", ".join(where[k]))))
         body = (u'<ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
-                u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>' % u"".join(rows))
+                u'BasedOn="{StaticResource Thin}"/>%s</ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>'
+                % (TICK.replace(u"@ACCENT@", D.ui.MATERIALS["sheets"]), u"".join(rows)))
         D.PocheWindow.__init__(self, u"What will the notes say?", body,
                                [(u"back_b", u"Close" if alone else u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
                                 (u"go_b", u"Show preview", u"primary")],
-                               message=u"Change any words here. A note that says the same as one in this project gets its code. "
-                                       u"Clear a note to leave it off.",
+                               message=u"Untick the notes you don't want, and change any words. A note that says the same as one in "
+                                       u"this project gets its code.",
                                eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file. You see where each one goes before it is saved."
                                if alone else u"New notes go in this project's keynote file first, then on the drawing.")
         self.boxes = [getattr(self, "w%d_tb" % i) for i in range(len(self.keys))]
-        for box, k in zip(self.boxes, self.keys):
-            box.Text = state.matches[k].text
+        self.ticks = [getattr(self, "k%d_cb" % i) for i in range(len(self.keys))]
+        for box, tick, k in zip(self.boxes, self.ticks, self.keys):
+            box.Text, tick.IsChecked = state.matches[k].text, state.matches[k].state != P.OFF
+            tick.Click += self._look
             box.TextChanged += self._look
         for n, (i, text) in enumerate(self.offers):
             getattr(self, "o%d_b" % n).Click += lambda a, b, i=i, text=text: self._use(i, text)
@@ -270,14 +283,17 @@ class _Words(D.PocheWindow):
         self._look()
 
     def _use(self, i, text):
-        self.boxes[i].Text = text
+        self.boxes[i].Text, self.ticks[i].IsChecked = text, True
+        self._look()
 
     def _look(self, sender=None, args=None):
         """the code of each note as it reads now, and what the button will do."""
         from System.Windows import Visibility
         new = set()
         for i, box in enumerate(self.boxes):
-            code, words = P.code_for(box.Text, self.table), P.plain(box.Text)
+            wanted = self.ticks[i].IsChecked == True                 # noqa: E712   (a .NET value that can also be empty)
+            code, words = (P.code_for(box.Text, self.table), P.plain(box.Text)) if wanted else (None, u"")
+            box.Opacity = 1.0 if wanted else 0.45
             getattr(self, "c%d_t" % i).Text = code or (u"New" if words else u"Left off")
             if words and not code:
                 new.add(words)
@@ -287,6 +303,8 @@ class _Words(D.PocheWindow):
 
     def _leave(self, what):
         self.state.words = dict((k, box.Text) for k, box in zip(self.keys, self.boxes))
+        self.state.ticks = dict((k, tick.IsChecked == True and bool(P.plain(box.Text)))      # noqa: E712
+                                for k, tick, box in zip(self.keys, self.ticks, self.boxes))
         self.done(what)
 
     def accept(self):

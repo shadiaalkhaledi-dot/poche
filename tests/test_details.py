@@ -553,7 +553,7 @@ try:
     # its window is closed: back to the words, which are kept
     ADD["says"] = lambda notes: None
     shown = press(show(u"A-801"), write, lambda w: (T.click(w.back_b)), esc)
-    assert shown[2].w1_tb.Text == u"MY OWN WORDS" and shown[2].w2_tb.Text == u"" and TX["done"] == 0
+    assert shown[2].w1_tb.Text == u"MY OWN WORDS" and shown[2].k2_cb.IsChecked is False and shown[2].c2_t.Text == u"Left off" and TX["done"] == 0
     home_, sent = ADD["calls"][-1]
     assert home_ == os.path.join(work, u"keynotes") and len(sent) == len(keys) - 2 and u"MY OWN WORDS" in [x[u"text"] for x in sent]
 
@@ -564,11 +564,11 @@ try:
     ADD["says"] = add
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
     cleared = [x for _, x in want if x[u"note"] == keys[2]]
-    assert u"Put it back: " in shown[1].xaml
+    assert shown[1].k2_cb.IsChecked is False and shown[1].w2_tb.Text == SET[u"notes"][keys[2]][u"text"]      # cleared: unticked, its words back
     assert len(made(Tag)) == len(want) - len(cleared) and u"left out" not in shown[2].xaml, shown[2].xaml[-2500:]
     with io.open(os.path.join(work, u"details", u"words", u"words.json"), encoding="utf-8") as f:
         kept = list(json.load(f).values())[0][SET[u"id"]]
-    assert kept == {keys[0]: first + u", TYPICAL", keys[1]: u"REWORDED", keys[2]: u""}, kept
+    assert kept == {keys[0]: first + u", TYPICAL", keys[1]: u"REWORDED", P.UNTICKED: [keys[2]]}, kept
 
     # only some come back: it asks again, and goes on without the others
     os.remove(os.path.join(work, u"details", u"words", u"words.json"))
@@ -618,6 +618,26 @@ try:
     shown = press(on("go_b"), on("ok_b"), script=CHECK)                          # again: nothing new to add
     assert shown[0].go_b.Content == u"Done" and len(shown) == 2
     press(esc, script=CHECK)
+
+    # an unticked note keeps its words, isn't added, and isn't placed. Ticked again, it comes back
+    def untick(w):
+        w.w0_tb.Text, w.k0_cb.IsChecked = u"NOT THIS ONE", False
+        T.click(w.k0_cb)
+        assert w.c0_t.Text == u"Left off" and w.go_b.Content == u"Done"
+        T.click(w.go_b)
+    shown = press(untick, on("ok_b"), script=CHECK)
+    assert u"%d notes are ready" % (len(first_keys) - 1) in shown[-1].xaml and u"NOT THIS ONE" not in shown[-1].xaml
+    shown = press(on("make_b"), on("ok_b"), script=PLACE)
+    assert len(made(Tag)) == sum(1 for x in FIRST[u"notes"] if x[u"note"] != first_keys[0]) and u"aren't in the keynote file" not in D_plain(shown[0].xaml)
+    sheet, view, (detail,) = placed()
+
+    def tick(w):
+        assert w.w0_tb.Text == u"NOT THIS ONE" and w.k0_cb.IsChecked is False and w.k1_cb.IsChecked is True
+        w.w0_tb.Text, w.k0_cb.IsChecked = SET[u"notes"][first_keys[0]][u"text"], True
+        T.click(w.k0_cb)
+        assert w.c0_t.Text == u"Z9"
+        T.click(w.go_b)
+    press(tick, on("ok_b"), script=CHECK)
 
     # step 2: each keynote where its part is, also when the detail sits away from zero, and from the open sheet
     size = len(ALL)

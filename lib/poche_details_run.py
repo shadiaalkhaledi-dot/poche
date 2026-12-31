@@ -67,9 +67,9 @@ class Run(object):
         while True:
             table = P.open_notes(R.keynotes(doc))
             state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
-            state.words = {}
+            state.words, state.ticks = {}, {}
             what = W.words(state, table, alone)
-            memory.keep(model, state.set, state.words)
+            memory.keep(model, state.set, state.words, state.ticks)
             if what in (None, W.BACK):
                 return False
             state.matches = P.match(state.set, keys, table, memory.of(model, state.set))
