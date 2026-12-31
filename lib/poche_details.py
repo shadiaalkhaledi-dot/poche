@@ -29,6 +29,7 @@ GAP, EDGE, TITLE, STRIP = 8.0, 12.0, 14.0, 0.2  # between views, at the sheet's 
 LIST_WIDTH, LIST_ROW = 80.0, 7.0                # the keynote list
 SIDES = (u"L", u"R", u"TL", u"TR", u"BL", u"BR")
 FOUND, MISSING, OFF = u"found", u"missing", u"off"
+UNTICKED = u"#off"                              # beside the words a person changed: the notes they don't want
 CLOSE_FROM = 0.6                                # how close a note must be to offer it
 PART, POINT = u"part", u"point"                 # what a keynote is on: the part itself, or the keynote point
 
@@ -201,13 +202,13 @@ def code_for(text, table):
 
 
 def match(s, keys, table, mine=None):
-    """{note key: Match}. mine: {key: the words a person made of it}. Empty words leave the note off."""
+    """{note key: Match}. mine: Memory.of(...). A note without words, or one that was unticked, is left off."""
     out = {}
     for key in keys:
         text = words_of(s, key, mine)
         code = code_for(text, table)
-        if not plain(text):
-            out[key] = Match(u"", OFF)
+        if not plain(text) or key in (mine or {}).get(UNTICKED, ()):
+            out[key] = Match(text if plain(text) else s[u"notes"][key][u"text"], OFF)
         elif code:
             out[key] = Match(text, FOUND, code)
         else:
@@ -237,7 +238,7 @@ def keys_of(views):
 
 
 class Memory(object):
-    """the words a person changed, per model and detail file: {model: {set id: {note key: words}}}."""
+    """what a person changed, per model and detail file: {model: {set id: {note key: words, UNTICKED: [note key]}}}."""
     def __init__(self, path):
         self.path, self.data = path, {}
         try:
@@ -249,9 +250,12 @@ class Memory(object):
     def of(self, model, s):
         return dict(self.data.get(model, {}).get(s[u"id"], {}))
 
-    def keep(self, model, s, words):
-        """words: {note key: text}. Only what differs from the file is kept."""
+    def keep(self, model, s, words, ticks=None):
+        """words: {note key: text}, ticks: {note key: is it wanted}. Only what differs from the file is kept."""
         mine = self.of(model, s)
+        off = [k for k in mine.pop(UNTICKED, []) if k not in (ticks or {})] + sorted(k for k, on in (ticks or {}).items() if not on)
+        if off:
+            mine[UNTICKED] = off
         for key, text in words.items():
             mine.pop(key, None)
             if text != s[u"notes"][key][u"text"]:
