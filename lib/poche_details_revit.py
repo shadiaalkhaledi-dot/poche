@@ -9,6 +9,9 @@ Every keynote is an element keynote: it shows the code on the type of what it po
   PART    the nested part itself, once its family is shared. Its type in this project gets the code when it has none.
           A type that has another code already is left alone, because other drawings may show it
   POINT   a small loaded family that marks the place, with one type per code, where there is no part to point at
+Revit may say nothing about what a new keynote shows (first run in Revit, 2026-12-31: KEY_VALUE read empty on every one).
+So a keynote counts when it is on the right part and that part's type holds the code. Only another code is a fault, and
+when Revit says nothing the preview tells the person to look.
 A note that can't have either is left out, and the preview says why.
 
 place_here(doc, plan, kind, spot) does the same for a detail that is placed already, in the view it is in.
@@ -27,7 +30,8 @@ API (Revit API 25.5):
   SetLeaderEnd, SetLeaderElbow, TagHeadPosition .......................................... db-g-i.md
   KeynoteTable.GetKeynoteTable, KeyBasedTreeEntryTable.GetKeyBasedTreeEntries ............ db-j-l.md
   ScheduleSheetInstance.Create, ScheduleDefinition.IsFilteredBySheet / CategoryId ........ db-s.md
-  BuiltInParameter.KEY_VALUE / KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
+  BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
+  BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
 """
 from pyrevit import DB
 
@@ -231,10 +235,33 @@ def _nearest(parts, note, place):
     return min(mine, key=far) if mine else None
 
 
-def _code_on(e):
-    """the code a tag shows, or the one on a family's type."""
-    p = e.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM if isinstance(e, DB.FamilySymbol) else DB.BuiltInParameter.KEY_VALUE)
-    return (p.AsString() or u"") if p is not None else u""
+def _read(e, which):
+    """a parameter as text, empty when Revit has none."""
+    p = e.get_Parameter(which)
+    return ((p.AsString() or p.AsValueString() or u"") if p is not None else u"").strip()
+
+
+def _code_on(symbol):
+    """the code on a family's type."""
+    return _read(symbol, DB.BuiltInParameter.KEYNOTE_PARAM)
+
+
+def _shown(tag):
+    """(code, text) as Revit gives them for a keynote. Both may be empty."""
+    try:
+        text = (tag.TagText or u"").strip()
+    except Exception:                                                # Revit raises when it has no text to give
+        text = u""
+    return _read(tag, DB.BuiltInParameter.KEY_VALUE) or _read(tag, DB.BuiltInParameter.KEYNOTE_NUMBER), text
+
+
+def _look_at(plan, tag, code, words):
+    """notes what Revit says about a new keynote."""
+    key, text = _shown(tag)
+    sure = key == code or code in text or P.plain(words) in P.plain(text)
+    plan.unsure += 0 if sure else 1
+    plan.said.append(u"%s: Revit says code [%s], text [%s], key source [%s]" % (
+        code, key, text, _read(tag, DB.BuiltInParameter.KEY_SOURCE_PARAM)))
 
 
 def _on_part(parts, note, code, place):
@@ -271,13 +298,23 @@ def _tag(doc, view, on, kind, code, place, start, corner, end, head):
     middle = corner or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
     tag.SetLeaderElbow(ref, place.at(*middle))                            # on the line itself for a straight leader
     doc.Regenerate()
-    if _code_on(tag) != code:
-        raise Exception(u"The keynote shows %s instead of %s." % (_code_on(tag) or u"nothing", code))
+    key = _shown(tag)[0]
+    if key and key != code:
+        raise Exception(u"The keynote shows %s instead of %s." % (key, code))
+    if _code_on(on.Symbol) != code:
+        raise Exception(u"The part's type didn't keep %s." % code)
+    ids = [i.ToString() for i in tag.GetTaggedLocalElementIds()]
+    if on.Id.ToString() not in ids:
+        landed = [doc.GetElement(i) for i in tag.GetTaggedLocalElementIds()]
+        raise Exception(u"The keynote landed on %s instead of %s." % (
+            u", ".join(name_of(e.Symbol.Family) if isinstance(e, DB.FamilyInstance) else u"something else" for e in landed) or u"nothing",
+            name_of(on.Symbol.Family)))
+    return tag
 
 
 def _note(doc, view, parts, note, code, kind, way, v, place=FLAT):
     on = _on_part(parts, note, code, place) if way == PART else _on_point(doc, view, note, code, place)
-    _tag(doc, view, on, kind, code, place, *P.leader(v, note))
+    return _tag(doc, view, on, kind, code, place, *P.leader(v, note))
 
 
 def _draw(doc, v):
@@ -293,15 +330,16 @@ def _back(t):
         t.RollBack()
 
 
-def _try(doc, view, parts, note, code, kind, v, place):
+def _try(doc, view, parts, note, code, kind, v, place, plan):
     """(PART, POINT or None, [why not])"""
     said = []
     for way in (PART, POINT):
         s = DB.SubTransaction(doc)
         s.Start()
         try:
-            _note(doc, view, parts, note, code, kind, way, v, place)
+            tag = _note(doc, view, parts, note, code, kind, way, v, place)
             s.Commit()
+            _look_at(plan, tag, code, plan.matches[note[u"note"]].text)
             return way, said
         except Exception as ex:
             said.append(u"%s" % ex)
@@ -312,6 +350,7 @@ def _try(doc, view, parts, note, code, kind, v, place):
 def try_notes(doc, plan, kind):
     """finds out what each keynote can sit on: plan.ways, and plan.why for the ones left out. Nothing stays in the model."""
     ways, why = {}, []
+    plan.said, plan.unsure = [], 0
     plan.ways, plan.why = None, why                                  # what was said so far, also when Revit stops it half way
     t = DB.Transaction(doc, u"Poch\u00e9: try the keynotes")
     t.Start()
@@ -319,7 +358,7 @@ def try_notes(doc, plan, kind):
         for i, v in enumerate(plan.views):
             view, parts = _draw(doc, v)
             for k, note, code in plan.tags(i):
-                way, said = _try(doc, view, parts, note, code, kind, v, FLAT)
+                way, said = _try(doc, view, parts, note, code, kind, v, FLAT, plan)
                 if way:
                     ways[(i, k)] = way
                 else:
@@ -409,9 +448,13 @@ def spots(doc, view):
 
 
 def _tagged(doc, view):
-    """[(element, code)] of the keynotes in a view."""
-    return [(doc.GetElement(i), _code_on(t)) for t in DB.FilteredElementCollector(doc, view.Id)
-            .OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType() for i in t.GetTaggedLocalElementIds()]
+    """[(element, code)] of the keynotes in a view. When Revit doesn't give a keynote's code, it is the one on the type."""
+    out = []
+    for t in DB.FilteredElementCollector(doc, view.Id).OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType():
+        for i in t.GetTaggedLocalElementIds():
+            e = doc.GetElement(i)
+            out.append((e, _shown(t)[0] or (_code_on(e.Symbol) if isinstance(e, DB.FamilyInstance) else u"")))
+    return out
 
 
 def _there(tagged, parts, note, place):
@@ -431,7 +474,8 @@ def place_here(doc, plan, kind, spot, keep=False):
     """keynotes on a placed detail, plan.views holding only that one. Without keep it is a trial: it fills plan.ways,
     plan.why and plan.there, and takes everything back. With keep: one undo step, or nothing. Returns how many."""
     v = dict(plan.views[0], scale=spot.view.Scale)
-    ways, why, n = {}, [], 0
+    ways, why, new = {}, [], []
+    plan.said, plan.unsure = [], 0
     if not keep:
         plan.ways, plan.why, plan.there = None, why, 0
     t = DB.Transaction(doc, u"Poch\u00e9: keynotes on a detail" if keep else u"Poch\u00e9: try the keynotes")
@@ -442,15 +486,14 @@ def place_here(doc, plan, kind, spot, keep=False):
             raise Exception(u"This detail is turned or flipped in its view. Poch\u00e9 places keynotes on an upright one.")
         for k, note, code in plan.tags(0):
             if keep:
-                _note(doc, spot.view, parts, note, code, kind, plan.ways[(0, k)], v, place)
-                n += 1
+                new.append((_note(doc, spot.view, parts, note, code, kind, plan.ways[(0, k)], v, place), code, plan.matches[note[u"note"]].text))
                 continue
             has = _there(tagged, parts, note, place)
             if has == code:
                 plan.there += 1
                 continue
             way, said = (None, [u"It has keynote %s already. Delete that one to place %s." % (has or u"(empty)", code)]) \
-                if has is not None else _try(doc, spot.view, parts, note, code, kind, v, place)
+                if has is not None else _try(doc, spot.view, parts, note, code, kind, v, place, plan)
             if way:
                 ways[(0, k)] = way
             else:
@@ -459,6 +502,8 @@ def place_here(doc, plan, kind, spot, keep=False):
             raise Exception(u"Revit didn't keep the change.")
     finally:
         _back(t)
+    for x in new:                                                    # once more, now that they are really there
+        _look_at(plan, *x)
     if not keep:
         plan.ways = ways
-    return n if keep else len(ways)
+    return len(new) if keep else len(ways)

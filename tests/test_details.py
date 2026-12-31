@@ -165,6 +165,7 @@ class Transform(object):
 class Param(object):
     def __init__(self, value=u"", locked=False, then=None): self.value, self.IsReadOnly, self.then = value, locked, then
     def AsString(self): return self.value
+    def AsValueString(self): return None
     def Set(self, v):
         assert TX["open"] and not self.IsReadOnly
         self.value = v
@@ -248,7 +249,7 @@ class Tag(Element):
     def Create(doc, kind, view, ref, leader, way, at):
         t = Tag()
         t.kind, t.view, t.ref, t.elbow, t.end = kind, view, ref, None, None
-        t.params["KEY_VALUE"] = ref.of.Symbol.params["KEYNOTE_PARAM"] if WAYS["tag"] else Param(u"?")
+        t.params["KEY_VALUE"] = ref.of.Symbol.params["KEYNOTE_PARAM"] if WAYS["tag"] is True else Param(WAYS["tag"] or u"?")
         return t
     def GetTypeId(self): return self.kind
     def GetTaggedLocalElementIds(self): return [self.ref.of.Id]
@@ -681,6 +682,16 @@ try:
     press(on("make_b"), on("ok_b"), script=PLACE)
     assert len(made(Tag)) == 2 * len(FIRST[u"notes"])
     del PICKED[:]
+    # Revit says nothing about a new keynote, as on the first real run: placed all the same, and it says to look
+    WAYS["tag"] = u" "
+    placed()
+    shown = press(on("make_b"), on("ok_b"), script=PLACE)
+    assert len(made(Tag)) == len(FIRST[u"notes"]) and u"doesn't say yet what %d" % len(made(Tag)) in D_plain(shown[0].xaml)
+    assert u"look at the codes" in shown[1].xaml and all(t.ref.of.Symbol.params["KEYNOTE_PARAM"].value for t in made(Tag))
+    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+        assert f.read().count(u"Revit says code [], text []") == len(made(Tag))
+    assert u"there already" in press(esc, script=PLACE)[0].xaml                  # not placed twice
+    WAYS["tag"] = True
     # nothing it knows, no notes yet, and a view that Revit refuses half way
     sheet, view, _ = placed()
     Doc.ActiveView = made(ViewSheet)[1]

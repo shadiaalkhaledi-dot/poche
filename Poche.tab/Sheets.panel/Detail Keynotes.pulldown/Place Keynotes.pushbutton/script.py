@@ -52,10 +52,12 @@ def main():
     except Exception as ex:
         run.say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, run.report(plan, kind, ex) or u""))
         return
+    path = run.report(plan, kind)
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
-    run.say(u"%d keynote%s placed" % (n, u"" if n == 1 else u"s"), u"Ctrl+Z takes them back.",
+    run.say(u"%d keynote%s placed" % (n, u"" if n == 1 else u"s"), u"Revit doesn't tell Poch\u00e9 what %d of them show, so look at the codes. Ctrl+Z takes them back." % plan.unsure
+            if plan.unsure else u"Ctrl+Z takes them back.",
             u"\n".join(([u"%d of them on a keynote point" % points] if points else []) +
-                       ([u"Left out:"] + W.left_out(plan) if plan.why else [])) or None)
+                       ([u"Left out:"] + W.left_out(plan) if plan.why else []) + [u"The report: %s" % path] * bool(path)) or None)
 
 
 main()

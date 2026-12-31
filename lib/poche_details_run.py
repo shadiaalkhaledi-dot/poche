@@ -100,6 +100,7 @@ class Run(object):
         lines += [u"Keynotes on a part: %d, on a keynote point: %d, left out: %d" % (
             sum(1 for w in ways.values() if w == R.PART), sum(1 for w in ways.values() if w == R.POINT), len(plan.why))]
         lines += [u"%s, %s: %s" % (title, text, u" ".join(said)) for title, text, said in plan.why]
+        lines += plan.said
         try:
             P.write_text(path, u"\n".join(lines))
             return path
