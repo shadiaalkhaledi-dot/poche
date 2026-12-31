@@ -740,6 +740,53 @@ try:
         with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
             said = f.read()
         assert u"Before: code []" in said and u"After: code [NEW]" in said and u"with keynote [NEW]" in said
+    # the trial: every way starts from the keynote placed by hand, is read after a commit, and leaves nothing
+    if near is not None:
+        real, KNOWS = [], {"move": True}
+
+        class Group(Step):
+            def Start(self): assert not TX["open"]; Step.Start(self); self.refs = [(e, e.ref) for e in ALL if isinstance(e, Tag)]
+            def RollBack(self):
+                assert not TX["open"]
+                Step.RollBack(self)
+                for e, x in self.refs:
+                    e.ref = x
+
+        class Copies(object):
+            @staticmethod
+            def CopyElements(view, ids, to, move, options):
+                assert TX["open"]
+                one, tag = [Doc().GetElement(i) for i in ids]
+                new = Inst(XYZ(50, 50, 0), one.Symbol, to)
+                part = next(e for e in new.subs if e.Symbol is tag.ref.of.Symbol)
+                return [new.Id, Seed(tag.kind, to.Id, Ref(part)).Id]
+
+        def add(self, refs): assert TX["open"]; self.extra = refs[0]; assert KNOWS["move"], "can't be tagged"
+
+        def take(self, refs):
+            self.ref = self.extra
+            if isinstance(self, Seed):
+                self.params["KEY_VALUE"] = self.ref.of.Symbol.params["KEYNOTE_PARAM"]
+        Tag.AddReferences, Tag.RemoveReferences, Tag.GetTaggedReferences = add, take, lambda self: [self.ref]
+        Tag.TagText = property(lambda self: self.params["KEY_VALUE"].value if self.params["KEY_SOURCE_PARAM"].value else u"")
+        Tag.TagHeadPosition, Element.IsValidObject, Tag.ChangeTypeId = XYZ(0, 0, 0), True, lambda self, k: setattr(self, "kind", k)
+        DB.TransactionGroup, DB.ElementTransformUtils, DB.CopyPasteOptions = Group, Copies, lambda: None
+        DB.Transform = types.SimpleNamespace(CreateTranslation=lambda v: v)
+        sys.modules["System.Collections"] = types.SimpleNamespace(Generic=None)
+        sys.modules["System.Collections.Generic"] = types.SimpleNamespace(List=type("L", (), {"__getitem__": lambda self, k: list})())
+        TRIAL = os.path.join(KEYNOTES, "Keynote Trial.pushbutton", "script.py")
+        size = len(ALL)
+        for knows, count in ((True, 3), (False, 1)):
+            KNOWS["move"] = knows
+            shown = press(on("ok_b"), on("ok_b"), script=TRIAL)
+            with io.open(os.path.join(work, u"details", u"report", u"keynote trial.txt"), encoding="utf-8") as f:
+                said = f.read()
+            assert u"%d of 4 ways worked" % count in shown[1].xaml, said
+            assert len(ALL) == size and hand.ref.of is near and u"the new keynote: source [], value []" in said, said
+        press(on("no_b"), script=TRIAL)
+        ALL.remove(hand)
+        assert u"Place one keynote by hand" in press(on("ok_b"), script=TRIAL)[0].xaml
+        del Tag.TagText
     # which tag: Revit's default when there is none to go by
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
