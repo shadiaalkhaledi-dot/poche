@@ -470,7 +470,11 @@ def try_notes(doc, plan, one):
         for i, v in plan.fresh():
             if i in plan.loose:
                 continue
-            view, parts = _draw(doc, v, [])
+            try:
+                view, parts = _draw(doc, v, [])
+            except Exception as ex:                                  # make() leaves this one out, and says so
+                why.append((v[u"title"], u"Every note", [u"%s" % ex]))
+                continue
             for k, note, code in plan.tags(i):
                 way, said = _try(doc, view, parts, note, code, one, v, FLAT)
                 if way:
@@ -499,6 +503,7 @@ def _keynote_list(doc):
 class Made(object):
     def __init__(self):
         self.views, self.tags, self.blank, self.list, self.said = [], 0, 0, None, []
+        self.left = []                                               # details that Revit refused, with the reason
 
 
 # ---- making --------------------------------------------------------------------------------
@@ -541,6 +546,12 @@ def _settle(paper, port, view, point, to):
     _shift(port, to[0] + paper.corner[0] - x, to[1] + paper.corner[1] - y)
 
 
+def _on_number(view):
+    """" It is on sheet A-1." when Revit says so, else nothing."""
+    number = _read(view, DB.BuiltInParameter.VIEWER_SHEET_NUMBER)
+    return u" It is on sheet %s." % number if any(c.isdigit() for c in number) else u""
+
+
 def _off_sheet(doc, sheet, s):
     """where the details of a set are, besides this sheet: ({title: (view, detail)} on no sheet, [in words, on another sheet],
     titles of those here that still need their keynotes). One keynote is the one to copy; two or more are someone's choice."""
@@ -548,7 +559,7 @@ def _off_sheet(doc, sheet, s):
     for x in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
         for i in x.GetAllPlacedViews():
             on[i.ToString()] = x
-    loose, other, bare, here = {}, [], [], set()
+    loose, other, bare, here, no = {}, [], [], set(), {}
     for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
         if not isinstance(e, DB.FamilyInstance) or e.SuperComponent is not None or name_of(e.Symbol.Family) not in titles:
             continue
@@ -557,13 +568,18 @@ def _off_sheet(doc, sheet, s):
         if view is None or view.IsTemplate or isinstance(view, DB.ViewSheet):
             continue
         if home is None:
-            loose.setdefault(title, (view, e))
+            if DB.Viewport.CanAddViewToSheet(doc, sheet.Id, view.Id):
+                if title not in loose or isinstance(view, DB.ViewDrafting) and not isinstance(loose[title][0], DB.ViewDrafting):
+                    loose[title] = (view, e)
+            else:                                                    # Revit doesn't say why, so a new view is made
+                no[title] = u"%s is also in the view %s. Revit won't put that one on this sheet.%s" % (title, name_of(view), _on_number(view))
         elif home.Id == sheet.Id:
             here.add(title)
             if sum(1 for t in _keynotes_in(doc, view) if _shown(t)[1]) < 2:
                 bare.append(title)
         else:
             other.append((title, u"%s is also on sheet %s, in %s." % (title, home.SheetNumber, name_of(view))))
+    other += [(t, w) for t, w in sorted(no.items()) if t not in loose]
     return dict((t, x) for t, x in loose.items() if t not in here), [w for t, w in other if t not in here], bare
 
 
@@ -639,7 +655,9 @@ def make(doc, plan, paper, one):
     t.Start()
     try:
         names = view_names(doc)
-        for i, v in plan.fresh():
+        def one_view(i, v):
+            """a view with its detail and keynotes, on the sheet: (its name, its viewport, [(keynote, code)])."""
+            mine = []
             zero, own = _at(0, 0), i in plan.loose
             if own:                                                  # someone's own view: it is only put on the sheet
                 view, detail = paper.loose[v[u"title"]]
@@ -658,12 +676,12 @@ def make(doc, plan, paper, one):
                 tag = _soft(doc, said, u"keynote %s in %s" % (code, name),
                             lambda: _note(doc, view, parts, note, code, one, plan.ways[(i, k)], v))
                 if tag is not None:
-                    new.append((tag, code))
-            if new and not own:
+                    mine.append((tag, code))
+            if mine and not own:
                 _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
             doc.Regenerate()
             if not DB.Viewport.CanAddViewToSheet(doc, paper.sheet.Id, view.Id):
-                raise Exception(u"Revit won't put %s on this sheet." % plan.name(v))
+                raise Exception(u"Revit won't put its view, %s, on this sheet.%s" % (name, _on_number(view)))
             middle = paper.at(*plan.centre(i))
             port = DB.Viewport.Create(doc, paper.sheet.Id, view.Id, middle)
             doc.Regenerate()
@@ -671,8 +689,27 @@ def make(doc, plan, paper, one):
             if i in plan.origins:
                 doc.Regenerate()
                 _soft(doc, said, u"lining up %s" % name, lambda: _settle(paper, port, view, zero, plan.origins[i]))
-                ports[i] = port
+            return name, port, mine
+
+        for i, v in plan.fresh():
+            s = DB.SubTransaction(doc)                               # one detail that Revit refuses doesn't stop the others
+            s.Start()
+            count = len(said)
+            try:
+                name, port, mine = one_view(i, v)
+                s.Commit()
+            except Exception as ex:
+                _back(s)
+                del said[count:]
+                made.left.append(u"Left out: %s. %s" % (v[u"title"], ex))
+                continue
+            new += mine
             made.views.append(name)
+            if i in plan.origins:
+                ports[i] = port
+        said += made.left
+        if made.left and not made.views and not plan.old:
+            raise Exception(u"\n".join(made.left))
         if plan.old or plan.origins:
             paper.move(doc, plan, said)
             ports.update((i, paper.ports[title][0]) for i, title in plan.old.items())
