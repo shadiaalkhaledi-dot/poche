@@ -354,7 +354,7 @@ class Doc(object):
     Create = types.SimpleNamespace(NewFamilyInstance=lambda at, symbol, view: Inst(at, symbol, view))
     def GetElement(self, i): return next((e for e in ALL if e.Id == i), None)
     def Regenerate(self): assert TX["open"]
-    def GetDefaultFamilyTypeId(self, c): return NONE
+    def GetDefaultFamilyTypeId(self, c): return getattr(self, "usual", NONE)
 
 
 class Names(object):
@@ -692,6 +692,14 @@ try:
         assert f.read().count(u"Revit says code [], text []") == len(made(Tag))
     assert u"there already" in press(esc, script=PLACE)[0].xaml                  # not placed twice
     WAYS["tag"] = True
+    # the tag Revit would place now wins over the one used most
+    placed()
+    press(on("make_b"), on("ok_b"), script=PLACE)
+    box = FamilySymbol(Family(u"Keynote Box", True), u"Box", "OST_KeynoteTags")
+    assert R.tag_type(Doc()) is not box
+    Doc.usual = box.Id
+    assert R.tag_type(Doc()) is box
+    del Doc.usual
     # nothing it knows, no notes yet, and a view that Revit refuses half way
     sheet, view, _ = placed()
     Doc.ActiveView = made(ViewSheet)[1]
