@@ -244,52 +244,32 @@ class Inst(Element):
     def GetSubComponentIds(self): return [e.Id for e in self.subs]
 
 
+class Written(Param):
+    def Set(self, v): Param.Set(self, v if WAYS["tag"] is True else WAYS["tag"] or u"?")
+
+
 class Tag(Element):
-    """a keynote. Made by a script it stays blank and its source is locked, as in Shadi's Revit; a copy works."""
+    """a keynote. Made by a script it has no source and stays blank until its value is written, as in Shadi's Revit."""
     category = "OST_KeynoteTags"
-    LeaderEndCondition, HasLeader = "Attached", False
+    LeaderEndCondition = "Attached"
     def __init__(self, kind, view, ref):
         Element.__init__(self, quiet=isinstance(self, Seed))
-        self.kind, self.view, self.OwnerViewId, self.elbow, self.end = kind, view, view, None, None
-        self.params["KEY_SOURCE_PARAM"] = Param(u"Element")
-        self._on([ref])
+        self.kind, self.view, self.OwnerViewId, self.elbow, self.end, self.ref = kind, view, view, None, None, ref
+        self.params.update(KEY_SOURCE_PARAM=Param(locked=True), KEY_VALUE=Written())
     @staticmethod
-    def Create(doc, kind, view, ref, leader, way, at):
-        t = Tag(kind, view, ref)
-        t.params.update(KEY_SOURCE_PARAM=Param(locked=True))
-        t.params["KEY_VALUE"] = Param(then=lambda v: setattr(t.params["KEY_SOURCE_PARAM"], "value", WAYS.get("written", u"User")))
-        return t
-    def _on(self, refs):
-        self.refs = refs
-        way = True if isinstance(self, Seed) else WAYS["tag"]
-        if refs:
-            self.ref = refs[0]
-            self.params["KEY_VALUE"] = self.ref.of.Symbol.params["KEYNOTE_PARAM"] if way is True else Param(way or u"?")
-    def AddReferences(self, new): self.refs = self.refs + list(new)
-    def RemoveReferences(self, old): self._on([x for x in self.refs if x not in old])
-    def GetTaggedReferences(self): return list(self.refs)
+    def Create(doc, kind, view, ref, leader, way, at): return Tag(kind, view, ref)
     def GetTypeId(self): return self.kind
-    def GetTaggedLocalElementIds(self): return [x.of.Id for x in self.refs]
+    def GetTaggedLocalElementIds(self): return [self.ref.of.Id]
     def CanLeaderEndConditionBeAssigned(self, c): return True
     def SetLeaderEnd(self, ref, p): assert self.LeaderEndCondition == "Free"; self.end = p
     def SetLeaderElbow(self, ref, p): self.elbow = p
 
 
 class Seed(Tag):
-    """the one that a person placed by hand"""
-
-
-class Copier(object):
-    @staticmethod
-    def CopyElements(a, ids, b, *more):
-        one = Doc().GetElement(ids[0])
-        assert TX["open"] and (not more or a.Id == one.OwnerViewId)
-        view = b.Id if more else one.OwnerViewId
-        return [Tag(one.kind, view, one.refs[0]).Id]
-
-
-class Listed(object):
-    def __getitem__(self, kind): return list
+    """an element keynote placed by hand: it follows its part"""
+    def __init__(self, kind, view, ref):
+        Tag.__init__(self, kind, view, ref)
+        self.params.update(KEY_SOURCE_PARAM=Param(u"Element", True), KEY_VALUE=ref.of.Symbol.params["KEYNOTE_PARAM"])
 
 
 class Ref(object):
@@ -403,16 +383,13 @@ entry = lambda k: types.SimpleNamespace(Key=k[0], KeynoteText=k[1], ParentKey=k[
 NOTES = {"now": KEYS}
 DB = types.SimpleNamespace(
     XYZ=XYZ, ElementId=ElementId, FilteredElementCollector=Collector, FamilySymbol=FamilySymbol, View=View, ViewSheet=ViewSheet, ViewDrafting=ViewDrafting,
-    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, ElementTransformUtils=Copier, CopyPasteOptions=lambda: None, Reference=Ref,
+    ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Reference=Ref,
     Transaction=Transaction, SubTransaction=SubTransaction, FamilyInstance=Inst, OverrideGraphicSettings=Look, Color=lambda *c: c, BuiltInCategory=Names(), BuiltInParameter=Names(),
     ViewFamily=Names(), ViewDetailLevel=Names(), TagOrientation=Names(), LeaderEndCondition=Names(), TransactionStatus=Names(),
     KeynoteTable=types.SimpleNamespace(GetKeynoteTable=lambda d: types.SimpleNamespace(GetKeyBasedTreeEntries=lambda: [entry(k) for k in NOTES["now"]])))
 T.pyrevit.DB, T.pyrevit.revit = DB, types.SimpleNamespace(doc=Doc())
 ADD = {"calls": [], "says": lambda notes: None}
 sys.modules["poche_keynotes_add"] = types.SimpleNamespace(add=lambda doc, home, notes: ADD["calls"].append((home, notes)) or ADD["says"](notes))
-if "System.Collections.Generic" not in sys.modules:
-    sys.modules["System.Collections"] = types.SimpleNamespace(Generic=None)
-    sys.modules["System.Collections.Generic"] = types.SimpleNamespace(List=Listed())
 import poche_details_revit as R       # noqa: E402
 import poche_details_window as W      # noqa: E402
 
@@ -531,7 +508,7 @@ try:
     # without the keynote point: only the notes with a part, and the others are named
     model()
     shown = press(show(u"A-801"), on("go_b"), on("make_b"), on("ok_b"))
-    assert len(made(Tag)) == len(own) and u"%s isn't loaded" % R.POINT_FAMILY in D_plain(shown[-1].xaml)
+    assert len(made(Tag)) == len(own) and u"No part of their own to point at: " in D_plain(shown[-1].xaml)
     # parts not shared yet: the preview names them, and the point takes over when it is there
     WAYS["shared"] = False
     model()
@@ -559,7 +536,7 @@ try:
     model(point=True)
     size = len(ALL)
     shown = press(show(u"A-801"), on("go_b"), esc, on("back_b"), esc)
-    assert u"the keynote shows ? instead of" in shown[2].xaml and len(ALL) == size and TX["done"] == 0
+    assert u"The keynote shows ? instead of" in shown[2].xaml and len(ALL) == size and TX["done"] == 0
     assert not any(e.params["KEYNOTE_PARAM"].value for e in ALL if isinstance(e, FamilySymbol) and e.category == "OST_DetailComponents")
     WAYS["tag"] = True
     model(tag=False)
@@ -735,39 +712,37 @@ try:
     press(on("make_b"), on("ok_b"), script=PLACE)
     assert len(made(Tag)) == 2 * len(FIRST[u"notes"])
     del PICKED[:]
-    # a copy that comes out blank is taken back, and the report says what Revit said
+    # Revit writes nothing: left out, and nothing stays
     WAYS["tag"] = u" "
     placed()
     shown = press(esc, script=PLACE)
     assert not shown[0].make_b.IsEnabled and u"shows nothing instead of" in D_plain(shown[0].xaml) and not made(Tag)
     WAYS["tag"] = True
-    # blank ones from an earlier run make room, others stay. The copy keeps the tag that was placed by hand
+    # again after a part's code changed: its keynote follows, a blank one is filled, one placed by hand stays, none is doubled
     _, view, (detail,) = placed()
+    size, parts = len(FIRST[u"notes"]), [e for _, e in R._parts(Doc(), detail)]
     box = FamilySymbol(Family(u"Keynote Box", True), u"Box", "OST_KeynoteTags")
-    hand = by_hand(box)
-    ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
-    TX["open"] = True
-    if detail.subs:
-        old_one = Tag(box.Id, view.Id, Ref(detail.subs[0]))
-        old_one.params.update(KEY_VALUE=Param(), KEY_SOURCE_PARAM=Param())
-    TX["open"] = False
-    press(on("make_b"), on("ok_b"), script=PLACE)
-    assert len(made(Tag)) == len(FIRST[u"notes"]) and all(t.kind == box.Id and len(t.refs) == 1 for t in made(Tag)) and hand in ALL
-    # none to copy: it says how to place one, and nothing changes
+    near = R._nearest(R._parts(Doc(), detail), next(x for x in FIRST[u"notes"] if x.get(u"part")), R.On(detail)) if parts else None
+    if near is not None:
+        code_of = dict((P.plain(t), c) for c, t, _ in NOTES["now"])
+        near.Symbol.params["KEYNOTE_PARAM"].value = code_of[P.plain(SET[u"notes"][next(x for x in FIRST[u"notes"] if x.get(u"part"))[u"note"]][u"text"])]
+        hand = Seed(box.Id, view.Id, Ref(near))
+        assert R.tag_type(Doc(), view) is box
+        press(on("make_b"), on("ok_b"), script=PLACE)
+        assert len(made(Tag)) == size - 1 and hand in ALL and all(t.kind == box.Id for t in made(Tag))
+        one, two = [t for t in made(Tag) if t.ref.of.Symbol.Family.Name != R.POINT_FAMILY][:2]
+        one.ref.of.Symbol.params["KEYNOTE_PARAM"].value = u"NEW"
+        two.params["KEY_VALUE"].value = u""
+        shown = press(on("make_b"), on("ok_b"), script=PLACE)
+        assert u"earlier keynotes get the code" in shown[0].xaml and u"2 brought up to date" in shown[1].xaml
+        assert one.params["KEY_VALUE"].value == u"NEW" and two.params["KEY_VALUE"].value == two.ref.of.Symbol.params["KEYNOTE_PARAM"].value != u""
+        assert len(made(Tag)) == size - 1 and hand.params["KEY_VALUE"].value
+        with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+            said = f.read()
+        assert u"Before: code []" in said and u"After: code [NEW]" in said and u"with keynote [NEW]" in said
+    # which tag: Revit's default when there is none to go by
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
-    done = TX["done"]
-    assert u"Place one keynote by hand first" in press(on("ok_b"), script=PLACE)[0].xaml and not made(Tag) and TX["done"] == done
-    with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
-        said = f.read()
-    assert u"a copy: There is no element" in said and u"source 1: Revit doesn't let" in said and u"but its source is User" in said
-    # should Revit turn a written one into an element keynote, that way is used
-    WAYS["written"] = u"Element"
-    press(on("make_b"), on("ok_b"), script=PLACE)
-    assert len(made(Tag)) == len(FIRST[u"notes"])
-    placed()
-    ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
-    del WAYS["written"]
     assert R.tag_type(Doc()).Name == u"Number"
     Doc.usual = FamilySymbol(Family(u"Keynote Box", True), u"Box", "OST_KeynoteTags").Id
     assert R.tag_type(Doc()).Name == u"Box"

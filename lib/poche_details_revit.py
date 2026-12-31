@@ -9,11 +9,10 @@ Every keynote is an element keynote: it shows the code on the type of what it po
   PART    the nested part itself, once its family is shared. Its type in this project gets the code when it has none.
           A type that has another code already is left alone, because other drawings may show it
   POINT   a small loaded family that marks the place, with one type per code, where there is no part to point at
-IndependentTag.Create can't make an element keynote: its Key Source stays empty, so the box is blank, and Key Source is
-read-only (Shadi's runs of 2026-12-31; Autodesk's forum says the same). So a keynote is first a copy of one that a person
-placed with Revit's own command, moved to its part with AddReferences and RemoveReferences. When that doesn't hold, a new
-one is tried with its source or its value written. Only a keynote with the source Element and the right code is kept, never
-a user keynote. What each way gave is in the report.
+A keynote made by a script has no Key Source, so Revit leaves it blank; the source can't be written, and Revit doesn't copy
+an element keynote (Shadi's runs of 2026-12-31). So its Key Value is written: it shows the code of its part, but it may not
+follow when that code changes. Placing again brings such keynotes up to date. Shadi chose this ("fully automatic") over
+placing true element keynotes by hand. Element keynotes that are there already stay as they are.
 A note that can't have either is left out, and the preview says why.
 
 place_here(doc, plan, kind, spot) does the same for a detail that is placed already, in the view it is in.
@@ -28,16 +27,14 @@ API (Revit API 25.5):
   IndependentTag.GetTaggedLocalElementIds, FamilyInstance.SuperComponent, ViewSheet.GetAllPlacedViews
   FamilyInstance.GetSubComponentIds / Symbol, LocationPoint.Point, SubTransaction ........ db-f.md, db-j-l.md, db-s.md
   FamilySymbol.IsActive / Activate, Family.GetFamilySymbolIds, ElementType.Duplicate ..... db-e.md, db-f.md
-  ElementTransformUtils.CopyElements(doc, ids, move) and (view, ids, view, transform, options) .... db-e.md
   IndependentTag.Create(doc, type, view, reference, leader, orientation, point), Parameter.IsReadOnly / Set
-  IndependentTag.GetTaggedReferences / AddReferences / RemoveReferences / HasLeader, LeaderEndCondition,
+  LeaderEndCondition,
   SetLeaderEnd, SetLeaderElbow, TagHeadPosition .......................................... db-g-i.md
   KeynoteTable.GetKeynoteTable, KeyBasedTreeEntryTable.GetKeyBasedTreeEntries ............ db-j-l.md
   ScheduleSheetInstance.Create, ScheduleDefinition.IsFilteredBySheet / CategoryId ........ db-s.md
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
 """
-from System.Collections.Generic import List
 from pyrevit import DB
 
 from poche_names import name_of
@@ -135,7 +132,7 @@ class Paper(object):
 
 
 def tag_type(doc, view=None):
-    """the tag of the keynote that gets copied, else the one Revit itself would place now, else the one this project uses
+    """the tag of a keynote in this view, else the one Revit itself would place now, else the one this project uses
     most, else any. None when there is none."""
     one = seed(doc, view)
     if one is not None:
@@ -284,7 +281,7 @@ def _type_code(doc, e):
 
 
 def seed(doc, view=None):
-    """an element keynote that shows the code on its element's type, to copy: from this view if it has one. None without."""
+    """a keynote that shows the code on its element's type: from this view if it has one. None without."""
     for where in ([view, None] if view is not None else [None]):
         for t in _keynotes_in(doc, where):
             ids = list(t.GetTaggedLocalElementIds())
@@ -300,98 +297,35 @@ def what_is_there(doc, view):
     out = []
     for t in _keynotes_in(doc, view):
         on = [doc.GetElement(i) for i in t.GetTaggedLocalElementIds()]
-        out.append(u"In the view: code [%s], text [%s], key source [%s], on %s" % (_shown(t) + (_source(t), u", ".join(
+        out.append(u"code [%s], text [%s], key source [%s], on %s" % (_shown(t) + (_source(t), u", ".join(
             u"%s with keynote [%s]" % (name_of(e.Symbol.Family) if isinstance(e, DB.FamilyInstance) else u"something else",
                                        _type_code(doc, e)) for e in on) or u"nothing")))
     return out
 
 
-def _copy(doc, view, on, code, kind, at):
-    """a copy of the seed in this view, on this element instead of its own."""
-    one = seed(doc, view)
-    if one is None:
-        raise Exception(u"There is no element keynote to copy. Place one by hand first.")
-    ids = List[DB.ElementId]([one.Id])
-    if one.OwnerViewId == view.Id:
-        new = DB.ElementTransformUtils.CopyElements(doc, ids, view.RightDirection)
-    else:
-        new = DB.ElementTransformUtils.CopyElements(doc.GetElement(one.OwnerViewId), ids, view, None, DB.CopyPasteOptions())
-    tags = [e for e in (doc.GetElement(i) for i in new) if isinstance(e, DB.IndependentTag)]
-    if not tags:
-        raise Exception(u"Revit didn't copy the keynote. Place one element keynote in this view by hand.")
-    tag = tags[0]
-    old = list(tag.GetTaggedReferences())
-    if on.Id.ToString() not in [i.ToString() for i in tag.GetTaggedLocalElementIds()]:
-        tag.AddReferences(List[DB.Reference]([DB.Reference(on)]))
-        if old:
-            tag.RemoveReferences(List[DB.Reference](old))
-    return tag
-
-
-def _new(doc, view, on, code, kind, at):
-    return DB.IndependentTag.Create(doc, kind.Id, view.Id, DB.Reference(on), True, DB.TagOrientation.Horizontal, at)
-
-
-def _write(tag, which, value):
-    p = tag.get_Parameter(which)
+def _write(tag, code):
+    p = tag.get_Parameter(DB.BuiltInParameter.KEY_VALUE)
     if p is None or p.IsReadOnly:
-        raise Exception(u"Revit doesn't let it be written.")
-    p.Set(value)
+        raise Exception(u"Revit doesn't let the keynote's value be written.")
+    p.Set(code)
 
 
-def _new_source(number):
-    def make(doc, view, on, code, kind, at):
-        tag = _new(doc, view, on, code, kind, at)
-        _write(tag, DB.BuiltInParameter.KEY_SOURCE_PARAM, number)
-        return tag
-    return make
-
-
-def _new_value(doc, view, on, code, kind, at):
-    tag = _new(doc, view, on, code, kind, at)
-    _write(tag, DB.BuiltInParameter.KEY_VALUE, code)
-    return tag
-
-
-HOW = [(u"a copy", _copy), (u"a new one, source 0", _new_source(0)), (u"a new one, source 1", _new_source(1)),
-       (u"a new one, source 2", _new_source(2)), (u"a new one, value written", _new_value)]
-
-
-class NoKeynote(Exception):
-    """said: what every way gave, for the report."""
-    said = ()
-
-
-def _element_keynote(doc, view, on, code, kind, at):
-    """a keynote with the source Element that shows the code. Raises with what every way gave."""
-    said, one = [], seed(doc, view)
-    for name, make in HOW:
-        s = DB.SubTransaction(doc)
-        s.Start()
-        try:
-            tag = make(doc, view, on, code, kind, at)
-            doc.Regenerate()
-            key, source = _shown(tag)[0], _source(tag)
-            if key == code and (source.lower() == u"element" or make is _copy and source == _source(one)):
-                s.Commit()
-                return tag
-            said.append(u"%s: the keynote shows %s instead of %s, source %s." % (name, key or u"nothing", code, source or u"empty")
-                        if key != code else u"%s: it shows %s, but its source is %s." % (name, code, source or u"empty"))
-        except Exception as ex:
-            said.append(u"%s: %s" % (name, ex))
-        _back(s)
-    ex = NoKeynote(u"Revit gave no element keynote. With %s" % said[0])
-    ex.said = [u"%s on %s, %s" % (code, name_of(on.Symbol.Family), x) for x in said]
-    raise ex
-
-
-def _look_at(plan, tag, code, words):
-    """notes what Revit says about a new keynote."""
-    key, text = _shown(tag)
-    sure = key == code or code in text or P.plain(words) in P.plain(text)
-    plan.unsure += 0 if sure else 1
-    plan.said.append(u"%s: Revit says code [%s], text [%s], key source [%s]" % (
-        code, key, text, _source(tag)))
+def _refresh(doc, view, parts):
+    """brings the keynotes without a source on these parts up to date with the code on their part: writes it, or takes a
+    blank one away when its part has none. Returns [(keynote, code)] of the written ones."""
+    mine, out = set(e.Id.ToString() for _, e in parts), []
+    for tag in _keynotes_in(doc, view):
+        ids = list(tag.GetTaggedLocalElementIds())
+        if _source(tag) or len(ids) != 1 or ids[0].ToString() not in mine:
+            continue
+        code = _type_code(doc, doc.GetElement(ids[0]))
+        if code and _shown(tag)[0] != code:
+            _write(tag, code)
+            out.append((tag, code))
+        elif not code and _blank(tag):
+            doc.Delete(tag.Id)
+    doc.Regenerate()
+    return out
 
 
 def _on_part(parts, note, code, place):
@@ -418,10 +352,11 @@ def _on_point(doc, view, note, code, place):
 def _tag(doc, view, on, kind, code, place, start, corner, end, head):
     """one keynote on an element, and a check that it shows its code. start, corner, end and head in mm."""
     doc.Regenerate()
-    tag = _element_keynote(doc, view, on, code, kind, place.at(*start))
-    if not tag.HasLeader:
-        tag.HasLeader = True
-    ref = list(tag.GetTaggedReferences())[0]
+    tag = DB.IndependentTag.Create(doc, kind.Id, view.Id, DB.Reference(on), True, DB.TagOrientation.Horizontal, place.at(*start))
+    doc.Regenerate()
+    if _shown(tag)[0] != code:
+        _write(tag, code)
+    ref = DB.Reference(on)
     if tag.CanLeaderEndConditionBeAssigned(DB.LeaderEndCondition.Free):
         tag.LeaderEndCondition = DB.LeaderEndCondition.Free
     tag.TagHeadPosition = place.at(*head)
@@ -432,7 +367,7 @@ def _tag(doc, view, on, kind, code, place, start, corner, end, head):
     doc.Regenerate()
     key = _shown(tag)[0]
     if key != code:
-        raise Exception(u"The keynote shows %s instead of %s (key source: %s)." % (key or u"nothing", code, _source(tag) or u"empty"))
+        raise Exception(u"The keynote shows %s instead of %s." % (key or u"nothing", code))
     if _code_on(on.Symbol) != code:
         raise Exception(u"The part's type didn't keep %s." % code)
     ids = [i.ToString() for i in tag.GetTaggedLocalElementIds()]
@@ -462,20 +397,18 @@ def _back(t):
         t.RollBack()
 
 
-def _try(doc, view, parts, note, code, kind, v, place, plan):
+def _try(doc, view, parts, note, code, kind, v, place):
     """(PART, POINT or None, [why not])"""
     said = []
     for way in (PART, POINT):
         s = DB.SubTransaction(doc)
         s.Start()
         try:
-            tag = _note(doc, view, parts, note, code, kind, way, v, place)
+            _note(doc, view, parts, note, code, kind, way, v, place)
             s.Commit()
-            _look_at(plan, tag, code, plan.matches[note[u"note"]].text)
             return way, said
         except Exception as ex:
             said.append(u"%s" % ex)
-            plan.said += list(getattr(ex, "said", ()))
             _back(s)
     return None, said
 
@@ -483,7 +416,6 @@ def _try(doc, view, parts, note, code, kind, v, place, plan):
 def try_notes(doc, plan, kind):
     """finds out what each keynote can sit on: plan.ways, and plan.why for the ones left out. Nothing stays in the model."""
     ways, why = {}, []
-    plan.said, plan.unsure = [], 0
     plan.ways, plan.why = None, why                                  # what was said so far, also when Revit stops it half way
     t = DB.Transaction(doc, u"Poch\u00e9: try the keynotes")
     t.Start()
@@ -491,7 +423,7 @@ def try_notes(doc, plan, kind):
         for i, v in enumerate(plan.views):
             view, parts = _draw(doc, v)
             for k, note, code in plan.tags(i):
-                way, said = _try(doc, view, parts, note, code, kind, v, FLAT, plan)
+                way, said = _try(doc, view, parts, note, code, kind, v, FLAT)
                 if way:
                     ways[(i, k)] = way
                 else:
@@ -607,31 +539,31 @@ def place_here(doc, plan, kind, spot, keep=False):
     """keynotes on a placed detail, plan.views holding only that one. Without keep it is a trial: it fills plan.ways,
     plan.why and plan.there, and takes everything back. With keep: one undo step, or nothing. Returns how many."""
     v = dict(plan.views[0], scale=spot.view.Scale)
-    ways, why, new = {}, [], []
+    ways, why, new, fresh = {}, [], [], []
     plan.said, plan.unsure = [], 0
+    if keep:
+        plan.said = [u"Before: " + x for x in what_is_there(doc, spot.view)]
     if not keep:
         plan.ways, plan.why, plan.there = None, why, 0
     t = DB.Transaction(doc, u"Poch\u00e9: keynotes on a detail" if keep else u"Poch\u00e9: try the keynotes")
     t.Start()
     try:
         place, parts = On(spot.detail), _parts(doc, spot.detail)
-        mine = set(e.Id.ToString() for _, e in parts)
-        for old in _keynotes_in(doc, spot.view):                       # blank ones on this detail's parts, from an earlier run
-            if _blank(old) and mine & set(i.ToString() for i in old.GetTaggedLocalElementIds()):
-                doc.Delete(old.Id)
+        fresh = _refresh(doc, spot.view, parts)
+        plan.updated = len(fresh)
         tagged = _tagged(doc, spot.view)
         if not place.upright(spot.view):
             raise Exception(u"This detail is turned or flipped in its view. Poch\u00e9 places keynotes on an upright one.")
         for k, note, code in plan.tags(0):
             if keep:
-                new.append((_note(doc, spot.view, parts, note, code, kind, plan.ways[(0, k)], v, place), code, plan.matches[note[u"note"]].text))
+                new.append((_note(doc, spot.view, parts, note, code, kind, plan.ways[(0, k)], v, place), code))
                 continue
             has = _there(tagged, parts, note, place)
             if has == code:
                 plan.there += 1
                 continue
             way, said = (None, [u"It has keynote %s already. Delete that one to place %s." % (has or u"(empty)", code)]) \
-                if has is not None else _try(doc, spot.view, parts, note, code, kind, v, place, plan)
+                if has is not None else _try(doc, spot.view, parts, note, code, kind, v, place)
             if way:
                 ways[(0, k)] = way
             else:
@@ -640,8 +572,9 @@ def place_here(doc, plan, kind, spot, keep=False):
             raise Exception(u"Revit didn't keep the change.")
     finally:
         _back(t)
-    for x in new:                                                    # once more, now that they are really there
-        _look_at(plan, *x)
+    if keep:                                                         # once more, now that they are really there
+        plan.unsure = sum(1 for tag, code in new + fresh if _shown(tag)[0] != code)
+        plan.said += [u"After: " + x for x in what_is_there(doc, spot.view)]
     if not keep:
         plan.ways = ways
     return len(new) if keep else len(ways)
