@@ -317,17 +317,46 @@ def _pack(sizes, taken, sheet):
     return out
 
 
-def grid(lines, sheet):
-    """the title block's own cells: (left, top, cell width, cell height, how many across, how many down), or None.
-    lines: [(x0, y0, x1, y1)] of the title block, from the sheet's lower left. A cell line may be drawn in pieces."""
+def long_lines(lines, sheet):
+    """([x of the long upright lines], [y of the long level ones]). A line may be drawn in pieces."""
     across, down = {}, {}
     for x0, y0, x1, y1 in lines:
         if abs(x0 - x1) < 0.1:
             across[round(x0, 0)] = across.get(round(x0, 0), 0) + abs(y1 - y0)
         elif abs(y0 - y1) < 0.1:
             down[round(y0, 0)] = down.get(round(y0, 0), 0) + abs(x1 - x0)
-    xs = _even(sorted(x for x, n in across.items() if n >= 0.6 * sheet[1]))
-    ys = _even(sorted(y for y, n in down.items() if n >= 0.5 * sheet[0]))
+    return sorted(x for x, n in across.items() if n >= 0.6 * sheet[1]), sorted(y for y, n in down.items() if n >= 0.5 * sheet[0])
+
+
+def border(lines, sheet):
+    """(left, bottom, right, top) of the widest area between the long lines, or None. For a title block without cells."""
+    out = []
+    for values in long_lines(lines, sheet):
+        gaps = [(b - a, a, b) for a, b in zip(values, values[1:])]
+        if not gaps or max(gaps)[0] < 100:
+            return None
+        out.append(max(gaps)[1:])
+    return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
+def from_one(a, b, sheet):
+    """the cells of a title block, from two corners of one of them, or None when that is no cell. The others follow in each
+    direction as far as the sheet goes; the strip at the right is the title block's own."""
+    (x0, x1), (y0, y1) = sorted((a[0], b[0])), sorted((a[1], b[1]))
+    wide, high = x1 - x0, y1 - y0
+    if wide < 60 or high < 60 or x0 < 0 or y0 < 0 or x1 > sheet[0] or y1 > sheet[1]:
+        return None
+    while x0 - wide > 3:
+        x0 -= wide
+    while y1 + high < sheet[1] - 3:
+        y1 += high
+    return x0, y1, wide, high, max(1, int((sheet[0] * 0.93 - x0) / wide)), max(1, int((y1 - 3) / high))
+
+
+def grid(lines, sheet):
+    """the title block's own cells: (left, top, cell width, cell height, how many across, how many down), or None.
+    lines: [(x0, y0, x1, y1)] of the title block, from the sheet's lower left."""
+    xs, ys = [_even(v) for v in long_lines(lines, sheet)]
     if not xs or not ys:
         return None
     return (xs[0], ys[-1], (xs[-1] - xs[0]) / (len(xs) - 1.0), (ys[-1] - ys[0]) / (len(ys) - 1.0), len(xs) - 1, len(ys) - 1)
@@ -357,11 +386,14 @@ def extent(view):
     return x0 / s - l, y0 / s - b - TITLE, x1 / s + r, y1 / s + t
 
 
-def arrange(pieces, list_size, sheet, taken, cells=None, start=None):
+def arrange(pieces, list_size, sheet, taken, cells=None, start=None, border=None):
     """details in columns of two, in the order of the detail file, each column lined up on its drawings' left edge, and the
     keynote list to the right, all tops level. In the title block's cells when they are known, else with even gaps.
     pieces: [(extent, left edge of the drawing from the origin) or None]. start: (left, top) to try first.
-    Returns ([origin or None], (left, top) of the list or None), or None when there is no room."""
+    border: the drawing area, for a title block without cells.
+    Returns ([origin or None], (left, top) of the list or None, [the room (left, bottom, right, top) of each or None],
+    whether it is in the cells), or
+    None when there is no room."""
     columns = [[i for i in (n, n + 1) if i < len(pieces) and pieces[i]] for n in range(0, len(pieces), 2)]
     columns = [c for c in columns if c]
     if cells:
@@ -370,6 +402,9 @@ def arrange(pieces, list_size, sheet, taken, cells=None, start=None):
         starts = [(left + c * wide, top - r * high) for r in range(ny) for c in range(nx)]
     else:
         area = (EDGE, EDGE, sheet[0] * (1 - STRIP), sheet[1] - EDGE)
+        if border:
+            area = (border[0] + PAD, border[1] + PAD, border[2] - PAD, border[3] - PAD)
+            start = start if start and start[0] >= area[0] and start[1] <= area[3] else None
         starts = ([start] if start else []) + [(x, y) for y in sorted(set([area[3]] + [t[1] - SPACE for t in taken]), reverse=True)
                                                for x in sorted(set([area[0]] + [t[2] + SPACE for t in taken]))]
 
@@ -377,7 +412,7 @@ def arrange(pieces, list_size, sheet, taken, cells=None, start=None):
         return math.ceil((size + 2 * PAD - 0.01) / cell) * cell if cells else size + SPACE
     pad = PAD if cells else 0.0
     for x, y in starts:
-        origins, boxes, at = [None] * len(pieces), [], x
+        origins, rooms, boxes, at = [None] * len(pieces), [None] * len(pieces), [], x
         for column in columns:
             first = min(pieces[i][0][0] - pieces[i][1] for i in column)
             width, low = max(pieces[i][0][2] - pieces[i][1] for i in column) - first, y
@@ -385,15 +420,17 @@ def arrange(pieces, list_size, sheet, taken, cells=None, start=None):
                 e, edge = pieces[i]
                 origins[i] = (at + pad - first - edge, low - pad - e[3])
                 boxes.append((origins[i][0] + e[0], origins[i][1] + e[1], origins[i][0] + e[2], origins[i][1] + e[3]))
-                low -= step(e[3] - e[1], cells[3] if cells else 0)
+                down = step(e[3] - e[1], cells[3] if cells else 0)
+                rooms[i] = (at, low - down, at + step(width, cells[2]), low) if cells else area
+                low -= down
             at += step(width, cells[2] if cells else 0)
         spot = (at + pad, y - pad) if list_size else None
         if spot:
             boxes.append((spot[0], spot[1] - list_size[1], spot[0] + list_size[0], spot[1]))
         if all(b[0] >= area[0] - 0.1 and b[1] >= area[1] - 0.1 and b[2] <= area[2] + 0.1 and b[3] <= area[3] + 0.1 and
                not any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken) for b in boxes):
-            return origins, spot
-    return arrange(pieces, list_size, sheet, taken, None, start) if cells else None
+            return origins, spot, rooms, bool(cells)
+    return arrange(pieces, list_size, sheet, taken, None, start, border) if cells else None
 
 
 def page(view):
@@ -410,6 +447,7 @@ class Plan(object):
         self.again = 0                                       # keynotes whose part gets its lost code back
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
         self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say
+        self.rooms, self.loose = {}, {}                      # for Placed: the area each has to stay in; views that wait off the sheet
         self.codes = sorted(set(matches[k].code for k in keys_of(views) if matches[k].code))
         sizes = [(size(v)[0], size(v)[1] + TITLE) for v in views]
         self.list_new = bool(self.codes) and not list_there
@@ -424,6 +462,8 @@ class Plan(object):
 
     def tags(self, i):
         """[(which note, note, code)] of view i: what can be placed, once the trial said how."""
+        if i in self.loose:
+            return []
         out = [(k, n, self.matches[n[u"note"]].code) for k, n in enumerate(self.views[i][u"notes"])]
         return [x for x in out if x[2] and (self.ways is None or (i, x[0]) in self.ways)]
 
@@ -452,30 +492,32 @@ class Plan(object):
 
 class Placed(Plan):
     """the details of one set on a sheet that may hold some of them: those move, the others are made.
-    here: what the sheet holds (size, taken, cells, old {title: (extent, scale)}, list_size or None, start)."""
+    here: what the sheet holds (size, taken, cells, border, old {title: (extent, scale)}, bare, start), and
+    loose {title: (view, detail)}: views that are on no sheet yet. They are used, not made again. The keynote list is
+    placed by hand, so it counts as something that is there."""
     def __init__(self, s, views, matches, here):
-        views = [dict(v, scale=here.old[v[u"title"]][1]) if v[u"title"] in here.old else v for v in views]
+        scales = dict([(t, x[1]) for t, x in here.old.items()] + [(t, x[0].Scale) for t, x in here.loose.items()])
+        views = [dict(v, scale=scales.get(v[u"title"], v[u"scale"])) for v in views]
         Plan.__init__(self, s, views, matches, here.size, [], True)
         self.taken = list(here.taken)
         self.old = dict((i, v[u"title"]) for i, v in enumerate(views) if v[u"title"] in here.old)
-        rows = LIST_ROW * (len(self.codes) + 2)
-        self.list_new = here.list_size is None and bool(self.codes)
-        size_ = (max(LIST_WIDTH, here.list_size[0]), max(rows, here.list_size[1])) if here.list_size else (LIST_WIDTH, rows) if self.codes else None
+        self.loose = dict((i, v[u"title"]) for i, v in enumerate(views) if v[u"title"] in here.loose)
         order = [v[u"title"] for v in s[u"views"]]
         pieces, where = [None] * len(order), dict((v[u"title"], i) for i, v in enumerate(views))
         for v in views:
             e = here.old[v[u"title"]][0] if v[u"title"] in here.old else extent(v)
+            if v[u"title"] in here.bare:                     # its keynotes are still to come, so it will grow
+                e = tuple(f(p, q) for f, p, q in zip((min, min, max, max), e, extent(v)))
             pieces[order.index(v[u"title"])] = (e, v[u"box"][0] / float(v[u"scale"]))
-        got = arrange(pieces, size_, here.size, self.taken, here.cells, here.start)
+        got = arrange(pieces, None, here.size, self.taken, here.cells, here.start, here.border)
         self.fits = got is not None
         if not self.fits:
             return
-        for title, at in zip(order, got[0]):
+        for title, at, room in zip(order, got[0], got[2]):
             if at:
-                self.origins[where[title]] = at
+                self.origins[where[title]], self.rooms[where[title]] = at, room
+        self.in_cells = got[3]
         self.spots = []
         for i, v in enumerate(views):
             (x, y), e = self.origins[i], extent(v)
             self.spots.append((x + e[0], y + e[1], x + e[2], y + e[3], True))
-        if got[1]:
-            self.list_spot = (got[1][0], got[1][1] - size_[1], got[1][0] + size_[0], got[1][1], True)

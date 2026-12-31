@@ -6,13 +6,14 @@ keynotes. It works with some of them loaded, and again when more come in. Layout
 """
 __title__ = "Place Details"
 __doc__ = (u"Puts the details of a door or wall type on the open sheet: two above each other and lined up, the next two beside "
-           u"them, and the keynote list to the right. You see the sheet before anything changes.\n\n"
+           u"them, in the boxes of your title block. You see the sheet before anything changes.\n\n"
            u"Use when: another detail family is loaded, or the details on a sheet need lining up.\n"
-           u"Changes in the model: adds views with their keynotes, and moves the details and the keynote list on this sheet. "
+           u"Changes in the model: adds views with their keynotes, and moves the details on this sheet. A keynote schedule stays where it is. "
            u"One undo step.")
 
 from pyrevit import DB, revit
 import poche_details as P
+import poche_details_frame as F
 import poche_details_revit as R
 import poche_details_window as W
 import poche_dialogs as D
@@ -21,6 +22,43 @@ import poche_ui as ui
 
 doc = revit.doc
 run = Run(doc, ui.exchange_dir(__file__), u"Place Details")
+
+
+def boxes(paper):
+    """the title block's boxes: read, known, or shown by one of them. Returns what to report."""
+    frame = F.Frame(doc, paper, run.home)
+    if not frame.cells and D.confirm(
+            u"Show Poch\u00e9 one box?", u"Poch\u00e9 can't read the boxes of this title block. Click two opposite corners of any one box. "
+            u"It is asked once for this title block.", yes=u"Show it", no=u"Skip", eyebrow=run.name):
+        try:
+            from Autodesk.Revit.UI.Selection import ObjectSnapTypes
+            snap, x, y = ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections, paper.corner[0], paper.corner[1]
+            a, b = [revit.uidoc.Selection.PickPoint(snap, u"Click %s of one box" % w) for w in (u"a corner", u"the opposite corner")]
+            if not frame.shown(*[(p.X * R.MM - x, p.Y * R.MM - y) for p in (a, b)]):
+                frame.said.append(u"The two corners don't make a box on this sheet.")
+        except Exception as ex:                                      # Esc too: even gaps instead
+            frame.said.append(u"No box was shown: %s" % ex)
+    paper.cells, paper.border = frame.cells, frame.border
+    return frame.said
+
+
+def on_views(plan, matches, sheet, one, titles):
+    """the keynotes for details that are on the sheet already: [(Plan, Spot)]. What can be placed is added to the plan."""
+    out, there = [], dict((x.family, x) for x in R.spots(doc, sheet))
+    for i, v in enumerate(plan.views):
+        if v[u"title"] not in titles or v[u"family"] not in there:
+            continue
+        sub = P.Plan(plan.set, [v], matches, P.page(v), [], True)
+        try:
+            R.place_here(doc, sub, one, there[v[u"family"]])
+        except Exception as ex:
+            plan.why.append((v[u"title"], u"Every note", [u"%s" % ex]))
+            continue
+        plan.why += sub.why
+        plan.ways.update(((i, k), way) for (_, k), way in sub.ways.items())
+        if sub.ways or sub.again or sub.updated:
+            out.append((sub, there[v[u"family"]]))
+    return out
 
 
 def main():
@@ -47,35 +85,68 @@ def main():
         run.say(u"Nothing was changed", u"Poch\u00e9 can't read this sheet.", u"%s" % ex)
         return
     views = [v for v in s[u"views"] if v[u"title"] in paper.old or (v[u"family"], v[u"type"]) in have]
-    state = W.State([s])
-    state.ticked = [v[u"title"] for v in views if v[u"title"] not in paper.old]
+    one, state = R.seed(doc), W.State([s])
+    bare = [t for t in paper.bare if t in paper.old]
+    state.ticked = [v[u"title"] for v in views if v[u"title"] not in paper.loose and (v[u"title"] not in paper.old or v[u"title"] in bare)]
+    if one is None and state.ticked and not D.confirm(
+            u"Place one keynote by hand first", R.NO_SEED + u" Without it the details come without keynotes.",
+            yes=u"Go on without", no=u"Stop here", eyebrow=run.name):
+        return
+    said = boxes(paper)
     if state.ticked and not run.notes(state):
         return
     matches = P.match(s, P.keys_of(views), P.open_notes(R.keynotes(doc)), run.memory.of(run.model, s))
-    plan, one = P.Placed(s, views, matches, paper), R.seed(doc)
+    plan = P.Placed(s, views, matches, paper)
     if not plan.fits:
         run.say(u"No room on this sheet", u"The details don't fit beside what is there. Make room, or open another sheet.")
         return
-    missing = [v[u"title"] for v in s[u"views"] if v not in views]
+    missing = [v for v in s[u"views"] if v not in views]
     if missing:
-        plan.notes.append(u"Not loaded yet: %s. Press Place Details again when they are." % u", ".join(missing))
+        plan.notes.append(u"Not loaded yet: %s. Press Place Details again when they are." % u", ".join(v[u"title"] for v in missing))
+        said += [u"Not found: %s. Its family is %s, type %s." % (v[u"title"], v[u"family"], v[u"type"]) for v in missing]
+        said.append(u"Detail families here: %s" % u", ".join(sorted(set(f for f, _ in have))[:60]))
+    if paper.cells and not plan.in_cells:
+        plan.notes.append(u"The details need more boxes than are free here, so they get even gaps.")
+    plan.notes += paper.elsewhere + [u"%s uses your own view, %s." % (t, R.name_of(paper.loose[t][0])) for _, t in sorted(plan.loose.items())]
     plan.notes += [u"%s stays at 1 : %d. The detail file has 1 : %d." % (v[u"title"], paper.old[v[u"title"]][1], v[u"scale"])
                    for v in views if v[u"title"] in paper.old and paper.old[v[u"title"]][1] != v[u"scale"]]
+    more = []
     if one is None and state.ticked:
         plan.ways, plan.why = {}, [(u"", u"Every note", [R.NO_SEED])]
     else:
         try:
             R.try_notes(doc, plan, one)
+            if one is not None:
+                more = on_views(plan, matches, sheet, one, bare)
         except Exception as ex:
             run.say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
             return
-    plan.said.append(u"Places: %s" % (u"the title block's %d by %d cells" % paper.cells[4:] if paper.cells else u"even gaps"))
+    if more:
+        plan.notes.append(u"Keynotes also go on what is here already: %s." % u", ".join(sub.views[0][u"title"] for sub, _ in more))
+    plan.said += said + [u"Places: %s" % (u"the title block's %d by %d boxes" % paper.cells[4:] if plan.in_cells else u"even gaps")]
     path = run.report(plan, one)
     if not W.preview(plan, sheet.SheetNumber, path):
         return
+    group = DB.TransactionGroup(doc, u"Poch\u00e9: place details")
+    group.Start()
     try:
+        placed = blank = 0
+        for sub, spot in more:
+            placed += R.place_here(doc, sub, one, spot, True) - sub.unsure
+            blank += sub.unsure
+        if more:                                                     # their boxes have grown: measure and plan again
+            now = R.OnSheet(doc, sheet, s)
+            now.cells, now.border = paper.cells, paper.border
+            again = P.Placed(s, views, matches, now)
+            if again.fits:
+                again.ways, again.why, again.said, again.notes = plan.ways, plan.why, plan.said, plan.notes
+                plan, paper = again, now
         made = R.make(doc, plan, paper, one)
+        made.tags, made.blank = made.tags + placed, made.blank + blank
+        group.Assimilate()
     except Exception as ex:
+        if group.HasStarted() and not group.HasEnded():
+            group.RollBack()
         run.say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
         return
     plan.said += made.said

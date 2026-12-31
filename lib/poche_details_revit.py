@@ -23,6 +23,7 @@ Families are never loaded from here.
 
 API (Revit API 25.5):
   ViewDrafting.Create, View.Scale / DetailLevel / ViewTemplateId / IsCategoryOverridable / SetCategoryOverrides,
+  View.Outline / Origin (paper size, for drafting views: Revit has no transforms for those), Viewport.GetLabelOutline,
   ViewSheet.GetAllViewports, Viewport.Create / SetBoxCenter / GetBoxOutline / CanAddViewToSheet,
   ViewSchedule.CreateKeynoteLegend ...................................................... db-u-v.md
   ItemFactoryBase.NewFamilyInstance(XYZ, FamilySymbol, View)
@@ -467,6 +468,8 @@ def try_notes(doc, plan, one):
     t.Start()
     try:
         for i, v in plan.fresh():
+            if i in plan.loose:
+                continue
             view, parts = _draw(doc, v, [])
             for k, note, code in plan.tags(i):
                 way, said = _try(doc, view, parts, note, code, one, v, FLAT)
@@ -500,10 +503,31 @@ class Made(object):
 
 # ---- making --------------------------------------------------------------------------------
 def _on_sheet(port, view, point):
-    """where a point of a view lands on its sheet, in mm."""
-    first = list(view.GetModelToProjectionTransforms())[0].GetModelToProjectionTransform()
-    p = port.GetProjectionToSheetTransform().OfPoint(first.OfPoint(point))
-    return p.X * MM, p.Y * MM
+    """where a point of a view lands on its sheet, in mm. Revit has no transforms for a drafting view: there the middle of the
+    view's own outline, in paper size, is the middle of its box on the sheet."""
+    try:
+        first = list(view.GetModelToProjectionTransforms())[0].GetModelToProjectionTransform()
+        p = port.GetProjectionToSheetTransform().OfPoint(first.OfPoint(point))
+        return p.X * MM, p.Y * MM
+    except Exception:
+        o, zero, middle, s = view.Outline, view.Origin, port.GetBoxCenter(), float(view.Scale)
+        d = DB.XYZ(point.X - zero.X, point.Y - zero.Y, point.Z - zero.Z)
+        x, y = d.DotProduct(view.RightDirection) / s, d.DotProduct(view.UpDirection) / s
+        return (middle.X + x - (o.Min.U + o.Max.U) / 2.0) * MM, (middle.Y + y - (o.Min.V + o.Max.V) / 2.0) * MM
+
+
+def _port_box(port):
+    """a view on its sheet with its title: (left, bottom, right, top) in mm."""
+    o = port.GetBoxOutline()
+    box = _box(o.MinimumPoint, o.MaximumPoint)
+    try:
+        o = port.GetLabelOutline()
+        low = _box(o.MinimumPoint, o.MaximumPoint)
+        if low[2] > low[0]:
+            box = (min(box[0], low[0]), min(box[1], low[1]), max(box[2], low[2]), max(box[3], low[3]))
+    except Exception:                                                # a view without a title
+        pass
+    return box
 
 
 def _shift(port, dx, dy):
@@ -517,31 +541,39 @@ def _settle(paper, port, view, point, to):
     _shift(port, to[0] + paper.corner[0] - x, to[1] + paper.corner[1] - y)
 
 
-def _title_lines(doc, sheet, corner):
-    """the title block's straight lines, from the sheet's lower left. Empty when Revit doesn't give them."""
-    out, look = [], DB.Options()
-    look.View = sheet
-    for b in DB.FilteredElementCollector(doc, sheet.Id).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType():
-        try:
-            todo = list(b.get_Geometry(look) or [])
-            while todo:
-                g = todo.pop()
-                if isinstance(g, DB.GeometryInstance):
-                    todo += list(g.GetInstanceGeometry())
-                elif isinstance(g, DB.Line):
-                    p, q = g.GetEndPoint(0), g.GetEndPoint(1)
-                    out.append((p.X * MM - corner[0], p.Y * MM - corner[1], q.X * MM - corner[0], q.Y * MM - corner[1]))
-        except Exception:                                            # only its cells are lost: even gaps instead
+def _off_sheet(doc, sheet, s):
+    """where the details of a set are, besides this sheet: ({title: (view, detail)} on no sheet, [in words, on another sheet],
+    titles of those here that still need their keynotes). One keynote is the one to copy; two or more are someone's choice."""
+    titles, on = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
+    for x in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
+        for i in x.GetAllPlacedViews():
+            on[i.ToString()] = x
+    loose, other, bare, here = {}, [], [], set()
+    for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
+        if not isinstance(e, DB.FamilyInstance) or e.SuperComponent is not None or name_of(e.Symbol.Family) not in titles:
             continue
-    return out
+        title, view = titles[name_of(e.Symbol.Family)], doc.GetElement(e.OwnerViewId)
+        home = on.get(view.Id.ToString()) if view is not None else None
+        if view is None or view.IsTemplate or isinstance(view, DB.ViewSheet):
+            continue
+        if home is None:
+            loose.setdefault(title, (view, e))
+        elif home.Id == sheet.Id:
+            here.add(title)
+            if sum(1 for t in _keynotes_in(doc, view) if _shown(t)[1]) < 2:
+                bare.append(title)
+        else:
+            other.append((title, u"%s is also on sheet %s, in %s." % (title, home.SheetNumber, name_of(view))))
+    return dict((t, x) for t, x in loose.items() if t not in here), [w for t, w in other if t not in here], bare
 
 
 class OnSheet(Paper):
-    """a sheet for a Placed plan: its cells, the details of a set that are on it, its keynote list, and what else is there."""
+    """a sheet for a Placed plan: its cells, the details of a set that are on it, and what else is there."""
     def __init__(self, doc, sheet, s):
         Paper.__init__(self, doc, sheet)
-        self.taken, self.old, self.ports, self.list, self.list_size, self.start = [], {}, {}, None, None, None
-        self.cells = P.grid(_title_lines(doc, sheet, self.corner), self.size)
+        self.taken, self.old, self.ports, self.start = [], {}, {}, None
+        self.cells = self.border = None                              # filled in by poche_details_frame
+        self.loose, self.elsewhere, self.bare = _off_sheet(doc, sheet, s)
         titles, found = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
         for x in spots(doc, sheet):
             if x.family in titles:
@@ -549,15 +581,7 @@ class OnSheet(Paper):
         tops = []
         for pid in sheet.GetAllViewports():
             port = doc.GetElement(pid)
-            o, box = port.GetBoxOutline(), None
-            box = _box(o.MinimumPoint, o.MaximumPoint)
-            try:
-                o = port.GetLabelOutline()
-                low = _box(o.MinimumPoint, o.MaximumPoint)
-                if low[2] > low[0]:
-                    box = (min(box[0], low[0]), min(box[1], low[1]), max(box[2], low[2]), max(box[3], low[3]))
-            except Exception:                                        # a view without a title
-                pass
+            box = _port_box(port)
             here = [x for x in found.get(port.ViewId.ToString(), []) if titles[x.family] not in self.old]
             if not here:
                 self._take(box)
@@ -572,50 +596,71 @@ class OnSheet(Paper):
             b = i.get_BoundingBox(sheet)
             if i.IsTitleblockRevisionSchedule or b is None:
                 continue
-            b = _box(b.Min, b.Max)
-            d = doc.GetElement(i.ScheduleId).Definition
-            if self.list is None and d.CategoryId == DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags):
-                self.list, self.list_size = (i, b), (b[2] - b[0], b[3] - b[1])
-            else:
-                self._take(b)
+            self._take(_box(b.Min, b.Max))                           # a keynote list too: it is placed by hand and stays
         if tops:
             self.start = min(t[0] for t in tops), max(t[1] for t in tops)
+
+    def inside(self, doc, plan, ports, said):
+        """measures what Revit made of it, and moves each view until it is in its room. The views above each other move
+        sideways together, so they stay lined up. ports: {which view: its viewport}"""
+        order = [v[u"title"] for v in plan.set[u"views"]]
+        columns, need = {}, {}
+        for i, port in ports.items():
+            b, room = _port_box(port), plan.rooms.get(i)
+            if room is None:
+                continue
+            x, y = self.corner
+            l, low, r, up = room[0] + x + P.PAD, room[1] + y + P.PAD, room[2] + x - P.PAD, room[3] + y - P.PAD
+            title = plan.views[i][u"title"]
+            if b[2] - b[0] > r - l + 0.5 or b[3] - b[1] > up - low + 0.5:
+                said.append(u"%s takes %d x %d mm with its title and notes, more than its room of %d x %d." % (
+                    title, b[2] - b[0], b[3] - b[1], r - l, up - low))
+            need[i] = (l - b[0], r - b[2], up - b[3] if b[3] > up or b[3] - b[1] > up - low else max(0.0, low - b[1]))
+            columns.setdefault(order.index(title) // 2, []).append(i)
+        for column in columns.values():
+            right, left = max(need[i][0] for i in column), min(need[i][1] for i in column)
+            dx = right if right > 0 else min(0.0, left)              # the left border counts most
+            for i in column:
+                if abs(dx) > 0.05 or abs(need[i][2]) > 0.05:
+                    _soft(doc, said, u"moving %s into its box" % plan.views[i][u"title"], lambda: _shift(ports[i], dx, need[i][2]) or True)
 
     def move(self, doc, plan, said):
         """what was there already, to its place in the plan."""
         for i, title in plan.old.items():
             port, view, point = self.ports[title]
             _soft(doc, said, u"moving %s" % title, lambda: _settle(self, port, view, point, plan.origins[i]))
-        if self.list and plan.list_spot:
-            i, b = self.list
-            p, dx, dy = i.Point, plan.list_spot[0] + self.corner[0] - b[0], plan.list_spot[3] + self.corner[1] - b[3]
-            _soft(doc, said, u"moving the keynote list", lambda: _set(i, "Point", DB.XYZ(p.X + dx / MM, p.Y + dy / MM, p.Z)))
 
 
 def make(doc, plan, paper, one):
     """everything of the plan in one undo step. Raises when Revit refuses, and then nothing was changed."""
-    made, new = Made(), []
+    made, new, ports = Made(), [], {}
     said = made.said
     t = DB.Transaction(doc, u"Poch\u00e9: detail starter")
     t.Start()
     try:
         names = view_names(doc)
         for i, v in plan.fresh():
-            view, parts = _draw(doc, v, said)
-            name, n = plan.name(v), 2
-            while name in names:
-                name, n = u"%s %d" % (plan.name(v), n), n + 1
-            if not _soft(doc, said, u"the name %s" % name, lambda: _set(view, "Name", name)):
-                name = name_of(view)
+            zero, own = _at(0, 0), i in plan.loose
+            if own:                                                  # someone's own view: it is only put on the sheet
+                view, detail = paper.loose[v[u"title"]]
+                name, zero = name_of(view), On(detail).at(0, 0)
+            else:
+                view, parts = _draw(doc, v, said)
+                name, n = plan.name(v), 2
+                while name in names:
+                    name, n = u"%s %d" % (plan.name(v), n), n + 1
+                if not _soft(doc, said, u"the name %s" % name, lambda: _set(view, "Name", name)):
+                    name = name_of(view)
             p = view.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
-            if p is not None and not p.IsReadOnly:
+            if not own and p is not None and not p.IsReadOnly:
                 _soft(doc, said, u"the title of %s" % name, lambda: p.Set(v[u"title"].upper()))
             for k, note, code in plan.tags(i):
                 tag = _soft(doc, said, u"keynote %s in %s" % (code, name),
                             lambda: _note(doc, view, parts, note, code, one, plan.ways[(i, k)], v))
                 if tag is not None:
                     new.append((tag, code))
-            _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
+            if new and not own:
+                _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
             doc.Regenerate()
             if not DB.Viewport.CanAddViewToSheet(doc, paper.sheet.Id, view.Id):
                 raise Exception(u"Revit won't put %s on this sheet." % plan.name(v))
@@ -625,10 +670,14 @@ def make(doc, plan, paper, one):
             _soft(doc, said, u"the place of %s" % name, lambda: port.SetBoxCenter(middle))
             if i in plan.origins:
                 doc.Regenerate()
-                _soft(doc, said, u"lining up %s" % name, lambda: _settle(paper, port, view, _at(0, 0), plan.origins[i]))
+                _soft(doc, said, u"lining up %s" % name, lambda: _settle(paper, port, view, zero, plan.origins[i]))
+                ports[i] = port
             made.views.append(name)
         if plan.old or plan.origins:
             paper.move(doc, plan, said)
+            ports.update((i, paper.ports[title][0]) for i, title in plan.old.items())
+            doc.Regenerate()
+            paper.inside(doc, plan, ports, said)
         if plan.list_spot and plan.list_new and (new or plan.old):
             def put():
                 schedule = _keynote_list(doc)
