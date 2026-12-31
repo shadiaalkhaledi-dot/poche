@@ -62,8 +62,14 @@ def pyrevit_modules(sim):
             "pyrevit": Plain(DB=from_revit.DB, HOST_APP=Plain(version=2025), revit=Plain(doc=sim.document))}
 
 
+class References(object):
+    """clr.Reference[kind](): the box that a call puts an answer in."""
+    def __getitem__(self, kind):
+        return lambda value=None: Plain(Value=value, _sim_type=kind._sim_type)
+
+
 def importer(sim, script, folders, loaded):
-    clr = Plain(AddReference=lambda name: None)
+    clr = Plain(AddReference=lambda name: None, Reference=References())
     shims = dynamo_modules(sim) if sim.host == "dynamo" else pyrevit_modules(sim)
 
     def load(name, globals=None, locals=None, fromlist=(), level=0):
