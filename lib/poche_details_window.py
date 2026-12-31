@@ -336,13 +336,16 @@ def left_out(plan, most=None):
 class _Preview(D.PocheWindow):
     def __init__(self, plan, sheet, report, here):
         tags = plan.tag_count()
-        lines = [(len(plan.views), u"drafting view, set to Fine", u"drafting views, set to Fine"),
-                 (len(plan.views), u"detail placed", u"details placed, one in each view"),
+        lines = [(len(plan.fresh()), u"drafting view, set to Fine", u"drafting views, set to Fine"),
+                 (len(plan.fresh()), u"detail placed", u"details placed, one in each view"),
+                 (len(plan.old), u"detail that is there moves", u"details that are there move"),
+                 (1 if plan.old and plan.list_spot and not plan.list_new else 0, u"keynote list moves beside them", u""),
                  (tags, u"keynote, grey", u"keynotes, grey"),
-                 (1 if tags and plan.list_new else 0, u"keynote list for this sheet", u"")]
+                 (1 if (tags or plan.old) and plan.list_new else 0, u"keynote list for this sheet", u"")]
         if here:
             lines = [(tags, u"keynote, on its own part or on a keynote point", u"keynotes, each on its own part or on a keynote point"),
                      (plan.updated, u"blank box from an earlier run goes", u"blank boxes from earlier runs go"),
+                     (plan.again, u"keynote gets its lost code back", u"keynotes get their lost codes back"),
                      (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
@@ -356,6 +359,7 @@ class _Preview(D.PocheWindow):
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
                                u"%d notes aren't in the keynote file, so they are left out."))
         off = [] if here else plan.beside()
+        warn += plan.notes
         if here and here.notes:
             warn += here.notes
         if off:
@@ -364,7 +368,7 @@ class _Preview(D.PocheWindow):
                          u'<TextBlock Text="%s" TextWrapping="Wrap" FontSize="12"/></Border>' % D.esc(w) for w in warn)
         body = (u'<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
                 u'%s<StackPanel Grid.Column="1" Margin="24,0,0,0"><TextBlock Text="%s" %s Margin="0,0,0,12"/>%s</StackPanel></Grid>'
-                % (sheet_xaml(plan, bool(tags)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
+                % (sheet_xaml(plan, bool(tags or plan.old)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
         D.PocheWindow.__init__(self, u"Keynotes for %s" % here.view if here else u"Sheet %s, before you make it" % sheet, body,
                                [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Place them" if here else u"Make them", u"primary")],
                                message=u"The picture shows where each one goes. Your view and sheet stay as they are." if here else
@@ -372,7 +376,7 @@ class _Preview(D.PocheWindow):
                                eyebrow=EYE, width=1080, foot=u"One undo takes it all back.")
         self.back_b.Click += self._cancel
         self.make_b.Click += lambda a, b: self.done(True)
-        self.make_b.IsEnabled = bool(tags or plan.updated) or not here
+        self.make_b.IsEnabled = bool(tags or plan.updated or plan.again) or not here
 
     def accept(self):
         if self.make_b.IsEnabled:

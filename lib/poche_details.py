@@ -18,6 +18,7 @@ Sheets are in paper mm from the lower left, like Revit's. Runs on IronPython 2.7
 import io
 import itertools
 import json
+import math
 import os
 
 import poche_keynotes as K
@@ -26,6 +27,7 @@ from poche_printsets import bad_chars
 FORMAT = u"poche-details/1"
 LEAD, STUB, TAG, ROW = 8.0, 4.0, 12.0, 4.5      # paper mm: leader past the drawing, to the note, a note's width, notes apart
 GAP, EDGE, TITLE, STRIP = 8.0, 12.0, 14.0, 0.2  # between views, at the sheet's edge, a view's title, share kept for the title block
+PAD, SPACE = 6.0, 15.0                          # inside a title block's cell; between details without cells
 LIST_WIDTH, LIST_ROW = 80.0, 7.0                # the keynote list
 SIDES = (u"L", u"R", u"TL", u"TR", u"BL", u"BR")
 FOUND, MISSING, OFF = u"found", u"missing", u"off"
@@ -315,6 +317,85 @@ def _pack(sizes, taken, sheet):
     return out
 
 
+def grid(lines, sheet):
+    """the title block's own cells: (left, top, cell width, cell height, how many across, how many down), or None.
+    lines: [(x0, y0, x1, y1)] of the title block, from the sheet's lower left. A cell line may be drawn in pieces."""
+    across, down = {}, {}
+    for x0, y0, x1, y1 in lines:
+        if abs(x0 - x1) < 0.1:
+            across[round(x0, 0)] = across.get(round(x0, 0), 0) + abs(y1 - y0)
+        elif abs(y0 - y1) < 0.1:
+            down[round(y0, 0)] = down.get(round(y0, 0), 0) + abs(x1 - x0)
+    xs = _even(sorted(x for x, n in across.items() if n >= 0.6 * sheet[1]))
+    ys = _even(sorted(y for y, n in down.items() if n >= 0.5 * sheet[0]))
+    if not xs or not ys:
+        return None
+    return (xs[0], ys[-1], (xs[-1] - xs[0]) / (len(xs) - 1.0), (ys[-1] - ys[0]) / (len(ys) - 1.0), len(xs) - 1, len(ys) - 1)
+
+
+def _even(values):
+    """the longest run with the same step, of three lines or more and at least 60 mm apart."""
+    best = []
+    for i, a in enumerate(values):
+        for b in values[i + 1:]:
+            if b - a < 60:
+                continue
+            run = [a, b]
+            while True:
+                near = [v for v in values if abs(v - run[-1] - (b - a)) <= 1.5]
+                if not near:
+                    break
+                run.append(near[0])
+            if len(run) > max(2, len(best)):
+                best = run
+    return best
+
+
+def extent(view):
+    """(left, bottom, right, top) on paper from the family's own origin, with its notes and title."""
+    s, (x0, x1, y0, y1), (l, r, b, t) = float(view[u"scale"]), view[u"box"], outline(view)
+    return x0 / s - l, y0 / s - b - TITLE, x1 / s + r, y1 / s + t
+
+
+def arrange(pieces, list_size, sheet, taken, cells=None, start=None):
+    """details in columns of two, in the order of the detail file, each column lined up on its drawings' left edge, and the
+    keynote list to the right, all tops level. In the title block's cells when they are known, else with even gaps.
+    pieces: [(extent, left edge of the drawing from the origin) or None]. start: (left, top) to try first.
+    Returns ([origin or None], (left, top) of the list or None), or None when there is no room."""
+    columns = [[i for i in (n, n + 1) if i < len(pieces) and pieces[i]] for n in range(0, len(pieces), 2)]
+    columns = [c for c in columns if c]
+    if cells:
+        left, top, wide, high, nx, ny = cells
+        area = (left, top - ny * high, left + nx * wide, top)
+        starts = [(left + c * wide, top - r * high) for r in range(ny) for c in range(nx)]
+    else:
+        area = (EDGE, EDGE, sheet[0] * (1 - STRIP), sheet[1] - EDGE)
+        starts = ([start] if start else []) + [(x, y) for y in sorted(set([area[3]] + [t[1] - SPACE for t in taken]), reverse=True)
+                                               for x in sorted(set([area[0]] + [t[2] + SPACE for t in taken]))]
+
+    def step(size, cell):
+        return math.ceil((size + 2 * PAD - 0.01) / cell) * cell if cells else size + SPACE
+    pad = PAD if cells else 0.0
+    for x, y in starts:
+        origins, boxes, at = [None] * len(pieces), [], x
+        for column in columns:
+            first = min(pieces[i][0][0] - pieces[i][1] for i in column)
+            width, low = max(pieces[i][0][2] - pieces[i][1] for i in column) - first, y
+            for i in column:
+                e, edge = pieces[i]
+                origins[i] = (at + pad - first - edge, low - pad - e[3])
+                boxes.append((origins[i][0] + e[0], origins[i][1] + e[1], origins[i][0] + e[2], origins[i][1] + e[3]))
+                low -= step(e[3] - e[1], cells[3] if cells else 0)
+            at += step(width, cells[2] if cells else 0)
+        spot = (at + pad, y - pad) if list_size else None
+        if spot:
+            boxes.append((spot[0], spot[1] - list_size[1], spot[0] + list_size[0], spot[1]))
+        if all(b[0] >= area[0] - 0.1 and b[1] >= area[1] - 0.1 and b[2] <= area[2] + 0.1 and b[3] <= area[3] + 0.1 and
+               not any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken) for b in boxes):
+            return origins, spot
+    return arrange(pieces, list_size, sheet, taken, None, start) if cells else None
+
+
 def page(view):
     """a sheet just big enough for one view, to draw it on: for a detail that is on a sheet already."""
     w, h = size(view)
@@ -326,7 +407,9 @@ class Plan(object):
     def __init__(self, s, views, matches, sheet, taken, list_there):
         self.set, self.matches, self.sheet, self.taken = s, matches, sheet, list(taken)
         self.views, self.ways, self.why, self.there = list(views), None, [], 0
+        self.again = 0                                       # keynotes whose part gets its lost code back
         self.said, self.unsure, self.updated = [], 0, 0      # for the report; blank after placing; blank ones taken away
+        self.old, self.origins, self.notes = {}, {}, []      # for Placed: views that are there, where each origin goes, what to say
         self.codes = sorted(set(matches[k].code for k in keys_of(views) if matches[k].code))
         sizes = [(size(v)[0], size(v)[1] + TITLE) for v in views]
         self.list_new = bool(self.codes) and not list_there
@@ -357,7 +440,42 @@ class Plan(object):
         w, h = size(self.views[i])
         return self.spots[i][0] + w / 2, self.spots[i][3] - h / 2
 
+    def fresh(self):
+        """[(i, view)] that still has to be made."""
+        return [(i, v) for i, v in enumerate(self.views) if i not in self.old]
+
     def beside(self):
         """titles of what has no room on the sheet."""
         return [v[u"title"] for v, b in zip(self.views, self.spots) if not b[4]] + \
             ([u"The keynote list"] if self.list_spot and not self.list_spot[4] else [])
+
+
+class Placed(Plan):
+    """the details of one set on a sheet that may hold some of them: those move, the others are made.
+    here: what the sheet holds (size, taken, cells, old {title: (extent, scale)}, list_size or None, start)."""
+    def __init__(self, s, views, matches, here):
+        views = [dict(v, scale=here.old[v[u"title"]][1]) if v[u"title"] in here.old else v for v in views]
+        Plan.__init__(self, s, views, matches, here.size, [], True)
+        self.taken = list(here.taken)
+        self.old = dict((i, v[u"title"]) for i, v in enumerate(views) if v[u"title"] in here.old)
+        rows = LIST_ROW * (len(self.codes) + 2)
+        self.list_new = here.list_size is None and bool(self.codes)
+        size_ = (max(LIST_WIDTH, here.list_size[0]), max(rows, here.list_size[1])) if here.list_size else (LIST_WIDTH, rows) if self.codes else None
+        order = [v[u"title"] for v in s[u"views"]]
+        pieces, where = [None] * len(order), dict((v[u"title"], i) for i, v in enumerate(views))
+        for v in views:
+            e = here.old[v[u"title"]][0] if v[u"title"] in here.old else extent(v)
+            pieces[order.index(v[u"title"])] = (e, v[u"box"][0] / float(v[u"scale"]))
+        got = arrange(pieces, size_, here.size, self.taken, here.cells, here.start)
+        self.fits = got is not None
+        if not self.fits:
+            return
+        for title, at in zip(order, got[0]):
+            if at:
+                self.origins[where[title]] = at
+        self.spots = []
+        for i, v in enumerate(views):
+            (x, y), e = self.origins[i], extent(v)
+            self.spots.append((x + e[0], y + e[1], x + e[2], y + e[3], True))
+        if got[1]:
+            self.list_spot = (got[1][0], got[1][1] - size_[1], got[1][0] + size_[0], got[1][1], True)

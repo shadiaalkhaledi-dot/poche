@@ -16,6 +16,8 @@ keynote: it follows its part and counts for a keynote legend. So a model needs o
 once: seed(doc) finds it, and it is never changed.
 A note that can't have either is left out, and the preview says why.
 
+OnSheet(doc, sheet, set) reads which details a sheet holds and where, and make() with a Placed plan moves those and makes
+the others.
 place_here(doc, plan, one, spot) does the same for a detail that is placed already, in the view it is in.
 Families are never loaded from here.
 
@@ -32,6 +34,9 @@ API (Revit API 25.5):
   IndependentTag.GetTaggedReferences / AddReferences / RemoveReferences / HasLeader, LeaderEndCondition,
   SetLeaderEnd, SetLeaderElbow, TagHeadPosition .......................................... db-g-i.md
   KeynoteTable.GetKeynoteTable, KeyBasedTreeEntryTable.GetKeyBasedTreeEntries ............ db-j-l.md
+  Viewport.GetLabelOutline / GetProjectionToSheetTransform / GetBoxCenter, View.GetModelToProjectionTransforms,
+  TransformWithBoundary.GetModelToProjectionTransform, ScheduleSheetInstance.Point ........ db-u-v.md, db-t.md, db-s.md
+  Element.Geometry(Options with View), GeometryInstance.GetInstanceGeometry, Line ......... db-e.md, db-g-i.md
   ScheduleSheetInstance.Create, ScheduleDefinition.IsFilteredBySheet / CategoryId ........ db-s.md
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
@@ -274,14 +279,19 @@ def _whole(e):
 
 
 def seed(doc, view=None):
-    """a real element keynote on a detail item, to copy: from this view if it has one, else from any. None without."""
+    """a real element keynote on a detail item, to copy: from this view if it has one, else from any. None without.
+    One whose part has lost its code, because its family was loaded again, still does when there is no other."""
+    spare = None
     for where in ([view, None] if view is not None else [None]):
         for t in _keynotes_in(doc, where):
             ids = list(t.GetTaggedLocalElementIds())
             on = doc.GetElement(ids[0]) if len(ids) == 1 else None
-            if isinstance(on, DB.FamilyInstance) and _real(t, _type_code(doc, on)) and _whole(on).OwnerViewId == t.OwnerViewId:
-                return t
-    return None
+            if isinstance(on, DB.FamilyInstance) and _whole(on).OwnerViewId == t.OwnerViewId:
+                if _real(t, _type_code(doc, on)):
+                    return t
+                if spare is None and _source(t).lower() == u"element":
+                    spare = t
+    return spare
 
 
 def where(doc, one):
@@ -427,7 +437,7 @@ def try_notes(doc, plan, one):
     t = DB.Transaction(doc, u"Poch\u00e9: try the keynotes")
     t.Start()
     try:
-        for i, v in enumerate(plan.views):
+        for i, v in plan.fresh():
             view, parts = _draw(doc, v)
             for k, note, code in plan.tags(i):
                 way, said = _try(doc, view, parts, note, code, one, v, FLAT)
@@ -460,15 +470,112 @@ class Made(object):
 
 
 # ---- making --------------------------------------------------------------------------------
+def _on_sheet(port, view, point):
+    """where a point of a view lands on its sheet, in mm."""
+    first = list(view.GetModelToProjectionTransforms())[0].GetModelToProjectionTransform()
+    p = port.GetProjectionToSheetTransform().OfPoint(first.OfPoint(point))
+    return p.X * MM, p.Y * MM
+
+
+def _shift(port, dx, dy):
+    c = port.GetBoxCenter()
+    port.SetBoxCenter(DB.XYZ(c.X + dx / MM, c.Y + dy / MM, 0))
+
+
+def _settle(paper, port, view, point, to):
+    """moves a view on its sheet until this point of it is where the plan has it."""
+    x, y = _on_sheet(port, view, point)
+    _shift(port, to[0] + paper.corner[0] - x, to[1] + paper.corner[1] - y)
+
+
+def _title_lines(doc, sheet, corner):
+    """the title block's straight lines, from the sheet's lower left. Empty when Revit doesn't give them."""
+    out, look = [], DB.Options()
+    look.View = sheet
+    for b in DB.FilteredElementCollector(doc, sheet.Id).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType():
+        try:
+            todo = list(b.get_Geometry(look) or [])
+            while todo:
+                g = todo.pop()
+                if isinstance(g, DB.GeometryInstance):
+                    todo += list(g.GetInstanceGeometry())
+                elif isinstance(g, DB.Line):
+                    p, q = g.GetEndPoint(0), g.GetEndPoint(1)
+                    out.append((p.X * MM - corner[0], p.Y * MM - corner[1], q.X * MM - corner[0], q.Y * MM - corner[1]))
+        except Exception:                                            # only its cells are lost: even gaps instead
+            continue
+    return out
+
+
+class OnSheet(Paper):
+    """a sheet for a Placed plan: its cells, the details of a set that are on it, its keynote list, and what else is there."""
+    def __init__(self, doc, sheet, s):
+        Paper.__init__(self, doc, sheet)
+        self.taken, self.old, self.ports, self.list, self.list_size, self.start = [], {}, {}, None, None, None
+        self.cells = P.grid(_title_lines(doc, sheet, self.corner), self.size)
+        titles, found = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
+        for x in spots(doc, sheet):
+            if x.family in titles:
+                found.setdefault(x.view.Id.ToString(), []).append(x)
+        tops = []
+        for pid in sheet.GetAllViewports():
+            port = doc.GetElement(pid)
+            o, box = port.GetBoxOutline(), None
+            box = _box(o.MinimumPoint, o.MaximumPoint)
+            try:
+                o = port.GetLabelOutline()
+                low = _box(o.MinimumPoint, o.MaximumPoint)
+                if low[2] > low[0]:
+                    box = (min(box[0], low[0]), min(box[1], low[1]), max(box[2], low[2]), max(box[3], low[3]))
+            except Exception:                                        # a view without a title
+                pass
+            here = [x for x in found.get(port.ViewId.ToString(), []) if titles[x.family] not in self.old]
+            if not here:
+                self._take(box)
+                continue
+            view, point = here[0].view, On(here[0].detail).at(0, 0)
+            x, y = _on_sheet(port, view, point)
+            title = titles[here[0].family]
+            self.old[title] = ((box[0] - x, box[1] - y, box[2] - x, box[3] - y), view.Scale)
+            self.ports[title] = (port, view, point)
+            tops.append((box[0] - self.corner[0], box[3] - self.corner[1]))
+        for i in DB.FilteredElementCollector(doc, sheet.Id).OfClass(DB.ScheduleSheetInstance):
+            b = i.get_BoundingBox(sheet)
+            if i.IsTitleblockRevisionSchedule or b is None:
+                continue
+            b = _box(b.Min, b.Max)
+            d = doc.GetElement(i.ScheduleId).Definition
+            if self.list is None and d.CategoryId == DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags):
+                self.list, self.list_size = (i, b), (b[2] - b[0], b[3] - b[1])
+            else:
+                self._take(b)
+        if tops:
+            self.start = min(t[0] for t in tops), max(t[1] for t in tops)
+
+    def move(self, doc, plan):
+        """what was there already, to its place in the plan."""
+        for i, title in plan.old.items():
+            port, view, point = self.ports[title]
+            _settle(self, port, view, point, plan.origins[i])
+        if self.list and plan.list_spot:
+            i, b = self.list
+            p, dx, dy = i.Point, plan.list_spot[0] + self.corner[0] - b[0], plan.list_spot[3] + self.corner[1] - b[3]
+            i.Point = DB.XYZ(p.X + dx / MM, p.Y + dy / MM, p.Z)
+
+
 def make(doc, plan, paper, one):
     """everything of the plan in one undo step. Raises when Revit refuses, and then nothing was changed."""
     made, new = Made(), []
     t = DB.Transaction(doc, u"Poch\u00e9: detail starter")
     t.Start()
     try:
-        for i, v in enumerate(plan.views):
+        names = view_names(doc)
+        for i, v in plan.fresh():
             view, parts = _draw(doc, v)
-            view.Name = plan.name(v)
+            name, n = plan.name(v), 2
+            while name in names:
+                name, n = u"%s %d" % (plan.name(v), n), n + 1
+            view.Name = name
             p = view.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             if p is not None and not p.IsReadOnly:
                 p.Set(v[u"title"].upper())
@@ -484,8 +591,13 @@ def make(doc, plan, paper, one):
             port = DB.Viewport.Create(doc, paper.sheet.Id, view.Id, middle)
             doc.Regenerate()
             port.SetBoxCenter(middle)
-            made.views.append(plan.name(v))
-        if plan.list_spot and new:
+            if i in plan.origins:
+                doc.Regenerate()
+                _settle(paper, port, view, _at(0, 0), plan.origins[i])
+            made.views.append(name)
+        if plan.old or plan.origins:
+            paper.move(doc, plan)
+        if plan.list_spot and plan.list_new and (new or plan.old):
             schedule = _keynote_list(doc)
             DB.ScheduleSheetInstance.Create(doc, paper.sheet.Id, schedule.Id, paper.at(plan.list_spot[0], plan.list_spot[3]))
             made.list = name_of(schedule)
@@ -526,7 +638,7 @@ def _tagged(doc, view):
     for t in _keynotes_in(doc, view):
         for i in t.GetTaggedLocalElementIds():
             e = doc.GetElement(i)
-            out.append((e, _shown(t)[0] or (_code_on(e.Symbol) if isinstance(e, DB.FamilyInstance) else u"")))
+            out.append((e, _shown(t)[0].strip(u"?") or (_code_on(e.Symbol) if isinstance(e, DB.FamilyInstance) else u"")))
     return out
 
 
@@ -543,6 +655,17 @@ def _there(tagged, parts, note, place):
     return None
 
 
+def _restore(plan, tagged, parts, place):
+    """codes back on parts whose keynote is there but shows nothing."""
+    for n in plan.views[0][u"notes"]:
+        code = plan.matches[n[u"note"]].code
+        if code and n.get(u"part") and _there(tagged, parts, n, place) == u"":
+            try:
+                _on_part(parts, n, code, place)
+            except Exception:                                        # the preview has said why
+                pass
+
+
 def place_here(doc, plan, one, spot, keep=False):
     """keynotes on a placed detail, plan.views holding only that one. Without keep it is a trial: it fills plan.ways,
     plan.why and plan.there, and takes everything back. With keep: one undo step, or nothing. Returns how many."""
@@ -552,7 +675,7 @@ def place_here(doc, plan, one, spot, keep=False):
     if keep:
         plan.said = [u"Before: " + x for x in what_is_there(doc, spot.view)]
     if not keep:
-        plan.ways, plan.why, plan.there = None, why, 0
+        plan.ways, plan.why, plan.there, plan.again = None, why, 0, 0
     t = DB.Transaction(doc, u"Poch\u00e9: keynotes on a detail" if keep else u"Poch\u00e9: try the keynotes")
     t.Start()
     try:
@@ -561,11 +684,19 @@ def place_here(doc, plan, one, spot, keep=False):
         tagged = _tagged(doc, spot.view)
         if not place.upright(spot.view):
             raise Exception(u"This detail is turned or flipped in its view. Poch\u00e9 places keynotes on an upright one.")
+        if keep:
+            _restore(plan, tagged, parts, place)
         for k, note, code in plan.tags(0):
             if keep:
                 new.append((_note(doc, spot.view, parts, note, code, one, plan.ways[(0, k)], v, place), code))
                 continue
             has = _there(tagged, parts, note, place)
+            if has == u"" and note.get(u"part"):                      # its family was loaded again, and the type lost its code
+                try:
+                    _on_part(parts, note, code, place)
+                    has, plan.again = code, plan.again + 1
+                except Exception:
+                    pass
             if has == code:
                 plan.there += 1
                 continue
