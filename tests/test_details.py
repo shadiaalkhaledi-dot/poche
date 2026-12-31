@@ -244,7 +244,10 @@ class ViewDrafting(View):
     def Scale(self, v):
         assert type(v) is int and self.ViewTemplateId == NONE, "a template holds the scale"
         self._scale = v
-    def SetCategoryOverrides(self, c, o): self.look = (c.v, o.colour)
+    def IsCategoryOverridable(self, c): return WAYS.get("grey", True)
+    def SetCategoryOverrides(self, c, o):
+        assert self.IsCategoryOverridable(c), "Category cannot be overridden"
+        self.look = (c.v, o.colour)
 
 
 class Inst(Element):
@@ -833,6 +836,22 @@ try:
             assert abs(edge(2)[0] - edge(3)[0]) < 1e-6 and edge(2)[1] > edge(3)[1] and edge(2)[0] > edge(1)[0]
         assert made(SheetSchedule)[0].at.X * 304.8 > edge(1)[0]
         press(on("make_b"), on("ok_b"), script=SHEET)                            # now with the sizes that Revit gives
+        size = len(made(Tag))
+        # what only changes the look or the place never stops it: it is noted, and the rest is there
+        WAYS["grey"] = False
+        sheet, view, _ = placed()
+        Doc.ActiveView = sheet
+        old_, R._settle = R._settle, lambda *a: 1 / 0
+        shown = press(on("go_b"), on("make_b"), on("ok_b"), script=SHEET)
+        R._settle = old_
+        del WAYS["grey"]
+        assert len(made(Viewport)) == len(SET[u"views"]) and len(made(Tag)) == size
+        with io.open(os.path.join(work, u"details", u"report", u"last run.txt"), encoding="utf-8") as f:
+            told = f.read()
+        assert told.count(u"Skipped: grey") == told.count(u"Skipped: lining up") == len(SET[u"views"]) - 1 and u"Skipped: moving" in told
+        assert u"Skipped: grey" in D_plain(shown[-1].xaml)
+        press(on("make_b"), on("ok_b"), script=SHEET)
+        press(on("make_b"), on("ok_b"), script=SHEET)
         spots_now = [(p.at.X, p.at.Y) for p in made(Viewport)]
         press(on("make_b"), on("ok_b"), script=SHEET)                            # again: nothing new, and nothing walks away
         assert all(abs(a[0] - p.at.X) < 1e-6 and abs(a[1] - p.at.Y) < 1e-6 for a, p in zip(spots_now, made(Viewport)))

@@ -78,8 +78,12 @@ def main():
     except Exception as ex:
         run.say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, run.report(plan, one, ex) or u""))
         return
+    plan.said += made.said
+    path = run.report(plan, one)
     lines = [u"New: %s" % x for x in made.views] + [u"Moved: %s" % x for _, x in sorted(plan.old.items())]
     lines.append(u"Keynotes: %d%s" % (made.tags, u", and %d more came out blank" % made.blank if made.blank else u""))
+    if made.said:
+        lines += [u""] + made.said
     if plan.why:
         lines += [u"", u"Keynotes left out:"] + W.left_out(plan)
     run.say(u"The details are on %s" % sheet.SheetNumber, u"Ctrl+Z takes it all back.", u"\n".join(lines + [u"The report: %s" % path] * bool(path)))

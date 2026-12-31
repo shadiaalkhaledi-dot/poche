@@ -22,7 +22,7 @@ place_here(doc, plan, one, spot) does the same for a detail that is placed alrea
 Families are never loaded from here.
 
 API (Revit API 25.5):
-  ViewDrafting.Create, View.Scale / IsValidViewScale / DetailLevel / ViewTemplateId / SetCategoryOverrides,
+  ViewDrafting.Create, View.Scale / DetailLevel / ViewTemplateId / IsCategoryOverridable / SetCategoryOverrides,
   ViewSheet.GetAllViewports, Viewport.Create / SetBoxCenter / GetBoxOutline / CanAddViewToSheet,
   ViewSchedule.CreateKeynoteLegend ...................................................... db-u-v.md
   ItemFactoryBase.NewFamilyInstance(XYZ, FamilySymbol, View)
@@ -155,13 +155,42 @@ def _drafting_type(doc):
     raise Exception(u"This model has no drafting view type.")
 
 
-def _view(doc, scale):
+def _soft(doc, said, what, work):
+    """a step that a detail can do without. When Revit refuses, it is taken back and noted, and the rest goes on."""
+    s = DB.SubTransaction(doc)
+    s.Start()
+    try:
+        out = work()
+        s.Commit()
+        return out
+    except Exception as ex:
+        _back(s)
+        said.append(u"Skipped: %s. %s" % (what, u" ".join((u"%s" % ex).split())))
+        return None
+
+
+def _set(e, name, value):
+    setattr(e, name, value)
+    return True
+
+
+def _view(doc, scale, said):
     view = DB.ViewDrafting.Create(doc, _drafting_type(doc))
     if view.ViewTemplateId != DB.ElementId.InvalidElementId:       # a template would hold the scale and the detail level
-        view.ViewTemplateId = DB.ElementId.InvalidElementId
-    view.Scale = int(scale)
-    view.DetailLevel = DB.ViewDetailLevel.Fine
+        _soft(doc, said, u"no view template", lambda: _set(view, "ViewTemplateId", DB.ElementId.InvalidElementId))
+    _soft(doc, said, u"scale 1 : %d" % scale, lambda: _set(view, "Scale", int(scale)))
+    _soft(doc, said, u"detail level Fine", lambda: _set(view, "DetailLevel", DB.ViewDetailLevel.Fine))
     return view
+
+
+def _grey(view):
+    """keynotes in grey, where the view lets a category have its own look."""
+    c = DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags)
+    if not view.IsCategoryOverridable(c):
+        raise Exception(u"This view doesn't take a colour for keynotes.")
+    look = DB.OverrideGraphicSettings()
+    look.SetProjectionLineColor(DB.Color(*GREY))
+    view.SetCategoryOverrides(c, look)
 
 
 def _point_types(doc):
@@ -401,9 +430,9 @@ def _note(doc, view, parts, note, code, one, way, v, place=FLAT):
     return _tag(doc, view, on, one, code, place, *P.leader(v, note))
 
 
-def _draw(doc, v):
+def _draw(doc, v, said):
     """a view with its detail: (view, the shared parts in it)."""
-    view = _view(doc, v[u"scale"])
+    view = _view(doc, v[u"scale"], said)
     detail = doc.Create.NewFamilyInstance(_at(0, 0), _ready(loaded(doc)[(v[u"family"], v[u"type"])]), view)
     doc.Regenerate()
     return view, _parts(doc, detail)
@@ -438,7 +467,7 @@ def try_notes(doc, plan, one):
     t.Start()
     try:
         for i, v in plan.fresh():
-            view, parts = _draw(doc, v)
+            view, parts = _draw(doc, v, [])
             for k, note, code in plan.tags(i):
                 way, said = _try(doc, view, parts, note, code, one, v, FLAT)
                 if way:
@@ -466,7 +495,7 @@ def _keynote_list(doc):
 
 class Made(object):
     def __init__(self):
-        self.views, self.tags, self.blank, self.list = [], 0, 0, None
+        self.views, self.tags, self.blank, self.list, self.said = [], 0, 0, None, []
 
 
 # ---- making --------------------------------------------------------------------------------
@@ -552,55 +581,60 @@ class OnSheet(Paper):
         if tops:
             self.start = min(t[0] for t in tops), max(t[1] for t in tops)
 
-    def move(self, doc, plan):
+    def move(self, doc, plan, said):
         """what was there already, to its place in the plan."""
         for i, title in plan.old.items():
             port, view, point = self.ports[title]
-            _settle(self, port, view, point, plan.origins[i])
+            _soft(doc, said, u"moving %s" % title, lambda: _settle(self, port, view, point, plan.origins[i]))
         if self.list and plan.list_spot:
             i, b = self.list
             p, dx, dy = i.Point, plan.list_spot[0] + self.corner[0] - b[0], plan.list_spot[3] + self.corner[1] - b[3]
-            i.Point = DB.XYZ(p.X + dx / MM, p.Y + dy / MM, p.Z)
+            _soft(doc, said, u"moving the keynote list", lambda: _set(i, "Point", DB.XYZ(p.X + dx / MM, p.Y + dy / MM, p.Z)))
 
 
 def make(doc, plan, paper, one):
     """everything of the plan in one undo step. Raises when Revit refuses, and then nothing was changed."""
     made, new = Made(), []
+    said = made.said
     t = DB.Transaction(doc, u"Poch\u00e9: detail starter")
     t.Start()
     try:
         names = view_names(doc)
         for i, v in plan.fresh():
-            view, parts = _draw(doc, v)
+            view, parts = _draw(doc, v, said)
             name, n = plan.name(v), 2
             while name in names:
                 name, n = u"%s %d" % (plan.name(v), n), n + 1
-            view.Name = name
+            if not _soft(doc, said, u"the name %s" % name, lambda: _set(view, "Name", name)):
+                name = name_of(view)
             p = view.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             if p is not None and not p.IsReadOnly:
-                p.Set(v[u"title"].upper())
+                _soft(doc, said, u"the title of %s" % name, lambda: p.Set(v[u"title"].upper()))
             for k, note, code in plan.tags(i):
-                new.append((_note(doc, view, parts, note, code, one, plan.ways[(i, k)], v), code))
-            look = DB.OverrideGraphicSettings()
-            look.SetProjectionLineColor(DB.Color(*GREY))
-            view.SetCategoryOverrides(DB.ElementId(DB.BuiltInCategory.OST_KeynoteTags), look)
+                tag = _soft(doc, said, u"keynote %s in %s" % (code, name),
+                            lambda: _note(doc, view, parts, note, code, one, plan.ways[(i, k)], v))
+                if tag is not None:
+                    new.append((tag, code))
+            _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
             doc.Regenerate()
             if not DB.Viewport.CanAddViewToSheet(doc, paper.sheet.Id, view.Id):
                 raise Exception(u"Revit won't put %s on this sheet." % plan.name(v))
             middle = paper.at(*plan.centre(i))
             port = DB.Viewport.Create(doc, paper.sheet.Id, view.Id, middle)
             doc.Regenerate()
-            port.SetBoxCenter(middle)
+            _soft(doc, said, u"the place of %s" % name, lambda: port.SetBoxCenter(middle))
             if i in plan.origins:
                 doc.Regenerate()
-                _settle(paper, port, view, _at(0, 0), plan.origins[i])
+                _soft(doc, said, u"lining up %s" % name, lambda: _settle(paper, port, view, _at(0, 0), plan.origins[i]))
             made.views.append(name)
         if plan.old or plan.origins:
-            paper.move(doc, plan)
+            paper.move(doc, plan, said)
         if plan.list_spot and plan.list_new and (new or plan.old):
-            schedule = _keynote_list(doc)
-            DB.ScheduleSheetInstance.Create(doc, paper.sheet.Id, schedule.Id, paper.at(plan.list_spot[0], plan.list_spot[3]))
-            made.list = name_of(schedule)
+            def put():
+                schedule = _keynote_list(doc)
+                DB.ScheduleSheetInstance.Create(doc, paper.sheet.Id, schedule.Id, paper.at(plan.list_spot[0], plan.list_spot[3]))
+                return name_of(schedule)
+            made.list = _soft(doc, said, u"the keynote list", put)
         if t.Commit() != DB.TransactionStatus.Committed:
             raise Exception(u"Revit didn't keep the change.")
         made.tags = sum(1 for tag, code in new if _real(tag, code))
