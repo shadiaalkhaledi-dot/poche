@@ -342,8 +342,8 @@ class _Preview(D.PocheWindow):
                  (1 if tags and plan.list_new else 0, u"keynote list for this sheet", u"")]
         if here:
             lines = [(tags, u"keynote, on its own part or on a keynote point", u"keynotes, each on its own part or on a keynote point"),
-                     (plan.updated, u"earlier keynote gets the code its part has now", u"earlier keynotes get the code their part has now"),
-                     (max(0, plan.there - plan.updated), u"keynote is there already, and stays", u"keynotes are there already, and stay")]
+                     (plan.updated, u"blank box from an earlier run goes", u"blank boxes from earlier runs go"),
+                     (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
@@ -358,9 +358,6 @@ class _Preview(D.PocheWindow):
         off = [] if here else plan.beside()
         if here and here.notes:
             warn += here.notes
-        if here and (tags or plan.updated):
-            side += u'<TextBlock Text="%s" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,10"/>' % D.esc(
-                u"Each box shows the code its part has now. After a code changes, press Place Keynotes again to bring the boxes up to date.")
         if off:
             warn.append(u"No room on the sheet: %s. Poch\u00e9 puts it to the right of the sheet, for you to move." % u", ".join(off))
         side += u"".join(u'<Border BorderBrush="#E0960F" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,6">'

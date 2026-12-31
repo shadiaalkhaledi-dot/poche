@@ -47,29 +47,31 @@ def look(state, mine):
 
 def go(state):
     """the preview, then the making. True when it is made."""
-    sheet, kind = R.sheet_by(doc, state.sheet), R.tag_type(doc)
+    sheet, one = R.sheet_by(doc, state.sheet), R.seed(doc)
     paper = R.Paper(doc, sheet)
     plan = P.Plan(state.set, state.views(), state.matches, paper.size, paper.taken, paper.list_there)
-    if plan.codes and kind is None:
-        plan.ways, plan.why = {}, [(u"", u"Every note", [u"This model has no keynote tag. Load one, then try again."])]
+    if plan.codes and one is None:
+        plan.ways, plan.why = {}, [(u"", u"Every note", [R.NO_SEED])]
     else:
         try:
-            R.try_notes(doc, plan, kind)
+            R.try_notes(doc, plan, one)
         except Exception as ex:
-            path = report(plan, kind, ex)
+            path = report(plan, one, ex)
             say(u"Nothing was changed", u"Revit didn't let Poch\u00e9 place these details.", u"%s\n%s" % (ex, path or u""))
             return False
-    path = report(plan, kind)
+    path = report(plan, one)
     if not W.preview(plan, sheet.SheetNumber, path):
         return False
     try:
-        made = R.make(doc, plan, paper, kind)
+        made = R.make(doc, plan, paper, one)
     except Exception as ex:
-        path = report(plan, kind, ex)
+        path = report(plan, one, ex)
         say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, path or u""))
         return False
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
     lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", %d of them on a keynote point" % points if points else u"")]
+    if made.blank:
+        lines.append(u"%d more came out blank" % made.blank)
     if made.list:
         lines.append(u"Keynote list: %s" % made.list)
     if plan.why:
