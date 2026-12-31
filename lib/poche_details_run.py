@@ -3,6 +3,7 @@
 finding the detail in the open view. Revit API: see lib/poche_details_revit.py.
 """
 import os
+import traceback
 
 import poche_details as P
 import poche_details_revit as R
@@ -18,6 +19,27 @@ class Run(object):
         self.home, self.sets = os.path.join(exchange, u"details"), []
         self.memory = P.Memory(os.path.join(self.home, u"words", u"words.json"))
         self.locks = P.Locks(os.path.join(self.home, u"words", u"may write.json"))
+        self.done = None                                             # what is changed already, in words, once something is
+
+    def go(self, main):
+        """runs a button. An error that nobody expected gets a window and the report, never a raw screen. What was open in the
+        model is taken back by its own step before it comes here."""
+        try:
+            main()
+        except Exception as ex:
+            whole = traceback.format_exc()
+            path = self._write([self.name, u"Stopped by an error. %s" % (self.done or u"Nothing was changed."), u"%s" % whole])
+            self.say(u"Something went wrong" if self.done else u"Nothing was changed",
+                     (self.done or u"Poch\u00e9 stopped on something it didn't expect.") + u" Send the report.",
+                     u"%s\n%s" % (ex, u"The report: %s" % path if path else whole))
+
+    def _write(self, lines):
+        path = os.path.join(self.home, u"report", u"last run.txt")
+        try:
+            P.write_text(path, u"\n".join(lines))
+            return path
+        except (IOError, OSError):
+            return None
 
     def say(self, title, message, detail=None):
         D.notice(title, message, detail=detail, eyebrow=self.name)
@@ -82,6 +104,7 @@ class Run(object):
             codes = A.add(doc, os.path.join(self.exchange, u"keynotes"), P.to_add(state.set, state.matches))
             if codes is None:                                            # its window has said why
                 continue
+            self.done = u"The notes were added to the keynote file, but Poch\u00e9 stopped after that."
             # the words may have been changed there too: what the file says now is what the detail says
             now = dict(P.open_notes(R.keynotes(doc)))
             by_words = dict((P.plain(t), now[c]) for t, c in codes.items() if c in now)
@@ -94,7 +117,6 @@ class Run(object):
 
     def report(self, plan, one, stopped=None):
         """every reason, in a file: the preview shows only a few. Its path, or None when it can't be written."""
-        path = os.path.join(self.home, u"report", u"last run.txt")
         lines = [u"%s, %s" % (self.name, plan.set[u"name"]),
                  u"Copied from: %s" % (R.where(self.doc, one) if one is not None else u"no keynote placed by hand yet"),
                  u"Details: %s" % u", ".join(v[u"title"] for v in plan.views)]
@@ -108,8 +130,4 @@ class Run(object):
         lines += [u"This project's keynote file is %s." % (u"only read" if self.locks.locked(self.model) else u"one Poch\u00e9 may add notes to")]
         lines += [u"Not in the keynote file, so left out: %s" % text for text in gone]
         lines += plan.said
-        try:
-            P.write_text(path, u"\n".join(lines))
-            return path
-        except (IOError, OSError):
-            return None
+        return self._write(lines)

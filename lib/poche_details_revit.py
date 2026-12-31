@@ -42,6 +42,7 @@ API (Revit API 25.5):
   ScheduleSheetInstance.Create, ScheduleDefinition.IsFilteredBySheet / CategoryId ........ db-s.md
   BuiltInParameter.KEY_VALUE / KEYNOTE_NUMBER / KEY_SOURCE_PARAM, IndependentTag.TagText . db-b-c.md, db-g-i.md
   BuiltInParameter.KEYNOTE_PARAM / VIEW_DESCRIPTION, OST_KeynoteTags ......... db-b-c.md
+  WorksharingUtils.GetCheckoutStatus, CheckoutStatus.OwnedByOtherUser, Element.DesignOption db-u-v.md, db-b-c.md, db-e.md
 """
 from System.Collections.Generic import List
 from pyrevit import DB
@@ -293,8 +294,26 @@ def _real(tag, code):
 
 
 def _keynotes_in(doc, view=None):
+    """the keynote tags. A project can have other things in that category too, such as family instances: those don't count."""
     found = DB.FilteredElementCollector(doc, view.Id) if view is not None else DB.FilteredElementCollector(doc)
-    return list(found.OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType())
+    return [t for t in found.OfClass(DB.IndependentTag).OfCategory(DB.BuiltInCategory.OST_KeynoteTags).WhereElementIsNotElementType()
+            if isinstance(t, DB.IndependentTag)]
+
+
+def _on_ids(tag):
+    """ids of what a tag sits on in this model. None for a tag on a link, or one that Revit can't read."""
+    try:
+        return list(tag.GetTaggedLocalElementIds())
+    except Exception:
+        return []
+
+
+def _theirs(doc, e):
+    """does another person hold it, as far as this computer knows? Those are left alone."""
+    try:
+        return doc.IsWorkshared and DB.WorksharingUtils.GetCheckoutStatus(doc, e.Id) == DB.CheckoutStatus.OwnedByOtherUser
+    except Exception:
+        return False
 
 
 def _type_code(doc, e):
@@ -310,14 +329,27 @@ def _whole(e):
 
 
 def _grouped(e):
-    """in a group: a copy of it would bring trouble."""
-    return e.GroupId is not None and e.GroupId != DB.ElementId.InvalidElementId
+    """in a group or a design option: a copy of it would bring trouble."""
+    return e.GroupId is not None and e.GroupId != DB.ElementId.InvalidElementId or e.DesignOption is not None
+
+
+def _can_copy(doc, t):
+    """(the code on the part it sits on) for an element keynote on a detail item in its own view, else None. The quick checks
+    come first: a big model has thousands of keynotes."""
+    if _source(t).lower() != u"element" or _grouped(t):
+        return None
+    ids = _on_ids(t)
+    on = doc.GetElement(ids[0]) if len(ids) == 1 else None
+    if not isinstance(on, DB.FamilyInstance) or _whole(on).OwnerViewId != t.OwnerViewId or _grouped(_whole(on)):
+        return None
+    return _type_code(doc, on)
 
 
 def seed(doc, view=None):
     """a real element keynote on a detail item, to copy: from this view if it has one, else from any. None without.
     One whose part has lost its code, because its family was loaded again, still does when there is no other.
-    From the whole model it is one with the tag that the project uses most, and then one in a drafting view."""
+    From the whole model it is one with the tag that the project uses most, and then one in a drafting view.
+    It only reads. A keynote that can't be read is passed over."""
     spare, used = None, {}
     for where in ([view, None] if view is not None else [None]):
         tags = _keynotes_in(doc, where)
@@ -325,15 +357,14 @@ def seed(doc, view=None):
             used[t.GetTypeId().ToString()] = used.get(t.GetTypeId().ToString(), 0) + 1
         drafting = set(v.Id.ToString() for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewDrafting))
         for t in sorted(tags, key=lambda t: (-used[t.GetTypeId().ToString()], t.OwnerViewId.ToString() not in drafting)):
-            if _grouped(t):
-                continue
-            ids = list(t.GetTaggedLocalElementIds())
-            on = doc.GetElement(ids[0]) if len(ids) == 1 else None
-            if isinstance(on, DB.FamilyInstance) and _whole(on).OwnerViewId == t.OwnerViewId and not _grouped(_whole(on)):
-                if _real(t, _type_code(doc, on)):
+            try:
+                code = _can_copy(doc, t)
+                if code is not None and _real(t, code):
                     return t
-                if spare is None and _source(t).lower() == u"element":
-                    spare = t
+            except Exception:
+                continue
+            if spare is None and code is not None:
+                spare = t
     return spare
 
 
@@ -347,7 +378,7 @@ def what_is_there(doc, view):
     """a line per keynote in a view, for the report: what Revit says about it."""
     out = []
     for t in _keynotes_in(doc, view):
-        on = [doc.GetElement(i) for i in t.GetTaggedLocalElementIds()]
+        on = [doc.GetElement(i) for i in _on_ids(t)]
         out.append(u"code [%s], text [%s], key source [%s], on %s" % (_shown(t) + (_source(t), u", ".join(
             u"%s with keynote [%s]" % (name_of(e.Symbol.Family) if isinstance(e, DB.FamilyInstance) else u"something else",
                                        _type_code(doc, e)) for e in on) or u"nothing")))
@@ -358,7 +389,7 @@ def _clear(doc, view, parts):
     """takes the blank keynotes that earlier runs left on these parts away. Returns how many."""
     mine, gone = set(e.Id.ToString() for _, e in parts), 0
     for tag in _keynotes_in(doc, view):
-        if not _source(tag) and not _shown(tag)[1] and mine & set(i.ToString() for i in tag.GetTaggedLocalElementIds()):
+        if not _source(tag) and not _shown(tag)[1] and mine & set(i.ToString() for i in _on_ids(tag)) and not _theirs(doc, tag):
             doc.Delete(tag.Id)
             gone += 1
     return gone
@@ -401,6 +432,8 @@ def _on_part(parts, note, code, place):
     if has and has != code:
         raise Exception(u"%s, %s has keynote %s already." % (tuple(note[u"part"]) + (has,)))
     if not has:
+        if _theirs(part.Symbol.Document, part.Symbol):
+            raise Exception(u"Another person is working on %s, %s." % tuple(note[u"part"]))
         part.Symbol.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM).Set(code)
     return part
 
@@ -602,8 +635,9 @@ def _off_sheet(doc, sheet, s):
         for i in x.GetAllPlacedViews():
             on[i.ToString()] = x
     loose, other, bare, here, no, seen = {}, [], [], set(), {}, []
+    kinds = set(k.Id.ToString() for (f, _), k in loaded(doc).items() if f in titles)
     for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
-        if not isinstance(e, DB.FamilyInstance) or e.SuperComponent is not None or name_of(e.Symbol.Family) not in titles:
+        if e.GetTypeId().ToString() not in kinds or not isinstance(e, DB.FamilyInstance) or e.SuperComponent is not None:
             continue
         title, view = titles[name_of(e.Symbol.Family)], doc.GetElement(e.OwnerViewId)
         home = on.get(view.Id.ToString()) if view is not None else None
@@ -634,6 +668,8 @@ def _off_sheet(doc, sheet, s):
 class OnSheet(Paper):
     """a sheet for a Placed plan: its cells, the details of a set that are on it, and what else is there."""
     def __init__(self, doc, sheet, s):
+        if _theirs(doc, sheet):
+            raise Exception(u"Another person is working on this sheet.")
         Paper.__init__(self, doc, sheet)
         self.taken, self.old, self.ports, self.start = [], {}, {}, None
         self.cells = self.border = None                              # filled in by poche_details_frame
@@ -653,6 +689,8 @@ class OnSheet(Paper):
             view, point = here[0].view, On(here[0].detail).at(0, 0)
             x, y = _on_sheet(port, view, point)
             title = titles[here[0].family]
+            if _theirs(doc, port):
+                raise Exception(u"Another person is working on %s on this sheet." % title)
             o = port.GetBoxOutline()                                 # without its title: that gets a place of its own
             d = _box(o.MinimumPoint, o.MaximumPoint)
             self.old[title] = ((d[0] - x, d[1] - y - P.TITLE, d[2] - x, d[3] - y), view.Scale)
@@ -835,7 +873,7 @@ def _tagged(doc, view):
     """[(element, code)] of the keynotes in a view. When Revit doesn't give a keynote's code, it is the one on the type."""
     out = []
     for t in _keynotes_in(doc, view):
-        for i in t.GetTaggedLocalElementIds():
+        for i in _on_ids(t):
             e = doc.GetElement(i)
             out.append((e, _shown(t)[0].strip(u"?") or (_code_on(e.Symbol) if isinstance(e, DB.FamilyInstance) else u"")))
     return out

@@ -32,4 +32,4 @@ def main():
             u"Now press Place Keynotes, in the same view.", u"\n".join(lines) or None)
 
 
-main()
+run.go(main)

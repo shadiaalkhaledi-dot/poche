@@ -68,6 +68,7 @@ def go(state):
         path = report(plan, one, ex)
         say(u"Nothing was changed", u"Revit didn't accept it.", u"%s\n%s" % (ex, path or u""))
         return False
+    run.done = u"The change is made, but Poch\u00e9 stopped after that. Ctrl+Z takes it back."
     points = sum(1 for way in plan.ways.values() if way == R.POINT)
     lines = made.views + [u"", u"Keynotes: %d%s" % (made.tags, u", %d of them on a keynote point" % points if points else u"")]
     if made.blank:
@@ -100,4 +101,4 @@ def main():
                 return
 
 
-main()
+run.go(main)

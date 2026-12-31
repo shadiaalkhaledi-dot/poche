@@ -149,6 +149,7 @@ def main():
         made = R.make(doc, plan, paper, one)
         made.tags, made.blank = made.tags + placed, made.blank + blank
         group.Assimilate()
+        run.done = u"The change is made, but Poch\u00e9 stopped after that. Ctrl+Z takes it back."
     except Exception as ex:
         if group.HasStarted() and not group.HasEnded():
             group.RollBack()
@@ -165,4 +166,4 @@ def main():
     run.say(u"The details are on %s" % sheet.SheetNumber, u"Ctrl+Z takes it all back.", u"\n".join(lines + [u"The report: %s" % path] * bool(path)))
 
 
-main()
+run.go(main)
