@@ -552,14 +552,25 @@ def _on_number(view):
     return u" It is on sheet %s." % number if any(c.isdigit() for c in number) else u""
 
 
+def _about(doc, sheet, view, title, how):
+    """a view in a line for the report: how many elements it has, its sheet, and whether Revit says it can go on this one."""
+    try:
+        count = len(list(DB.FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType()))
+        yes = DB.Viewport.CanAddViewToSheet(doc, sheet.Id, view.Id)
+        return u"%s: %s %s (%s), %d elements.%s Revit says it %s go on this sheet." % (
+            title, how, name_of(view), view.ViewType, count, _on_number(view) or u" It is on no sheet.", u"can" if yes else u"can't")
+    except Exception as ex:
+        return u"%s: %s %s. %s" % (title, how, name_of(view), ex)
+
+
 def _off_sheet(doc, sheet, s):
     """where the details of a set are, besides this sheet: ({title: (view, detail)} on no sheet, [in words, on another sheet],
-    titles of those here that still need their keynotes). One keynote is the one to copy; two or more are someone's choice."""
+    titles of those here that still need their keynotes, [a line for the report on each view]). One keynote is the one to copy; two or more are someone's choice."""
     titles, on = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
     for x in DB.FilteredElementCollector(doc).OfClass(DB.ViewSheet):
         for i in x.GetAllPlacedViews():
             on[i.ToString()] = x
-    loose, other, bare, here, no = {}, [], [], set(), {}
+    loose, other, bare, here, no, seen = {}, [], [], set(), {}, []
     for e in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_DetailComponents).WhereElementIsNotElementType():
         if not isinstance(e, DB.FamilyInstance) or e.SuperComponent is not None or name_of(e.Symbol.Family) not in titles:
             continue
@@ -567,6 +578,7 @@ def _off_sheet(doc, sheet, s):
         home = on.get(view.Id.ToString()) if view is not None else None
         if view is None or view.IsTemplate or isinstance(view, DB.ViewSheet):
             continue
+        seen.append(_about(doc, sheet, view, title, u"found in"))
         if home is None:
             if DB.Viewport.CanAddViewToSheet(doc, sheet.Id, view.Id):
                 if title not in loose or isinstance(view, DB.ViewDrafting) and not isinstance(loose[title][0], DB.ViewDrafting):
@@ -580,7 +592,7 @@ def _off_sheet(doc, sheet, s):
         else:
             other.append((title, u"%s is also on sheet %s, in %s." % (title, home.SheetNumber, name_of(view))))
     other += [(t, w) for t, w in sorted(no.items()) if t not in loose]
-    return dict((t, x) for t, x in loose.items() if t not in here), [w for t, w in other if t not in here], bare
+    return dict((t, x) for t, x in loose.items() if t not in here), [w for t, w in other if t not in here], bare, seen
 
 
 class OnSheet(Paper):
@@ -589,7 +601,7 @@ class OnSheet(Paper):
         Paper.__init__(self, doc, sheet)
         self.taken, self.old, self.ports, self.start = [], {}, {}, None
         self.cells = self.border = None                              # filled in by poche_details_frame
-        self.loose, self.elsewhere, self.bare = _off_sheet(doc, sheet, s)
+        self.loose, self.elsewhere, self.bare, self.seen = _off_sheet(doc, sheet, s)
         titles, found = dict((v[u"family"], v[u"title"]) for v in s[u"views"]), {}
         for x in spots(doc, sheet):
             if x.family in titles:
@@ -680,10 +692,12 @@ def make(doc, plan, paper, one):
             if mine and not own:
                 _soft(doc, said, u"grey keynotes in %s" % name, lambda: _grey(view))
             doc.Regenerate()
-            if not DB.Viewport.CanAddViewToSheet(doc, paper.sheet.Id, view.Id):
-                raise Exception(u"Revit won't put its view, %s, on this sheet.%s" % (name, _on_number(view)))
+            plan.said.append(_about(doc, paper.sheet, view, v[u"title"], u"uses" if own else u"made"))
             middle = paper.at(*plan.centre(i))
-            port = DB.Viewport.Create(doc, paper.sheet.Id, view.Id, middle)
+            try:                                                     # the placing itself decides, not Revit's check
+                port = DB.Viewport.Create(doc, paper.sheet.Id, view.Id, middle)
+            except Exception as ex:
+                raise Exception(u"Revit won't put its view, %s, on this sheet.%s %s" % (name, _on_number(view), ex))
             doc.Regenerate()
             _soft(doc, said, u"the place of %s" % name, lambda: port.SetBoxCenter(middle))
             if i in plan.origins:

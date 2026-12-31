@@ -123,7 +123,7 @@ def main():
             return
     if more:
         plan.notes.append(u"Keynotes also go on what is here already: %s." % u", ".join(sub.views[0][u"title"] for sub, _ in more))
-    plan.said += plan.notes + said + [u"Places: %s" % (u"the title block's %d by %d boxes" % paper.cells[4:] if plan.in_cells else u"even gaps")]
+    plan.said += plan.notes + paper.seen + said + [u"Places: %s" % (u"the title block's %d by %d boxes" % paper.cells[4:] if plan.in_cells else u"even gaps")]
     path = run.report(plan, one)
     if not W.preview(plan, sheet.SheetNumber, path):
         return
