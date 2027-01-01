@@ -12,6 +12,7 @@ API (Revit API 25.5, RevitAPI.xml 2025.4):
   KeynoteTable.GetKeyBasedTreeEntries, BuiltInParameter.KEYNOTE_PARAM ................................................... db-j-l.md
   WorksharingUtils.GetCheckoutStatus, GetModelUpdatesStatus ............................................................. db-w-z.md
   HostObjAttributes.GetCompoundStructure, CompoundStructure.GetLayers ................................................... db-g-i.md
+  Reference.LinkedElementId, Element.GetMaterialIds (its second answer: the paint) ...................................... db-r.md, db-e.md
 Not said there: whether Material.Color gives the shown colour when the rendered look sets the shading, and whether a pattern
 can be taken away with InvalidElementId. The first is told to the person, the second is caught and told.
 """
@@ -207,6 +208,20 @@ def links(doc):
 
 def materials(doc):
     return sorted(DB.FilteredElementCollector(doc).OfClass(DB.Material), key=lambda m: name_of(m).lower())
+
+
+def materials_on(doc, e):
+    """([the materials], set of the painted ones' ids as text) on one element, paint last."""
+    own = [i.ToString() for i in e.GetMaterialIds(False)]
+    paint = [i.ToString() for i in e.GetMaterialIds(True)]
+    some = dict((i.ToString(), doc.GetElement(i)) for which in (False, True) for i in e.GetMaterialIds(which))
+    order = own + [i for i in paint if i not in own]
+    return [some[i] for i in order if some[i] is not None], set(paint)
+
+
+def hatch(doc, material):
+    """the name of a material's surface pattern, or empty."""
+    return name_of(doc.GetElement(material.SurfaceForegroundPatternId))
 
 
 def held(doc, e):

@@ -13,6 +13,7 @@ import poche_ui as ui
 
 EYE, SEC = u"Materials", "families"
 COPY, ALIKE, NAME, PICK, KEEP = u"copy", u"alike", u"name", u"pick", u"keep"
+CLICK, LIST, CLEAR = u"click", u"list", u"clear"
 RENDERED = (u"The linked material takes its shading colour from its rendered look. Poch\u00e9 copies the colour Revit gives for it: "
             u"check it in a shaded view.")
 
@@ -62,12 +63,53 @@ def pick_link(doc):
     return there[key] if key is not None else None
 
 
-def pick_material(doc, title, message, button):
-    some = L.materials(doc)
+def click_link():
+    """(name, document, element) of what the person clicks in a linked model, or None."""
+    from Autodesk.Revit.Exceptions import OperationCanceledException
+    from Autodesk.Revit.UI.Selection import ObjectType
+    try:
+        picked = revit.uidoc.Selection.PickObject(ObjectType.LinkedElement, u"Click the wall that looks right, in the linked model")
+    except OperationCanceledException:
+        return None
+    other = revit.doc.GetElement(picked.ElementId).GetLinkDocument()
+    return other.Title, other, other.GetElement(picked.LinkedElementId)
+
+
+def pick_source(doc):
+    """((name, document), material) in a linked model, or None."""
+    there, away = L.links(doc)
+    how = D.choose(u"Where is the look you want?", [
+        (CLICK, u"Click it in the model", u"Poch\u00e9 lists the materials that are on that wall, and their hatches"),
+        (LIST, u"Pick it from a list", u"Every material in the linked model")], eyebrow=EYE, section=SEC) if there else LIST
+    if how is None:
+        return None
+    if how == CLICK:
+        hit = click_link()
+        if hit is None:
+            return None
+        link, e = hit[:2], hit[2]
+        some, paint = L.materials_on(link[1], e)
+        if some:
+            plain = not any(L.hatch(link[1], m) for m in some)
+            m = pick_material(link[1], u"Which of its materials?", (
+                u"None of these has a surface hatch. Lines you see there come from the view, such as a filter, not from a material."
+                if plain else u"The hatch each one shows is on the right."), u"Next", some, paint)
+            return (link, m) if m is not None else None
+        say(u"No material on that", u"Revit gives no material for it. Pick it from the list instead.")
+    else:
+        link = pick_link(doc)
+        if link is None:
+            return None
+    m = pick_material(link[1], u"Which material has the look?", u"These are the materials in %s. Nothing changes there." % link[0],
+                      u"Next", L.materials(link[1]))
+    return (link, m) if m is not None else None
+
+
+def pick_material(doc, title, message, button, some, paint=()):
     rows = []
     for i, m in enumerate(some):
-        p = m.get_Parameter(DB.BuiltInParameter.KEYNOTE_PARAM)
-        rows.append((i, None, name_of(m), (p.AsString() or u"") if p is not None else u""))
+        said = L.hatch(doc, m) or u"no hatch"
+        rows.append((i, None, name_of(m), said + (u", painted" if m.Id.ToString() in paint else u"")))
     key = D.pick(rows, title, message=message, button=button, noun=u"materials", eyebrow=EYE, section=SEC)
     return some[key] if key is not None else None
 
@@ -134,6 +176,23 @@ def choose_patterns(look, mine):
     return plan, used, said
 
 
+def keep_mine(look, now, plan, used):
+    """where the linked material has no pattern and yours has one, asks which it should be. Kept ones join the look as they are.
+    False when closed."""
+    mine = [(s, t) for s, t in L.SLOTS if look.patterns[s] is None and now.patterns[s] is not None]
+    if not mine:
+        return True
+    words = u", ".join(u"%s %s" % (t.lower(), now.patterns[s].words()) for s, t in mine)
+    answer = D.choose(u"The linked material has no %s" % u" and no ".join(t.lower() for s, t in mine), [
+        (KEEP, u"Keep mine", words), (CLEAR, u"Take mine away", u"As in the linked model")],
+        message=u"Yours has one.", eyebrow=EYE, section=SEC)
+    if answer == KEEP:
+        for s, t in mine:
+            look.patterns[s] = used[s] = now.patterns[s]
+            look.colors[s], plan[s] = now.colors[s], now.patterns[s].id
+    return answer is not None
+
+
 # ---- the preview --------------------------------------------------------------------------------
 def told(color):
     return u"RGB %d, %d, %d" % color if color else u"no colour"
@@ -178,11 +237,16 @@ def render(out, title, sub, rows, more, changed):
                       ui.footer([u"Material", u"FillPatternElement", u"KeynoteTable"])))
 
 
-def report(result, link, source, target, rows, more):
+def report(result, link, source, target, rows, more, read, back=None):
+    """rows: before and planned. read: {title: words} of the linked material. back: {title: words} read back after."""
     lines = [u"MATERIAL LOOK", u"when       %s" % time.strftime("%Y-%m-%d %H:%M"), u"result     %s" % result,
              u"from       %s, in %s" % (source, link), u"to         %s" % target, u"", u"BEFORE AND AFTER"]
     for name, pic_a, a, pic_b, b in rows:
         lines.append(u"%s: %s  ->  %s" % (name, a, b))
+    lines += [u"", u"PATTERNS"]
+    for name, pic_a, a, pic_b, b in rows:
+        if name in read:
+            lines.append(u"%s: linked %s | to set %s | reads back %s" % (name, read[name], b, (back or {}).get(name, u"nothing, not set")))
     return u"\n".join(lines + ([u"", u"NOTES"] + more if more else [])) + u"\n"
 
 
@@ -196,16 +260,15 @@ def _run(doc, home, state):
         return say(u"Open the project first", u"Material Look works in a project, not in a family.")
     if doc.IsReadOnly:
         return say(u"This model is read only", u"Open a model you can change, then click Material Look again.")
-    link = pick_link(doc)
-    if link is None:
+    found = pick_source(doc)
+    if found is None:
         return
-    source = pick_material(link[1], u"Which material has the look?", u"These are the materials in %s. Nothing changes there." % link[0],
-                           u"Next")
-    if source is None:
-        return
+    link, source = found
     look = L.Look(link[1], source)
+    read = dict((t, u"%s, %s" % (look.patterns[s].words(), told(look.colors[s])) if look.patterns[s] is not None else u"None")
+                for s, t in L.SLOTS)
     target = pick_material(doc, u"Which of your materials gets it?",
-                           u"It gets the look of %s and keeps its own name." % look.name, u"Next")
+                           u"It gets the look of %s and keeps its own name." % look.name, u"Next", L.materials(doc))
     if target is None:
         return
     why = L.held(doc, target)
@@ -221,6 +284,11 @@ def _run(doc, home, state):
     if chosen is None:
         return
     plan, used, more = chosen
+    if look.patterns[L.SLOTS[0][0]] is None:
+        more.append(u"The linked material has no surface hatch. Lines you see on that wall come from another material or from the view. "
+                    u"To find out, start again and click the wall.")
+    if not keep_mine(look, now, plan, used):
+        return
     changed = L.differences(now, look, used)
     if code is not None and code != now.keynote:
         changed.append(u"Keynote")
@@ -262,7 +330,7 @@ def _run(doc, home, state):
         if change.HasStarted() and not change.HasEnded():
             change.RollBack()
     if error:
-        path = save(home, report(u"NOTHING CHANGED: %s" % error, link[0], look.name, now.name, rows, more))
+        path = save(home, report(u"NOTHING CHANGED: %s" % error, link[0], look.name, now.name, rows, more, read))
         return say(u"Nothing was changed", u"Revit did not accept the new look. Everything was undone.",
                    error + (u"\n\nReport: %s" % path if path else u""))
 
@@ -274,9 +342,9 @@ def _run(doc, home, state):
         and look.colors[s] in (None, after.colors[s]) for s, title in L.SLOTS)]
     if code is not None and after.keynote != code:
         left.append(u"Keynote")
-    rows = rows_of(now, after, worded(now.keynote, here), worded(after.keynote, here))
+    planned, rows = rows, rows_of(now, after, worded(now.keynote, here), worded(after.keynote, here))
     result = u"DONE" if not left else u"NOT SET: %s" % u", ".join(left)
-    path = save(home, report(result, link[0], look.name, now.name, rows, more))
+    path = save(home, report(result, link[0], look.name, now.name, planned, more, read, dict((x[0], x[4]) for x in rows)))
     render(out, now.name, u"Done. One undo takes it back." if not left else u"Some of it did not go. See below.", rows,
            more + ([u"Not set: %s" % u", ".join(left)] if left else []), left)
     say(u"%s has the new look" % now.name if not left else u"Some of it was not set",
