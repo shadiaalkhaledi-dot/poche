@@ -3,8 +3,8 @@
 before anything is made. They only show and pick. None of them touches the model or writes a file.
 
     pick(state)                 -> LOOK | GO | SET | None     what was ticked is in the state
-    words(state, table)         -> ADD | GO | BACK | None     what the notes say now is in state.words
-    preview(plan, sheet number) -> True to make it
+    words(state, table, alone)  -> ADD | GO | BACK | None     what the notes say now is in state.words, which are wanted in state.ticks
+    preview(plan, sheet number) -> True to make it; with here, the keynotes of a detail that is placed already
 """
 import poche_dialogs as D
 import poche_details as P
@@ -105,7 +105,7 @@ class State(object):
     """what the window shows, and what was picked in it. The button fills in the first part."""
     def __init__(self, sets):
         self.sets, self.set, self.ticked, self.sheet, self.search = sets, sets[0], None, None, u""
-        self.sheets, self.stops, self.matches, self.words = [], {}, {}, {}
+        self.sheets, self.stops, self.matches, self.words, self.ticks = [], {}, {}, {}, {}
 
     def open(self, s):
         self.set, self.ticked = s, None
@@ -226,9 +226,21 @@ def pick(state):
 
 
 # ---- what the notes say ------------------------------------------------------------------------
+TICK = (u'<Style x:Key="Tick" TargetType="CheckBox"><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value>'
+        u'<ControlTemplate TargetType="CheckBox"><Border Background="Transparent" Padding="0,10,14,10"><Border x:Name="box" Width="17" Height="17" '
+        u'CornerRadius="4" BorderThickness="1" BorderBrush="#C9C2B6" Background="#FFFFFF"><Path x:Name="tick" Data="M3,7.5 L6.2,10.7 L12,4.5" '
+        u'Stroke="#FFFFFF" StrokeThickness="1.8" Visibility="Collapsed"/></Border></Border><ControlTemplate.Triggers>'
+        u'<Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/></Trigger>'
+        u'<Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/></Trigger>'
+        u'<Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="@ACCENT@"/>'
+        u'<Setter TargetName="box" Property="BorderBrush" Value="@ACCENT@"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/>'
+        u'</Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>')
+
+
 class _Words(D.PocheWindow):
-    def __init__(self, state, table):
+    def __init__(self, state, table, alone):
         self.state, self.table, self.keys = state, table, P.keys_of(state.views())
+        self.alone = alone                                           # only the notes: nothing is drawn after this
         where = dict((k, []) for k in self.keys)
         for v in state.views():
             for k in P.keys_of([v]):
@@ -237,28 +249,36 @@ class _Words(D.PocheWindow):
         for i, k in enumerate(self.keys):
             links = u""
             near = [(u"Use %s: %s" % x, x[1]) for x in state.matches[k].near]
-            if state.matches[k].state == P.OFF:
-                near = [(u"Put it back: %s" % P.words_of(state.set, k), P.words_of(state.set, k))]
             for say, text in near:
                 links += (u'<Button x:Name="o%d_b" Content="%s" Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="2,4,0,0"/>'
                           % (len(self.offers), D.esc(say)))
                 self.offers.append((i, text))
             rows.append(
-                u'<Grid Margin="0,0,8,12"><Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/>'
-                u'<ColumnDefinition Width="190"/></Grid.ColumnDefinitions><TextBlock x:Name="c%d_t" Margin="0,9,0,0"/><StackPanel Grid.Column="1">'
-                u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="2" Text="%s" Foreground="#5D6168" FontSize="12" '
-                u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, links, D.esc(u", ".join(where[k]))))
-        body = (u'<ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
-                u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel></ScrollViewer>' % u"".join(rows))
+                u'<Grid Margin="0,0,8,12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/>'
+                u'<ColumnDefinition Width="190"/></Grid.ColumnDefinitions><CheckBox x:Name="k%d_cb" Style="{StaticResource Tick}" VerticalAlignment="Top" '
+                u'ToolTip="Untick to leave this note off"/><TextBlock x:Name="c%d_t" Grid.Column="1" Margin="0,9,0,0"/><StackPanel Grid.Column="2">'
+                u'<TextBox x:Name="w%d_tb"/>%s</StackPanel><TextBlock Grid.Column="3" Text="%s" Foreground="#5D6168" FontSize="12" '
+                u'TextWrapping="Wrap" Margin="14,10,0,0"/></Grid>' % (i, i, i, links, D.esc(u", ".join(where[k]))))
+        body = (u'<StackPanel><StackPanel.Resources>%s</StackPanel.Resources><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions>'
+                u'<ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><CheckBox x:Name="lock_cb" '
+                u'Style="{StaticResource Tick}" VerticalAlignment="Top"/><TextBlock x:Name="lock_t" Grid.Column="1" Margin="0,9,0,0" '
+                u'TextWrapping="Wrap"/></Grid><ScrollViewer MaxHeight="430" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources>'
+                u'<Style TargetType="ScrollBar" BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel>%s</StackPanel>'
+                u'</ScrollViewer></StackPanel>'
+                % (TICK.replace(u"@ACCENT@", D.ui.MATERIALS["sheets"]), u"".join(rows)))
         D.PocheWindow.__init__(self, u"What will the notes say?", body,
-                               [(u"back_b", u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
+                               [(u"back_b", u"Close" if alone else u"Back", u"secondary"), (u"skip_b", u"Go on without the new ones", u"secondary"),
                                 (u"go_b", u"Show preview", u"primary")],
-                               message=u"Change any words here. A note that says the same as one in this project gets its code. "
-                                       u"Clear a note to leave it off.",
-                               eyebrow=EYE, width=960, foot=u"New notes go in this project's keynote file first, then on the drawing.")
+                               message=u"Untick the notes you don't want, and change any words. A note that says the same as one in "
+                                       u"this project gets its code.",
+                               eyebrow=EYE, width=960, foot=u"You see where each new note goes before it is saved.")
         self.boxes = [getattr(self, "w%d_tb" % i) for i in range(len(self.keys))]
-        for box, k in zip(self.boxes, self.keys):
-            box.Text = state.matches[k].text
+        self.ticks = [getattr(self, "k%d_cb" % i) for i in range(len(self.keys))]
+        self.lock_cb.IsChecked = state.locked
+        self.lock_cb.Click += self._look
+        for box, tick, k in zip(self.boxes, self.ticks, self.keys):
+            box.Text, tick.IsChecked = state.matches[k].text, state.matches[k].state != P.OFF
+            tick.Click += self._look
             box.TextChanged += self._look
         for n, (i, text) in enumerate(self.offers):
             getattr(self, "o%d_b" % n).Click += lambda a, b, i=i, text=text: self._use(i, text)
@@ -268,31 +288,39 @@ class _Words(D.PocheWindow):
         self._look()
 
     def _use(self, i, text):
-        self.boxes[i].Text = text
+        self.boxes[i].Text, self.ticks[i].IsChecked = text, True
+        self._look()
 
     def _look(self, sender=None, args=None):
         """the code of each note as it reads now, and what the button will do."""
         from System.Windows import Visibility
-        new = set()
+        new, locked = set(), self.lock_cb.IsChecked == True              # noqa: E712
+        self.lock_t.Text = u"Use this project's keynotes, never write to them. " + (
+            u"A note that isn't there is left out." if locked else u"This is off: Poch\u00e9 may add new notes to the keynote file.")
         for i, box in enumerate(self.boxes):
-            code, words = P.code_for(box.Text, self.table), P.plain(box.Text)
-            getattr(self, "c%d_t" % i).Text = code or (u"New" if words else u"Left off")
+            wanted = self.ticks[i].IsChecked == True                 # noqa: E712   (a .NET value that can also be empty)
+            code, words = (P.code_for(box.Text, self.table), P.plain(box.Text)) if wanted else (None, u"")
+            box.Opacity = 1.0 if wanted else 0.45
+            getattr(self, "c%d_t" % i).Text = code or ((u"Not there" if locked else u"New") if words else u"Left off")
             if words and not code:
                 new.add(words)
-        self.new = len(new)
-        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if new else u"Show preview"
-        self.skip_b.Visibility = Visibility.Visible if new else Visibility.Collapsed
+        self.new = 0 if locked else len(new)
+        self.go_b.Content = _count(self.new, u"Add %d note", u"Add %d notes") if self.new else u"Done" if self.alone else u"Show preview"
+        self.skip_b.Visibility = Visibility.Visible if self.new and not self.alone else Visibility.Collapsed
 
     def _leave(self, what):
+        self.state.locked = self.lock_cb.IsChecked == True               # noqa: E712
         self.state.words = dict((k, box.Text) for k, box in zip(self.keys, self.boxes))
+        self.state.ticks = dict((k, tick.IsChecked == True and bool(P.plain(box.Text)))      # noqa: E712
+                                for k, tick, box in zip(self.keys, self.ticks, self.boxes))
         self.done(what)
 
     def accept(self):
         self._leave(ADD if self.new else GO)
 
 
-def words(state, table):
-    w = _Words(state, table)
+def words(state, table, alone=False):
+    w = _Words(state, table, alone)
     w.ShowDialog()
     return w.result
 
@@ -301,7 +329,12 @@ def words(state, table):
 def left_out(plan, most=None):
     """["note: why"] for the keynotes that can't be placed."""
     out = []
+    bare = [text for _, text, said in plan.why if any(u"no part" in x for x in said) and any(u"isn't loaded" in x for x in said)]
+    if bare:
+        out.append(u"No part of their own to point at: %s" % u"; ".join(bare))
     for _, text, said in plan.why:
+        if text in bare:
+            continue
         line = u"%s: %s" % (text, u" ".join(x for x in said if u"no part" not in x))
         if line not in out:
             out.append(line)
@@ -309,44 +342,68 @@ def left_out(plan, most=None):
 
 
 class _Preview(D.PocheWindow):
-    def __init__(self, plan, sheet, report):
+    def __init__(self, plan, sheet, report, here):
         tags = plan.tag_count()
-        lines = [(len(plan.views), u"drafting view, set to Fine", u"drafting views, set to Fine"),
-                 (len(plan.views), u"detail placed", u"details placed, one in each view"),
+        lines = [(len(plan.fresh()), u"drafting view, set to Fine", u"drafting views, set to Fine"),
+                 (len(plan.fresh()), u"detail placed", u"details placed, one in each view"),
+                 (len(plan.old), u"detail that is there moves", u"details that are there move"),
+                 (1 if plan.old and plan.list_spot and not plan.list_new else 0, u"keynote list moves beside them", u""),
                  (tags, u"keynote, grey", u"keynotes, grey"),
-                 (1 if tags and plan.list_new else 0, u"keynote list for this sheet", u"")]
+                 (1 if (tags or plan.old) and plan.list_new else 0, u"keynote list for this sheet", u"")]
+        if here:
+            lines = [(tags, u"keynote, on its own part or on a keynote point", u"keynotes, each on its own part or on a keynote point"),
+                     (plan.updated, u"blank box from an earlier run goes", u"blank boxes from earlier runs go"),
+                     (plan.again, u"keynote gets its lost code back", u"keynotes get their lost codes back"),
+                     (plan.there, u"keynote is there already, and stays", u"keynotes are there already, and stay")]
+        lines.append((plan.breaks, u"break line, on a cut end", u"break lines, one on each cut end"))
+        lines.append((plan.recoded, u"part gets this project's code", u"parts get this project's codes"))
         side = u"".join(u'<Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="38"/><ColumnDefinition Width="*"/>'
                         u'</Grid.ColumnDefinitions><TextBlock Text="%d" FontSize="19"/><TextBlock Grid.Column="1" Text="%s" '
                         u'TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>' % (n, one if n == 1 else many)
                         for n, one, many in lines if n)
-        left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), []
+        left, warn = sum(1 for m in plan.matches.values() if m.state == P.MISSING), list(plan.absent)
         if plan.why:
             warn.append(_count(len(plan.why), u"%d keynote is left out.\n", u"%d keynotes are left out.\n") + u"\n".join(left_out(plan, 4)) +
                         (u"\nAll of it is in %s" % report if report else u""))
         if left:
             warn.append(_count(left, u"%d note isn't in the keynote file, so it is left out.",
-                               u"%d notes aren't in the keynote file, so they are left out."))
-        off = plan.beside()
+                               u"%d notes aren't in the keynote file, so they are left out.") + u"\n" + u"\n".join(
+                                   sorted(m.text for m in plan.matches.values() if m.state == P.MISSING)[:6]))
+        off = [] if here else plan.beside()
+        warn += plan.notes
+        if here and here.notes:
+            warn += here.notes
         if off:
             warn.append(u"No room on the sheet: %s. Poch\u00e9 puts it to the right of the sheet, for you to move." % u", ".join(off))
         side += u"".join(u'<Border BorderBrush="#E0960F" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,4,0,6">'
                          u'<TextBlock Text="%s" TextWrapping="Wrap" FontSize="12"/></Border>' % D.esc(w) for w in warn)
         body = (u'<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>'
-                u'%s<StackPanel Grid.Column="1" Margin="24,0,0,0"><TextBlock Text="%s" %s Margin="0,0,0,12"/>%s</StackPanel></Grid>'
-                % (sheet_xaml(plan, bool(tags)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
-        D.PocheWindow.__init__(self, u"Sheet %s, before you make it" % sheet, body,
-                               [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Make them", u"primary")],
-                               message=u"Dashed boxes are already on the sheet. You can move anything in Revit afterwards.",
+                u'%s<ScrollViewer Grid.Column="1" MaxHeight="500" VerticalScrollBarVisibility="Auto"><ScrollViewer.Resources><Style TargetType="ScrollBar" '
+                u'BasedOn="{StaticResource Thin}"/></ScrollViewer.Resources><StackPanel Margin="24,0,6,0"><TextBlock Text="%s" %s '
+                u'Margin="0,0,0,12"/>%s</StackPanel></ScrollViewer></Grid>'
+                % (sheet_xaml(plan, bool(tags or plan.old)), D.esc(D.spaced(u"Poch\u00e9 will make")), CAPS, side))
+        D.PocheWindow.__init__(self, u"Keynotes for %s" % here.view if here else u"Sheet %s, before you make it" % sheet, body,
+                               [(u"back_b", u"Back", u"secondary"), (u"make_b", u"Place them" if here else u"Make them", u"primary")],
+                               message=u"The picture shows where each one goes. Your view and sheet stay as they are." if here else
+                               u"Dashed boxes are already on the sheet. You can move anything in Revit afterwards.",
                                eyebrow=EYE, width=1080, foot=u"One undo takes it all back.")
         self.back_b.Click += self._cancel
         self.make_b.Click += lambda a, b: self.done(True)
+        self.make_b.IsEnabled = bool(tags or plan.updated or plan.again or plan.recoded) or not here
 
     def accept(self):
-        self.done(True)
+        if self.make_b.IsEnabled:
+            self.done(True)
 
 
-def preview(plan, sheet, report=None):
-    """report: the file that holds every reason."""
-    w = _Preview(plan, sheet, report)
+class Here(object):
+    """for a detail that is placed already: the name of its view, and what else to say."""
+    def __init__(self, view, notes=()):
+        self.view, self.notes = view, list(notes)
+
+
+def preview(plan, sheet, report=None, here=None):
+    """report: the file that holds every reason. here: a Here, or None for a new sheet."""
+    w = _Preview(plan, sheet, report, here)
     w.ShowDialog()
     return w.result is True

@@ -339,7 +339,7 @@ class Work(object):
     def locked(self, plane, kind):
         refs = list(self.part.GetReferences(kind))
         if len(refs) != 1:
-            raise BuildError(u"The swing gives %d references for its middle. It should give one." % len(refs))
+            raise BuildError(u"The detail item gives %d references for its middle. It should give one." % len(refs))
         first = None
         for a, b in ((plane.GetReference(), refs[0]), (refs[0], plane.GetReference()), (DB.Reference(plane), refs[0]), (refs[0], DB.Reference(plane))):
             trial = DB.SubTransaction(self.doc)
@@ -684,13 +684,15 @@ def check_it(doc, folder, how, where=u"revit"):
     return saved(doc, w, CHECK, where, when, versions, folder, say, broke, True, False)
 
 
-def saved(doc, w, job, where, when, versions, folder, say, broke, undone, kept):
+def saved(doc, w, job, where, when, versions, folder, say, broke, undone, kept, more=None):
+    """more = what another tool that is built on this one adds to the report."""
     title = doc.Title[:-4] if doc.Title.lower().endswith(u".rfa") else doc.Title
     r = report.make_report(where, u"%s in %s" % (job, title), when, versions, broke, cases=w.cases)
     if r["result"] == report.PASSED and not w.shown:     # it followed every test, but does a person see it?
         r["result"] = report.INCOMPLETE
     r.update(learned=w.told, revit_said=w.said, by_hand_after=w.by_hand, undone=undone, kept=kept, hidden=w.hidden, shown=w.shown, only_checked=job == CHECK,
              utc=u"" + time.strftime("%Y-%m-%d %H:%M", time.gmtime()))
+    r.update(more or {})
     out = {"report": r, "text": None, "file": None, "problems": [], "steps": steps(r), "plan": w.leaf.plan if w.leaf else None}
     try:
         out["text"] = report.save(r, folder, u"%s in %s %s %s" % (job, title, where, when.replace(":", "")))
@@ -734,8 +736,8 @@ def steps(r):
         u"If it is right, save the family. If not, press Ctrl+Z once and all of it is gone.", u"Send the report to Claude."]
 
 
-def page(done, headline=headline, counted=u"Hidden in plan"):
-    """the html afterwards: what to do now at the top, everything else in closed sections."""
+def page(done, headline=headline, more=(), counted=u"Hidden in plan"):
+    """the html afterwards: what to do now at the top, everything else in closed sections. more = [(title, lines)] of another tool, open."""
     import poche_family_page as pages
     r, esc = done["report"], pages.ui.esc
     look = list(done["problems"]) + ([u"It stopped at %s. %s" % (r["break"]["step"], r["break"]["error"])] if r["break"] else [])
@@ -743,9 +745,10 @@ def page(done, headline=headline, counted=u"Hidden in plan"):
     look += [u"Revit said: " + m["text"] for m in r["revit_said"]]
     return u'<div class="dt-page">%s</div>' % u"".join([
         pages.ui.header(u"Families", r["job"], headline(r)),
-        pages.ui.stats([(u"%d of %d" % (len([c for c in r["cases"] if not c["faults"]]), len(r["cases"])), u"Tests passed", None),
-                        (u"%d" % r["hidden"], counted, None)]),
+        pages.ui.stats([(u"%d of %d" % (len([c for c in r["cases"] if not c["faults"]]), len(r["cases"])), u"Tests passed", None)] + (
+            [(u"%d" % r["hidden"], counted, None)] if r["hidden"] is not None else [])),
         pages.card(u"Look at this", u"".join(pages.row(u"&bull;", esc(p)) for p in look)) if look else u"",
         pages.numbered(u"What to do now", done["steps"]),
+        u"".join(pages.card(m[0], u"".join(pages.row(u"&bull;", esc(l)) for l in m[1])) for m in more if m),
         u'<div class="dt-label">Details &middot; click a line to open it</div><div class="dt-rows">%s</div>' % u"".join(
             pages.fold(i, title, ours(lines)) for i, (title, lines) in enumerate(report.sections(r)))])

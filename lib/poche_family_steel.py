@@ -519,4 +519,4 @@ def steps(r):
 
 def page(done):
     lines = done["report"]["job"].startswith(LINES)
-    return swing.page(done, headline, u"Drawings placed" if lines else u"Panels linked")
+    return swing.page(done, headline, counted=u"Drawings placed" if lines else u"Panels linked")

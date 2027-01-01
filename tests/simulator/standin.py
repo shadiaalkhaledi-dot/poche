@@ -303,6 +303,7 @@ class Sim(object):
         self.off_the_floor = False          # True = an opening that reaches the wall's foot is refused
         self.no_sketch_lines = False        # True = the lines of an opening's sketch give nothing to lock
         self.no_reveals = False             # True = a wall doesn't show the faces an opening leaves in it
+        self.reload = {}                    # {family: what goes wrong when a script loads it over the old one}, see Document.LoadFamily
         self.no_save = None                 # what Revit says when it refuses to save
         self.unhideable = None              # "no" or "none" = a template's line can't be hidden, or has no Visible setting
         self.stuck = False                  # True = the opening in a template's wall stays where it is
@@ -322,6 +323,8 @@ class Sim(object):
         self.mirrored_ways = ()             # the ways, "view" too, in which it comes out mirrored in a 2D family
         self.turned_2d = False              # True = it starts a quarter turn off
         self.stays_in_plan = False          # True = a solid's visibility in a view can't be changed
+        self.stays_put = False              # True = a 2D part doesn't move with the reference plane that it was placed on
+        self.no_lines = False               # True = a placed 2D part gives no lines to a script
         self.vanishes = None                # vanishes(state, element) = True for what a plan doesn't show, see behaviours.shows
         self.no_mirror = False              # True = Revit doesn't mirror a placed part
         self.mirror_reads = None            # what GetTransform gives for a mirrored part. None = a half turn

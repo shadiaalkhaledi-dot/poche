@@ -186,8 +186,8 @@ def corners(rec):
         out = []
         for inner in rec.nested.all("Extrusion", "Revolution", "FamilyInstance"):
             out += corners(inner)
-        if rec.nested.flat:                          # its lines, turned the way it lies
-            lines = [p for inner in rec.nested.all("DetailCurve") for p in corners(inner)]
+        if rec.nested.flat:                          # its lines and fills, turned the way it lies
+            lines = [p for inner in rec.nested.all("DetailCurve", "FilledRegion") for p in corners(inner)]
             for p in lines:
                 q = [0.0, 0.0, 0.0]
                 for k, (axis, sign) in enumerate(getattr(rec, "frame", ((0, 1), (1, 1), (2, 1)))):
@@ -772,6 +772,10 @@ def regenerate(state, note):
         state.work_formulas(note)
     drive(state, note)
     solve_planes(state, note)
+    for e in state.all("FamilyInstance"):            # a 2D part lies on the plane it was placed on
+        on = state.elements.get(getattr(e, "on", None))
+        if on is not None:
+            e.point[on.axis] = on.pos
     for rec in state.all("FamilyInstance"):
         regenerate(rec.nested, note)
     for rec in state.all("Extrusion"):

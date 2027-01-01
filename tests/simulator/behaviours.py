@@ -509,10 +509,48 @@ def crash_when_open(sim):
         raise Crash(text)
 
 
-@rule("call", "Document.LoadFamily", label="seen")
-def _(sim, d, *args):
-    crash_when_open(sim)
-    raise NotKnown("loading a family from a script", "The rules say to load families by hand")
+@rule("call", "Document.LoadFamily", label="assumed")
+def _(sim, d, path, options=None, got=None):
+    """The crash is what our rules remember, without which call it was. A file with answers and a place for the family, from the button, is the
+    way others report as working. What it leaves of links and locks is not known: sim.reload makes it lose them."""
+    if sim.host != "pyrevit" or options is None or got is None:
+        crash_when_open(sim)
+        raise NotKnown("loading a family from a script this way", "The rules say to load families by hand")
+    if not sim.open:
+        sim.fail("ModificationOutsideTransactionException", "Attempt to modify the model outside of transaction.")
+    if path not in sim.saved:
+        return False
+    name = os.path.basename(path)[:-4]
+    trouble, fresh = sim.reload.get(name), sim.saved[path].copy()
+    if trouble == "refuse":
+        sim.fail("InvalidOperationException", "The family can't be loaded.")
+    if trouble == "no":
+        return False
+    old = [f for f in sim.state.all("Family") if f.name == name and not f.owner]
+    if not old:
+        load_family(sim.state, name, fresh)
+        return True
+    fam, ticked = old[0], [f.settings.get("FAMILY_SHARED") for f in fresh.all("Family") if f.owner][0]
+    if trouble == "same" or getattr(fam, "from_file", None) == (path, ticked):
+        return False
+    boxes = [type("Box", (object,), {"Value": None})() for _ in range(2)]
+    if not (options.OnSharedFamilyFound(sim.proxy(fam), True, *boxes) if ticked else options.OnFamilyFound(True, boxes[0])) or None in [b.Value for b in boxes[:1 + bool(ticked)]]:
+        return False
+    fam.nested, fam.from_file = fresh, (path, ticked)
+    fam.settings["FAMILY_SHARED"] = ticked or 0
+    for i in sim.state.all("FamilyInstance"):
+        if sim.state.elements[i.type].family == fam.id:
+            M.exchange(sim.state, i, sim.state.elements[i.type])
+            if trouble == "links":
+                for k in [k for k in sim.state.assoc if k[0] == i.id]:
+                    del sim.state.assoc[k]
+            if trouble == "locks":
+                for a in [a for a in sim.state.all("Dimension") if a.sub == "align" and i.id in [r[1] for r in a.refs]]:
+                    sim.state.remove(a.id)
+            if trouble == "gone":
+                sim.state.remove(i.id)
+    sim.state.stale = True
+    return True
 
 
 # ================================================================== transactions
@@ -639,6 +677,29 @@ for _k in ("Transaction", "SubTransaction"):
 rule("call", "Transaction.GetName", label="reference")(lambda sim, o: o._name)
 
 
+@rule("new", "TransactionGroup", label="reference")
+def _(sim, o, doc, name=""):
+    o._status, o._before = "Uninitialized", None
+
+
+@rule("call", "TransactionGroup.Start", "TransactionGroup.Assimilate", "TransactionGroup.RollBack", label="reference")
+def _(sim, o):
+    what = sim.now[-1].split(".")[-1]
+    if sim.open or (o._status == "Started") == (what == "Start"):
+        sim.fail("InvalidOperationException", "A change is still open, or the group is not at this point.", "script fault")
+    if what == "Start":
+        o._before = sim.state.copy()
+    elif what == "RollBack":
+        now, sim.state = sim.state.next_id, o._before
+        sim.state.next_id = now
+    o._status = {"Start": "Started", "Assimilate": "Committed", "RollBack": "RolledBack"}[what]
+    return sim.value("TransactionStatus", o._status)
+
+
+for _n, _f in (("HasStarted", lambda s: s != "Uninitialized"), ("HasEnded", lambda s: s in ("Committed", "RolledBack"))):
+    rule("call", "TransactionGroup." + _n, label="reference")(lambda sim, o, f=_f: f(o._status))
+
+
 # ================================================================== finding things
 def shows(sim, rec):
     """does a plan show it? sim.vanishes(state, record) = True for what a test takes away."""
@@ -651,6 +712,7 @@ def shows(sim, rec):
 
 rule("call", "Element.IsHidden", label="reference")(lambda sim, e, view: False)
 rule("call", "View.GetCategoryHidden", label="reference")(lambda sim, v, c: False)
+rule("get", "View.DisplayStyle", label="reference")(lambda sim, v: sim.value("DisplayStyle", "HLR"))
 rule("call", "View.IsTemporaryHideIsolateActive", label="reference")(lambda sim, v: False)
 rule("get", "View.TemporaryViewModes", label="reference")(lambda sim, v: sim.make("TemporaryViewModes", _view=v))
 rule("get", "TemporaryViewModes.PreviewFamilyVisibility", label="reference")(lambda sim, m: sim.value("PreviewFamilyVisibilityMode", "Off"))
@@ -662,7 +724,7 @@ rule("call", "PlanViewRange.GetOffset", label="reference")(lambda sim, r, plane:
 def _(sim, o, doc, *more):
     if more and hasattr(more[0], "_id"):             # what one view shows. Only for a leaf with a swing: solids, parts and 2D parts in a plan
         view = sim.state.elements[more[0]._id]
-        if view.cls != "ViewPlan" or view.kind not in ("FloorPlan", "CeilingPlan"):
+        if (view.cls, view.kind) not in (("ViewPlan", "FloorPlan"), ("ViewPlan", "CeilingPlan"), ("ViewSection", "Elevation")):
             raise NotKnown("what a %s shows" % view.name)
         o._items = [sim.proxy(sim.state.elements[i]) for i in sorted(sim.state.elements) if shows(sim, sim.state.elements[i])]
         return
@@ -782,6 +844,8 @@ def known_front(sim, rec):
 @rule("get", "Element.Parameters", label="reference")
 def _(sim, e):
     rec = sim.rec(e)
+    if rec.cls == "FamilySymbol":                    # a nested type's own can't be linked here yet
+        return []
     if rec.cls != "FamilyInstance":
         raise NotKnown("the parameters of a " + rec.cls)
     return [sim.make("Parameter", _eid=rec.id, _key=("nested", p.id), _text=p.name) for p in rec.nested.params.values() if p.instance] + [
@@ -1515,9 +1579,30 @@ def _(sim, e, options):
                                                              _edges=M.edges(rec))])
 
 
+def lines_in(rec):
+    """the straight lines of a placed 2D part and of the parts inside it. What a tick in it hides is left out."""
+    out, s = [], rec.nested
+    for e in s.all("DetailCurve", "FamilyInstance"):
+        ticks = [s.value(p) for (eid, key), p in s.assoc.items() if eid == e.id and key[1] == "IS_VISIBLE_PARAM"]
+        if 0 in ticks or e.cls == "DetailCurve" and (e.circle or e.mid is not None):
+            continue
+        out += [(e.a, e.b)] if e.cls == "DetailCurve" else lines_in(e)
+
+    def put(p):
+        q = list(rec.point)
+        for k, (axis, sign) in enumerate(getattr(rec, "frame", ((0, 1), (1, 1), (2, 1)))):
+            q[axis] += sign * p[k]
+        return q
+    return [(put(a), put(b)) for a, b in out]
+
+
 @rule("call", "GeometryInstance.GetInstanceGeometry", label="reference")
 def _(sim, g):
-    """only how much there is of it. Where its faces are isn't worked out."""
+    """only how much there is of it. Where its faces are isn't worked out. Of a 2D part: its lines, as they lie in the family."""
+    rec = sim.state.elements[g._eid]
+    if rec.nested.flat:
+        sim.note("whether a placed detail item gives its lines to a script", "The elevation lines tool asks Revit, and goes by place and sizes without them")
+        return sim.make("GeometryElement", _items=[] if sim.no_lines else [curve(sim, "Line", a, b, owner=0) for a, b in lines_in(rec)])
     return sim.make("GeometryElement", _items=[
         sim.make("Solid", _volume=M.volume(s)) for s in sim.state.elements[g._eid].nested.all(*SOLIDS)])
 
@@ -2255,6 +2340,11 @@ def flat_in_3d(sim, first, *more):
     if sim.turned_2d:                                # Revit starts it a quarter turn off
         x, y = y, [-v for v in x]
     rec.frame = tuple(along(v) for v in (x, y, n))
+    if way in ("datum", "face") and not sim.stays_put:
+        on = sim.rec(where).on if way == "datum" else first._ref[1]
+        if sim.state.elements[on].cls == "ReferencePlane":
+            sim.note("whether a 2D part placed on a reference plane moves with it", "The elevation lines tool moves the door in its tests, and says so if they stay behind")
+            rec.on = on
     return sim.create(rec, fam.name)
 
 
@@ -2309,6 +2399,9 @@ rule("get", "FamilyInstance.HandFlipped", label="assumed")(lambda sim, i: False)
 for _n, _k in (("HandOrientation", 0), ("FacingOrientation", 1)):
     rule("get", "FamilyInstance." + _n, label="assumed")(lambda sim, i, k=_k: sim.xyz([sign if a == axis else 0.0 for axis, sign in [
         getattr(sim.rec(i), "frame", ((0, 1), (1, 1), (2, 1)))[k]] for a in range(3)]))
+rule("get", "Element.OwnerViewId", label="reference")(
+    lambda sim, i: sim.eid(sim.state.all("ViewPlan")[0].id if sim.rec(i).nested.flat and sim.state.all("ViewPlan") else -1))
+rule("get", "FamilyParameter.IsReporting", label="reference")(lambda sim, p: False)      # no part here has one
 rule("get", "FamilyInstance.SuperComponent", label="reference")(lambda sim, i: None)       # no part here is shared
 rule("get", "FamilyInstance.CanFlipHand", label="reference")(lambda sim, i: sim.can_flip)
 

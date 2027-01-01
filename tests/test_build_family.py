@@ -75,11 +75,11 @@ try:
 
     # ---- 2. the button
     def press(answers, families=(), is_family=True, files=(("downloads", "build.json", build_file),), prepare=None, lib=build_family.LIB,
-              trials=False, template="Generic Models", stay=None, can_select=True):
+              trials=False, template="Generic Models", stay=None, can_select=True, tool=None):
         """click the button and answer its windows in order. Returns (everything it showed, finished family).
         stay = a dictionary to keep this Revit and this computer in, for a second click. "selected" in it is what the button selected.
         trials = with the two small trials switched on, which Revit has answered and the button now leaves out."""
-        button = BUTTON
+        button = tool or BUTTON
         if trials:
             with io.open(BUTTON, encoding="utf-8") as f:
                 text = f.read()
@@ -664,6 +664,114 @@ try:
             return held
     assert sharing.share(App(), [part]) == [{"path": part, "said": sharing.OPEN, "ok": False}], "a tick, a save or a close would have raised"
     print("SHARED PARTS PASSED")
+
+    # Load Parts: the saved parts go into the family that holds them, with every link and size tried before and after
+    LOAD = os.path.join(os.path.dirname(BUTTON), "..", "Load Parts.pushbutton", "script.py")
+    held = R.needs(many["families"][3])
+    stay = {}
+    press_set([0, all_of_them, True] + picks, stay)
+    place = os.path.join(stay["home"], "exchange", "families", "built", label)
+    press_set([0, boards, True], stay)
+    sim, main = stay["sim"], stay["opened"]
+
+    def pull(answers, trouble=None, prepare=None, title=None, **more):
+        """click Load Parts. trouble = what goes wrong with the first part"""
+        sim.reload = {held[0]: trouble} if trouble else {}
+        sim.path = os.path.join(os.path.dirname(main), (title or boards + " TRIAL") + ".rfa")
+        try:
+            return press(answers, files=(), stay=stay, tool=LOAD, prepare=prepare, **more)
+        finally:
+            sim.path = main
+
+    def newest():
+        folder = os.path.join(stay["home"], "exchange", "families", "reports")
+        return R.load(max([os.path.join(folder, n) for n in os.listdir(folder) if n.startswith("Load parts in ") and n.endswith(".json")], key=os.path.getmtime))
+
+    def forget():
+        folder = os.path.join(stay["home"], "exchange", "families", "reports")
+        for n in os.listdir(folder):
+            if n.startswith("Load parts in "):
+                os.remove(os.path.join(folder, n))
+    # not a family, nothing saved, and not on a copy yet
+    assert "Open the family first" == press([], is_family=False, tool=LOAD)[0][0][0]
+    assert press([], tool=LOAD)[0][0][0] == "No saved parts for this family"
+    shown = pull([], title=boards)[0]
+    assert shown[0][0] == "Try it on a copy first" and "%s TRIAL" % boards in shown[0][2], shown
+    # an empty family that is about to be built: its recipe says what it needs
+    empty = sim.state.copy()
+    forget()
+    put(os.path.join(stay["home"], "exchange", "families", "reports"), "Load parts in x revit 1.json", {"where": "revit", "result": "PASS", "trial": True, "parts": [{"said": "loaded over the old one"}]})
+    shown, page, files, state = pull([True], title=boards)
+    assert shown[0][0] == "Load %d part%s into %s?" % (len(held), "s"[len(held) == 1:], boards) and shown[0][2].count("(new here)") == len(held) and place in shown[0][2], shown
+    assert sorted(f.name for f in state.all("Family") if not f.owner and f.name in held) == sorted(held) and "%d of %d parts loaded" % (len(held), len(held)) in page, page
+    forget()
+    sim.state = empty.copy()
+    # the finished family, with the parts loaded by hand
+    for n in held:
+        behaviours.load_family(sim.state, n, sim.saved[os.path.join(place, n + ".rfa")])
+    press_set([0, boards, True], stay)
+    whole, links = sim.state.copy(), dict(sim.state.assoc)
+    assert links and sim.state.all("FamilyInstance")
+    shared = lambda: sorted(f.name for f in sim.state.all("Family") if not f.owner and f.settings.get("FAMILY_SHARED"))
+    press_set(["pick", os.path.join(stay["home"], "Downloads", "m.json"), "shared", True], stay)
+    for n in held:
+        put(place, n + ".0001.rfa", "a backup")
+    assert not shared() and pull([False])[1] == "" and not shared()
+    shown, page, files, state = pull([True])
+    r = newest()
+    assert r["result"] == "PASS" and r["kept"] and r["trial"] and not sim.open and not sim.windows, (r["break"], r["cases"])
+    assert "0001" not in shown[0][2] and shared() == sorted(set(held) & set(flat)) and state.assoc == links, (shown, shared())
+    assert "the family still works as before." in page and "Save this copy, close it and open it once more." in page and [p["shared"] for p in r["parts"] if p["family"] in flat] == ["yes"] * len(set(held) & set(flat)), page
+    assert len([c for c in r["cases"] if c["name"].endswith(" +10 mm") and c["numbers"].get("parts that move")]) >= 1, r["cases"]
+    assert work not in json.dumps(r) and not [n for n in files if "in progress" in n], files
+    # it has run on a copy, so now it runs in the family itself. There is nothing new to load
+    shown, page, _, _ = pull([True], title=boards)
+    assert "Revit found nothing new in the saved files" in page and "Nothing to do, if the parts" in page and "Shared: yes" in page and not newest()["kept"], page
+    # whatever a reload costs is seen, and all of it is undone
+    for trouble, words in (("links", "is no longer linked to"), ("gone", "is not where it was."), ("refuse", "was refused: The family can't be loaded."), ("no", "found nothing new in the file")):
+        sim.state = whole.copy()
+        forget()
+        page = pull([True], trouble)[1]
+        r = newest()
+        assert words in page and (r["result"], sim.state.assoc) == ("PASS" if trouble == "no" else "FAIL", links) and not sim.open, (trouble, page)
+        assert r["kept"] is False and (r["kept"] or not shared()), (trouble, r["kept"], shared())
+        assert ("so all of it was undone" in page) is (trouble in ("links", "gone")), page
+        assert pull([], title=boards)[0][0][0] == "Try it on a copy first", "a trial that failed doesn't open the button"
+    # one part is refused and another one goes in
+    sim.state = whole.copy()
+    other = [n for n in flat if n not in held][0]
+    behaviours.load_family(sim.state, other, sim.saved[os.path.join(place, other + ".rfa")])
+    sim.saved[os.path.join(place, other + ".rfa")].all("Family")[0].settings["FAMILY_SHARED"] = 1
+    page = pull([True], "refuse")[1]
+    assert "1 of 2 parts loaded" in page and newest()["kept"] and "Load the parts that were refused by hand." in page and newest()["result"] == "FAIL", page
+    # nothing is loaded, without a reason, into a family that doesn't have it yet
+    sim.state = empty.copy()
+    assert "Revit didn't load it, and gave no reason." in pull([True], "no")[1] and newest()["result"] == "FAIL"
+    # a part that can't be measured is no pass, and doesn't open the button
+    sim.state = whole.copy()
+    forget()
+    box_of, M.box_of = M.box_of, lambda rec: None if rec.cls == "FamilyInstance" else box_of(rec)
+    try:
+        page = pull([True])[1]
+    finally:
+        M.box_of = box_of
+    assert newest()["result"] == "INCOMPLETE" and "look at them yourself: " + held[0] in page and pull([], title=boards)[0][0][0] == "Try it on a copy first", page
+    # locks that go without a part moving are told
+    sim.state = whole.copy()
+    assert "Revit took out" in pull([True], "locks")[1] or "doesn't move as it did before." in newest()["cases"][3]["faults"][0]
+    # Revit's own error when it keeps a part undoes that part, and none of its windows shows
+    sim.state = whole.copy()
+
+    def grumble(sim):
+        sim.deny = lambda m, a: sim.posted.append(("Error", "Constraints are not satisfied.")) if m == "Document.LoadFamily" else None
+    page = pull([True], prepare=grumble)[1]
+    sim.deny = None
+    assert "Revit didn't keep it. Constraints are not satisfied." in page and not shared() and not sim.windows and "Revit loaded none of the parts." in page, page
+    # it breaks halfway: undone, with the line and the step
+    page = pull([True], prepare=lambda sim: setattr(sim, "deny", lambda m, a: "Not now." if m.endswith(".get_BoundingBox") and shared() else None))[1]
+    sim.deny = None
+    assert "It stopped at looking at the family again. Not now." in page and not shared() and newest()["undone"], page
+    print("LOAD PARTS PASSED")
     # Revit refuses that line: it is told, and the family passes all the same
     for way in ("FamilyManager.SetFormula", "FamilyManager.AddParameter"):
         def no_line(sim, way=way):
