@@ -25,9 +25,12 @@ its planes? The trial is undone, and only its report stays: see lib/poche_family
 In the family of a pivot door's leaf with a plan swing loaded, it offers to place that swing: locked to the hinge and the face, linked to the
 width and the thickness, and tested. See lib/poche_family_swing.py. In a door whose panels hold such a swing, it offers to hide everything else in plan:
 see lib/poche_family_hide.py.
+
+In a pair of pivot doors with its elevation lines loaded (a detail item), it offers to place them in the elevation: in front of the face, locked, linked to the
+door's sizes and ticks, and tested. See lib/poche_family_lines.py.
 """
 __title__ = "Build\nFamily"
-__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing. Or a door is open whose panels hold a swing, to hide the rest in plan.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf, or hides the parts of the open door in plan. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
+__doc__ = (u"Builds a Revit family from the file you downloaded from the family page, tries every test size, and saves a report to upload back.\n\nUse when: a recipe is approved and checked, and a new family is open from the right template. Or a door leaf is open with its plan swing loaded, to place and lock the swing. Or a door is open whose panels hold a swing, to hide the rest in plan. Or a door is open with its elevation lines loaded, to place and lock them.\nChanges in the model: fills the open, empty family, or adds the swing to the open leaf, or hides the parts of the open door in plan. One undo step, and everything is undone if it stops halfway. It doesn't save the family you build in.")
 
 import io
 import os
@@ -36,6 +39,7 @@ from pyrevit import DB, HOST_APP, forms, revit, script
 from poche_names import name_of
 import poche_dialogs as D
 import poche_family_hide as hiding
+import poche_family_lines as lines
 import poche_family_listen as listen
 import poche_family_page as page
 import poche_family_recipe as R
@@ -57,6 +61,7 @@ ALL = u"all the small parts"
 SHARE = u"shared"                                    # tick Shared in the 2D parts that are saved
 WALL = u"wall"                                       # the trial in an empty wall based family
 SWING = u"swing"                                     # place a loaded plan swing in the open leaf
+LINES = u"lines"                                     # place loaded elevation lines in the open door
 HIDE = u"hide door"                                  # hide everything in plan but the panels that hold a swing
 HIDE_CARD = (HIDE, u"Hide the door in plan", u"Frames and hardware too. Only the swings in the panels stay visible")
 SHOWN = 6                                            # how many files the first window lists
@@ -275,6 +280,27 @@ def place_swing():
     # no script.exit() from here on: Revit would take the swing out again (see stop)
 
 
+def place_lines():
+    """loaded elevation lines go in the open door: placed, locked, linked and tested."""
+    if lines.placed(doc):
+        stop(u"The elevation lines are in already", u"Delete them, and the plane '%s', to place them again. Nothing was changed." % lines.OWN)
+    try:
+        door = lines.Door(doc)
+        found = [u"%s from %s, now %g" % (a, b, round(door.value(b), 2)) for a, b in door.links() if b != lines.STEEL]
+    except Exception as ex:
+        stop(u"The elevation lines can't be placed here", u"Nothing was changed.", u"%s" % ex)
+    types = lines.items(doc)
+    which = 0 if len(types) == 1 else D.choose(u"Which elevation lines?", [(i, name_of(t), name_of(t.Family)) for i, t in enumerate(types)],
+                                               eyebrow=u"Families", section=SEC, message=u"More than one type is loaded.")
+    if which is None:
+        script.exit()
+    if not D.confirm(u"Place the elevation lines?", u"Poch\u00e9 puts them in front of the leaves, locks and links them, turns on their three ticks, and tries other sizes. Revit is busy for a "
+                     u"few minutes. Nothing is saved, and one Ctrl+Z takes it all out.", yes=u"Place them", detail=u"\n".join(found), eyebrow=u"Families", section=SEC):
+        script.exit()
+    show_swing(lines.put_in(doc, types[which], reports, u"Poche button", listen=listen.listen), lines)
+    # no script.exit() from here on (see stop)
+
+
 def hide_door():
     """hide every part of the open door in plan, except the ones that hold a plan swing."""
     try:
@@ -301,8 +327,8 @@ def hide_door():
         open_folder(os.path.dirname(done["file"]))
 
 
-def show_swing(done):
-    """bring the floor plan up, add its picture to the report, and show the page."""
+def show_swing(done, tool=swing):
+    """bring the view it is in up, add its picture to the report, and show the page. tool = whose page it is."""
     try:
         revit.uidoc.ActiveView = done["plan"]
         revit.uidoc.RefreshActiveView()
@@ -311,8 +337,8 @@ def show_swing(done):
     start.to_send_picture(doc, done)
     out = script.get_output()
     ui.setup(out, u"Poch\u00e9 \u00b7 Build Family", SEC)
-    out.print_html(swing.page(done))
-    if done["file"] and D.confirm(u"The report is saved", swing.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
+    out.print_html(tool.page(done))
+    if done["file"] and D.confirm(u"The report is saved", tool.headline(done["report"]) + u"\n\nThe page behind this window says what to do now.", yes=u"Open its folder", no=u"Close",
                                   detail=u"%s\n\nin %s" % (os.path.basename(done["file"]), os.path.dirname(done["file"])), eyebrow=u"Families", section=SEC):
         open_folder(os.path.dirname(done["file"]))
 
@@ -369,6 +395,8 @@ if is_door:
     options.insert(0, HIDE_CARD)
 if open_family and swing.is_offered(doc):
     options.insert(0, (SWING, u"Place the plan swing", u"In the open leaf: locks it, links it and tests it"))
+if open_family and lines.is_offered(doc):
+    options.insert(0, (LINES, u"Place the elevation lines", u"In the open door: locks them, links them and tests them"))
 if open_family and wall.is_wall_based(doc):
     options.append((WALL, u"Trial: an opening in the wall", u"For this empty wall based family. Nothing is kept but a report"))
 options.append((u"pick", u"Pick another file", u"The build file you downloaded from the family page"))
@@ -461,6 +489,8 @@ def build(choice):
 
 if choice == SWING:
     place_swing()
+elif choice == LINES:
+    place_lines()
 elif choice == HIDE:
     hide_door()
 else:
