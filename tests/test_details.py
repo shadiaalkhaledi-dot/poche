@@ -447,7 +447,7 @@ class FamilyType(Element):
 
 
 class Collector(object):
-    def __init__(self, doc, view=None): self.items, self.view = list(ALL), view
+    def __init__(self, doc, view=None, link=None): self.items, self.view = list(ALL) if link is None else SHOWS["in"], view
     def __iter__(self): return iter(self.items)
     def OfClass(self, c): self.items = [e for e in self.items if isinstance(e, c)]; return self._here()
     def OfCategory(self, c): self.items = [e for e in self.items if e.category == c]; return self._here()
@@ -522,7 +522,7 @@ class ElementId(EID):
 
 
 entry = lambda k: types.SimpleNamespace(Key=k[0], KeynoteText=k[1], ParentKey=k[2])
-NOTES = {"now": KEYS}
+NOTES, SHOWS = {"now": KEYS}, {"in": []}                                       # in: what shows of a link
 DB = types.SimpleNamespace(
     XYZ=XYZ, ElementId=ElementId, FilteredElementCollector=Collector, FamilySymbol=FamilySymbol, View=View, ViewSheet=ViewSheet, ViewDrafting=ViewDrafting,
     ViewSchedule=ViewSchedule, Viewport=Viewport, ScheduleSheetInstance=SheetSchedule, ViewFamilyType=FamilyType, IndependentTag=Tag, Options=type("Options", (), {}), CurveElement=Curve, TransactionGroup=Group, Line=Line, ElementTransformUtils=Copies, CopyPasteOptions=lambda: None, Transform=types.SimpleNamespace(CreateTranslation=lambda v: v), Reference=Ref,
@@ -1095,7 +1095,7 @@ try:
     assert R.seed(Doc()) is first and odd_ not in R._keynotes_in(Doc()) and R.what_is_there(Doc(), made(View)[0]) is not None
     # what another person holds is left alone, and an error nobody expected gets a window and the report
     Doc.IsWorkshared, held = True, set()
-    DB.CheckoutStatus = types.SimpleNamespace(OwnedByOtherUser=1)
+    DB.CheckoutStatus = types.SimpleNamespace(OwnedByOtherUser=1, OwnedByCurrentUser=2)
     DB.WorksharingUtils = types.SimpleNamespace(GetCheckoutStatus=lambda d, i: 1 if i in held else 0)
     placed()
     Doc.ActiveView, size = made(ViewSheet)[0], len(ALL)
@@ -1203,7 +1203,14 @@ try:
     wall_type = types.SimpleNamespace(params={"KEYNOTE_PARAM": Param(u"")}, get_Parameter=lambda k: wall_type.params.get(k))
     wall = types.SimpleNamespace(Id=EID(9001), Category=types.SimpleNamespace(Name=u"Walls"), Symbol=wall_type, GetTypeId=lambda: EID(9002))
     links.all = {wall.Id: wall, EID(9002): wall_type}
-    link = types.SimpleNamespace(Id=EID(9000), GetLinkDocument=lambda: links)
+    class Link(Element):
+        Name, IsLoaded = u"Structure", True
+        def GetLinkDocument(self): return links if self.IsLoaded else None
+    DB.RevitLinkInstance, DB.CategoryType, DB.ExternalFileUtils = Link, Names(), None
+    wall.Category.CategoryType = "Model"
+    other = types.SimpleNamespace(Id=EID(9003), Category=wall.Category, GetTypeId=lambda: EID(9002), Symbol=wall_type)
+    links.all[other.Id] = other
+    link = Link(u"Structure", quiet=True)
     Doc.GetElement = lambda self, i: link if i == link.Id else keep_doc(self, i)
 
     class LinkRef(Ref):
@@ -1219,7 +1226,7 @@ try:
         def AddReferences(self, new): assert LINKS["taggable"], "can't be tagged"; self._on(self.refs + new)
 
     def ids_of(self):
-        return [types.SimpleNamespace(LinkInstanceId=link.Id, LinkedElementId=wall.Id, HostElementId=NONE) if isinstance(r, LinkRef) else
+        return [types.SimpleNamespace(LinkInstanceId=link.Id, LinkedElementId=r.LinkedElementId, HostElementId=NONE) if isinstance(r, LinkRef) else
                 types.SimpleNamespace(LinkInstanceId=NONE, LinkedElementId=NONE, HostElementId=r.of.Id) for r in self.refs]
 
     class CopyUser(object):
@@ -1248,6 +1255,9 @@ try:
     Doc.ActiveView = home_view
     assert u"Open the section" in press(on("ok_b"), script=TRIAL)[0].xaml
     Doc.ActiveView = live
+    link.view = live.Id
+    assert u"No linked parts in this view" in press(on("ok_b"), script=TRIAL)[0].xaml
+    SHOWS["in"] = [wall]
     assert u"User Keynote" in press(on("ok_b"), script=TRIAL)[0].xaml
     first = next(e for e in ALL if type(e) is Seed)
     codes = [c for c, _ in P.open_notes(R.keynotes(Doc()))]
@@ -1258,17 +1268,23 @@ try:
         shown = press(on("ok_b"), on("ok_b"), script=TRIAL)
         with io.open(os.path.join(work, u"details", u"report", u"keynote trial.txt"), encoding="utf-8") as f:
             said = f.read()
-        assert u"%d of 5 ways worked" % count in shown[1].xaml, said
+        assert u"%d of 6 ways worked" % count in shown[1].xaml, said
         assert len(ALL) == size and mine.ref is first.ref and mine.params["KEY_VALUE"].value == codes[0], said
         return said
     said = tried(3)
-    assert u"can't be judged" in said and u"not tried: no user keynote sits on a linked part" in said and u"at the end: source [User]" in said, said
-    User(first.kind, live.Id, LinkRef(wall), codes[0])
+    assert u"can't be judged" in said and said.count(u"not tried: no user keynote sits on a linked part") == 2 and u"Its link: Structure" in said and u"Left in the model: nothing" in said and u"at the end: source [User]" in said, said
+    there = User(first.kind, live.Id, LinkRef(wall), codes[0])
     size, wall_type.params["KEYNOTE_PARAM"] = len(ALL), Param(u"LINK")
     said = tried(5)
+    assert u"you clicked the part that has the keynote already" in said, said
+    there.ref.LinkedElementId = other.Id                                         # it sits on another linked part than the clicked one
+    tried(6)
+    Doc.IsWorkshared = True                                                      # not ours to write on: it is copied, never changed
+    assert u"isn't yours to change" in tried(5)
+    Doc.IsWorkshared = False
     LINKS["taggable"] = False
     said = tried(3)
-    assert said.count(u"add the linked part: refused") == 2, said
+    assert said.count(u"add the linked part: refused") == 2 and u"add the clicked part: refused" in said, said
     old_text, User.TagText = Tag.TagText, u""                                    # reads back, but the box stays blank: that is no
     User.TagText = property(lambda self: u"Z" if self in ALL[:size] else u"")
     assert u"RESULT: it works" not in tried(1).split(u"4. ")[0]
