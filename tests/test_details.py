@@ -1292,6 +1292,103 @@ try:
     press(on("no_b"), script=TRIAL)
     Doc.GetElement, DB.ElementTransformUtils, T.pyrevit.revit.uidoc = keep_doc, Copies, old_ui
     del Tag.GetTaggedElementIds, Ref.CreateLinkReference
+    # the marks that point at the details: in the right view, at the clicked place, never twice, and the work plane is taken back
+    MARKS = os.path.join(KEYNOTES, "Place Marks.pushbutton", "script.py")
+    sheet, view, _ = placed()
+    was_marks = [dict(v) for v in SET[u"views"]]
+
+    class Viewer(Element):
+        category = "OST_Viewers"
+        def __init__(self, view, target, tool, a, b):
+            Element.__init__(self)
+            self.view, self.target, self.tool, self.a, self.b = view, target, tool, a, b
+
+    def refer(tool):
+        def go(doc, parent, target, a, b):
+            assert TX["open"] and parent != target and tool != WAYS.get("no mark")
+            Viewer(parent, target, tool, a, b)
+        return go
+
+    def referred(doc, i):
+        e = doc.GetElement(i)
+        assert isinstance(e, Viewer), "not a valid reference view"
+        return e.target
+    DB.ViewSection = types.SimpleNamespace(CreateReferenceCallout=refer(u"callout"), CreateReferenceSection=refer(u"section"))
+    DB.ReferenceableViewUtils = types.SimpleNamespace(GetReferencedViewId=referred)
+    DB.SketchPlane = types.SimpleNamespace(Create=lambda d, p: TX["open"] and p)
+    DB.Plane = types.SimpleNamespace(CreateByNormalAndOrigin=lambda n, o: (n, o))
+    names["Autodesk.Revit.UI.Selection"]["ObjectSnapTypes"] = types.SimpleNamespace(Endpoints=1, Midpoints=2, Intersections=4, Nearest=8)
+    sys.modules["Autodesk.Revit.UI.Selection"] = types.SimpleNamespace(**names["Autodesk.Revit.UI.Selection"])
+    plan_ = View(u"Level 1", True)
+    plan_.ViewType, plan_.ViewDirection, plan_.Scale = "FloorPlan", XYZ(0, 0, 1), 20
+    spots_, asked = {u"the jamb": XYZ(1, 2, 0), u"the gap": XYZ(1, 9, 0), u"the floor": XYZ(5, 0, 0)}, []
+
+    def click(snap, words):
+        assert not TX["open"]
+        asked.append(words)
+        if WAYS.get("esc"):
+            raise KeyboardInterrupt()
+        return spots_[words[6:]]
+    T.pyrevit.revit.uidoc = types.SimpleNamespace(Selection=types.SimpleNamespace(PickPoint=click))
+    FILE = os.path.join(work, u"Downloads", u"Poche details sample.json")
+
+    def marks(*specs):
+        for v, x in zip(SET[u"views"], specs):
+            v[u"marks"] = x
+        P.write_json(FILE, SET)
+    Doc.ActiveView = sheet
+    assert u"Open a plan" in press(on("ok_b"), script=MARKS)[0].xaml
+    Doc.ActiveView = plan_
+    assert u"no marks yet" in press(on("ok_b"), script=MARKS)[0].xaml
+    marks([dict([(u"in", u"plan"), (u"tool", u"callout"), (u"click", u"the jamb")]), dict([(u"in", u"elevation"), (u"tool", u"section"), (u"click", u"the floor"), (u"height", 1300)])],
+          [dict([(u"in", u"plan"), (u"tool", u"callout"), (u"click", u"the gap")]), dict([(u"in", u"elevation"), (u"tool", u"section"), (u"click", u"the floor"), (u"height", 1000)])])
+    import poche_details_marks as M
+    found = M.homes(Doc(), SET)
+    titles_ = [v[u"title"] for v in SET[u"views"][:2]]
+    for v in SET[u"views"][:2]:                                                  # a view for each detail, as Place Details makes them
+        if v[u"title"] not in found:
+            h = ViewDrafting(u"%s - %s" % (SET[u"name"], v[u"title"]), True)
+            kind = next(e for e in ALL if isinstance(e, FamilySymbol) and e.Family.Name == v[u"family"])
+            TX["open"] = kind.IsActive = True
+            Inst(XYZ(0, 0, 0), kind, h)
+            TX["open"] = False
+    found, size = M.homes(Doc(), SET), len(ALL)
+    assert set(titles_) <= set(found)
+    WAYS["esc"] = True
+    assert u"Nothing was changed" in press(on("ok_b"), on("ok_b"), script=MARKS)[1].xaml and len(ALL) == size
+    WAYS["esc"] = False
+    del asked[:]
+    shown = press(on("ok_b"), on("ok_b"), script=MARKS)
+    mine = [e for e in ALL if isinstance(e, Viewer)]
+    assert u"2 marks placed" in shown[1].xaml and len(mine) == 2 and asked == [u"Click the jamb", u"Click the gap"], shown[1].xaml
+    for e, v, p in zip(mine, SET[u"views"], (XYZ(1, 2, 0), XYZ(1, 9, 0))):       # the wall runs up the page, so the box is turned
+        wide, high = [max((v[u"box"][k + 1] - v[u"box"][k]) * 1.15, 300) / 304.8 for k in (0, 2)]
+        assert e.target == found[v[u"title"]].Id and e.tool == u"callout"
+        assert abs(e.b.X - e.a.X - high) < 1e-6 and abs(e.a.Y - e.b.Y - wide) < 1e-6 and abs((e.a.X + e.b.X) / 2 - p.X) < 1e-6
+    size = len(ALL)
+    assert u"Nothing to mark" in press(on("ok_b"), script=MARKS)[0].xaml and len(ALL) == size                # never twice
+    front = View(u"Door elevation", True)
+    front.ViewType, front.ViewDirection, front.Scale = "Section", XYZ(0, 0, 1), 20                       # made with the section tool
+    Doc.ActiveView = front
+    del asked[:]
+    shown = press(on("ok_b"), on("ok_b"), script=MARKS)
+    mine = [e for e in ALL if isinstance(e, Viewer) and e.view == front.Id]
+    assert asked == [u"Click the floor"] and [round(e.a.Y * 304.8) for e in mine] == [1300, 1000] and all(e.a.Y == e.b.Y and e.a.X > 5 > e.b.X for e in mine)
+    assert u"flip arrows" in shown[1].xaml
+    # one that Revit refuses, and a detail without a view
+    for e in mine:
+        ALL.remove(e)
+    WAYS["no mark"], size = u"section", len(ALL)
+    assert u"Nothing was changed" in press(on("ok_b"), on("ok_b"), script=MARKS)[1].xaml and len(ALL) == size
+    WAYS["no mark"] = None
+    for e in [e for e in ALL if isinstance(e, Inst) and e.SuperComponent is None and e.Symbol.Family.Name == SET[u"views"][1][u"family"]]:
+        ALL.remove(e)
+    shown = press(on("ok_b"), on("ok_b"), script=MARKS)
+    assert u"1 mark placed" in shown[1].xaml and u"Not found: a view with" in shown[0].xaml
+    SET[u"views"][:] = was_marks
+    P.write_json(FILE, SET)
+    T.pyrevit.revit.uidoc = old_ui
+    print("MARKS PASSED")
     # none placed by hand: it says so in one step, and nothing changes
     placed()
     ALL.remove(next(e for e in ALL if isinstance(e, Seed)))
