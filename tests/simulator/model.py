@@ -772,6 +772,10 @@ def regenerate(state, note):
         state.work_formulas(note)
     drive(state, note)
     solve_planes(state, note)
+    for e in state.all("FamilyInstance"):            # a 2D part lies on the plane it was placed on
+        on = state.elements.get(getattr(e, "on", None))
+        if on is not None:
+            e.point[on.axis] = on.pos
     for rec in state.all("FamilyInstance"):
         regenerate(rec.nested, note)
     for rec in state.all("Extrusion"):

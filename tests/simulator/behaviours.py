@@ -712,6 +712,7 @@ def shows(sim, rec):
 
 rule("call", "Element.IsHidden", label="reference")(lambda sim, e, view: False)
 rule("call", "View.GetCategoryHidden", label="reference")(lambda sim, v, c: False)
+rule("get", "View.DisplayStyle", label="reference")(lambda sim, v: sim.value("DisplayStyle", "HLR"))
 rule("call", "View.IsTemporaryHideIsolateActive", label="reference")(lambda sim, v: False)
 rule("get", "View.TemporaryViewModes", label="reference")(lambda sim, v: sim.make("TemporaryViewModes", _view=v))
 rule("get", "TemporaryViewModes.PreviewFamilyVisibility", label="reference")(lambda sim, m: sim.value("PreviewFamilyVisibilityMode", "Off"))
@@ -723,7 +724,7 @@ rule("call", "PlanViewRange.GetOffset", label="reference")(lambda sim, r, plane:
 def _(sim, o, doc, *more):
     if more and hasattr(more[0], "_id"):             # what one view shows. Only for a leaf with a swing: solids, parts and 2D parts in a plan
         view = sim.state.elements[more[0]._id]
-        if view.cls != "ViewPlan" or view.kind not in ("FloorPlan", "CeilingPlan"):
+        if (view.cls, view.kind) not in (("ViewPlan", "FloorPlan"), ("ViewPlan", "CeilingPlan"), ("ViewSection", "Elevation")):
             raise NotKnown("what a %s shows" % view.name)
         o._items = [sim.proxy(sim.state.elements[i]) for i in sorted(sim.state.elements) if shows(sim, sim.state.elements[i])]
         return
@@ -1578,9 +1579,30 @@ def _(sim, e, options):
                                                              _edges=M.edges(rec))])
 
 
+def lines_in(rec):
+    """the straight lines of a placed 2D part and of the parts inside it. What a tick in it hides is left out."""
+    out, s = [], rec.nested
+    for e in s.all("DetailCurve", "FamilyInstance"):
+        ticks = [s.value(p) for (eid, key), p in s.assoc.items() if eid == e.id and key[1] == "IS_VISIBLE_PARAM"]
+        if 0 in ticks or e.cls == "DetailCurve" and (e.circle or e.mid is not None):
+            continue
+        out += [(e.a, e.b)] if e.cls == "DetailCurve" else lines_in(e)
+
+    def put(p):
+        q = list(rec.point)
+        for k, (axis, sign) in enumerate(getattr(rec, "frame", ((0, 1), (1, 1), (2, 1)))):
+            q[axis] += sign * p[k]
+        return q
+    return [(put(a), put(b)) for a, b in out]
+
+
 @rule("call", "GeometryInstance.GetInstanceGeometry", label="reference")
 def _(sim, g):
-    """only how much there is of it. Where its faces are isn't worked out."""
+    """only how much there is of it. Where its faces are isn't worked out. Of a 2D part: its lines, as they lie in the family."""
+    rec = sim.state.elements[g._eid]
+    if rec.nested.flat:
+        sim.note("whether a placed detail item gives its lines to a script", "The elevation lines tool asks Revit, and goes by place and sizes without them")
+        return sim.make("GeometryElement", _items=[] if sim.no_lines else [curve(sim, "Line", a, b, owner=0) for a, b in lines_in(rec)])
     return sim.make("GeometryElement", _items=[
         sim.make("Solid", _volume=M.volume(s)) for s in sim.state.elements[g._eid].nested.all(*SOLIDS)])
 
@@ -2318,6 +2340,11 @@ def flat_in_3d(sim, first, *more):
     if sim.turned_2d:                                # Revit starts it a quarter turn off
         x, y = y, [-v for v in x]
     rec.frame = tuple(along(v) for v in (x, y, n))
+    if way in ("datum", "face") and not sim.stays_put:
+        on = sim.rec(where).on if way == "datum" else first._ref[1]
+        if sim.state.elements[on].cls == "ReferencePlane":
+            sim.note("whether a 2D part placed on a reference plane moves with it", "The elevation lines tool moves the door in its tests, and says so if they stay behind")
+            rec.on = on
     return sim.create(rec, fam.name)
 
 
