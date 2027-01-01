@@ -25,6 +25,7 @@ TOOLS = [
     (u"Detail Starter", u"ViewDrafting, Viewport, FamilyInstance.GetSubComponentIds, IndependentTag, ViewSchedule.CreateKeynoteLegend, ScheduleSheetInstance", u"db-u-v.md, db-f.md, db-g-i.md, db-s.md, db-b-c.md"),
     (u"Issue Check", u"Revision, RevisionCloud.GetSheetIds, IndependentTag.GetTaggedLocalElementIds, ViewSheet.GetAllViewports, Viewport", u"RevitAPI.xml 2025.4, 29 Dec 2026"),
     (u"Keynotes", u"KeynoteTable, KeyBasedTreeEntryTable.Reload and LoadFrom, ExternalFileReference, IndependentTag, Material, Viewport, UIDocument.ShowElements", u"db-j-l.md, db-e.md, db-m.md, db-b-c.md, db-g-i.md, db-u-v.md"),
+    (u"Material Look", u"Material, FillPatternElement, FillPattern, FillGrid, KeynoteTable, WorksharingUtils, CompoundStructure", u"RevitAPI.xml 2025.4"),
     (u"Door Check", u"ViewSchedule, ScheduleDefinition, ScheduleField, FamilyInstance, PhaseFilter, Parameter, UIDocument.ShowElements", u"RevitAPI.xml and RevitAPIUI.xml, 2025.4"),
 ]
 # The build rules every tool follows (full list: docs/BUILD_RULES.md). "tested" = tests/test_scripts.py
