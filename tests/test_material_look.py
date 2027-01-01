@@ -69,6 +69,10 @@ class Material(Thing):
             if n == "Color": assert not s.UseRenderAppearanceForShading
         s.__dict__[n] = v
     def get_Parameter(s, b): return Keynote(s)
+class Canceled(Exception): pass
+for n in ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.Exceptions", "Autodesk.Revit.UI", "Autodesk.Revit.UI.Selection"): sys.modules[n] = types.ModuleType(n)
+sys.modules["Autodesk.Revit.Exceptions"].OperationCanceledException = Canceled
+sys.modules["Autodesk.Revit.UI.Selection"].ObjectType = Plain(LinkedElement="linked")
 class Link(Thing):
     def GetLinkDocument(s): return s.there
 class WallType(Thing):
@@ -108,6 +112,7 @@ DB = Plain(ElementId=EID, Color=Color, FillPatternTarget=Plain(Model=MODEL), Fil
            BuiltInParameter=Plain(KEYNOTE_PARAM="k"), BuiltInCategory=Plain(OST_Walls="walls", OST_Floors=1, OST_Ceilings=2, OST_Roofs=3),
            KeynoteTable=Plain(GetKeynoteTable=lambda d: Plain(GetKeyBasedTreeEntries=lambda: [Plain(Key=k, KeynoteText=t) for k, t in d.notes])),
            WorksharingUtils=Plain(GetCheckoutStatus=lambda d, i: TX.get("owner", "free"), GetModelUpdatesStatus=lambda d, i: TX.get("updates", "ok")))
+CLICK = u"Click it in the model"
 HTML, SAID, ASKED, ANSWERS = [], [], [], []
 pr = types.ModuleType("pyrevit")
 pr.DB = DB
@@ -117,6 +122,8 @@ pr.script = Plain(get_output=lambda: Plain(print_html=HTML.append, clear=lambda:
 D = types.ModuleType("poche_dialogs")
 def answer(rows, title):
     ASKED.append(title)
+    if title == u"Where is the look you want?" and ANSWERS[0] != CLICK: ASKED.pop(); return u"list"
+    if title.startswith(u"The linked material has no") and u"keynote" not in title and u"Keep mine" not in ANSWERS: ASKED.pop(); return u"clear"
     want = ANSWERS.pop(0)
     return [r[0] for r in rows if want in r[1:] or want in [x for x in r if x]][0] if want is not None else None
 D.pick = lambda rows, title, **k: answer(rows, title)
@@ -244,6 +251,35 @@ for how in ({"refuse": ["CutForegroundPatternColor"]}, {"rolls back": True}, {"s
     press(*PAIR, **how)
     assert OURS.code == u"CD2" and OURS.UseRenderAppearanceForShading and len(HOST.of(FillElement)) == 1 and len(HOST.of(Material)) == 2, how
     if "say no" not in how: assert SAID[-1][0] == u"Nothing was changed"
+
+# where the linked one has no pattern, yours can stay
+models()
+press(*(PAIR + (u"Keep mine",)))
+text = report()
+assert name("CutBackground") == u"<Solid fill>" and u"DONE" in text and u"Cut background: linked None | to set Solid fill" in text, text
+
+# a click on a linked wall lists what is on it, paint too, with the hatches
+def click(own, paint, *answers):
+    wall = Wall(LINK, 90, u"wall")
+    wall.GetMaterialIds = lambda p: [EID(i) for i in (paint if p else own)]
+    def pick(kind, words):
+        if own is None: raise Canceled()
+        return Plain(ElementId=EID(50), LinkedElementId=EID(90))
+    pr.revit.uidoc = Plain(Selection=Plain(PickObject=pick))
+    press(CLICK, *answers)
+models(SurfaceForegroundPatternId=NONE)
+Material(LINK, 2, u"AB1_Wavy", u"AB1", SurfaceForegroundPatternId=EID(21))
+click([1], [2], u"Courses, painted", u"My stone")
+text = report()
+assert name("SurfaceForeground") == u"Courses" and u"Surface pattern: linked Courses (model), RGB 0, 0, 0 | to set Courses" in text, text
+models(SurfaceForegroundPatternId=NONE)
+press(*PAIR)
+assert u"has no surface hatch" in report()
+models()
+click(None, [])
+assert TX["count"] == 0 and not SAID
+click([], [], *PAIR)
+assert SAID[0][0] == u"No material on that" and OURS.code == u"AB1"
 
 # another person has it, or changed it
 for how, word in (({"owner": "theirs"}, u"working on"), ({"owner": ("theirs", "x")}, u"working on"), ({"updates": "newer"}, u"Reload Latest")):
