@@ -336,6 +336,35 @@ try:
     assert "hide door" not in [o[0] for o in press([None])[0][0][3]]
     print("PLAN SWING PASSED")
 
+    # a leaf with drawings of its steel loaded: the button puts them on the face, and asks which leaf it is when the name doesn't say
+    def steel_state(names):
+        s = leaves.leaf(TEMPLATES, swings=())
+        for n in ("Panel_Width", "Panel_Height"):
+            leaves.size(s, n, 1000)
+        for n in names:
+            d = leaves.family(TEMPLATES["Detail Items"])
+            for m in ("Leaf Width", "Leaf Height"):
+                leaves.size(d, m, 900)
+            leaves.B.load_family(s, n, d)
+        return s
+
+    def with_steel(answers, names=("DET_Sample_Steel Left", "DET_Sample_Steel Left Braces")):
+        def prepare(sim):
+            sim.state = steel_state(names)
+        return press(answers, prepare=prepare)
+    on_face = lambda state: len([i for i in state.all("FamilyInstance") if i.nested.flat])
+    shown, page, files, state = with_steel(["steel lines", "left", True])
+    assert [t[0] for t in shown][:3] == ["Build a family", "Which leaf is this?", "Put the steel lines in Family1?"], shown
+    assert on_face(state) == 2 and "Save the panel" in page and files[0].startswith("Steel lines in Family1 revit "), files
+    for answers in (["steel lines", None], ["steel lines", "left", False]):
+        shown, page, files, state = with_steel(answers)
+        assert not page and not files and not on_face(state), shown
+    for answers, names in ((["steel lines", "right"], ("DET_Sample_Steel Left",)), (["steel lines", "left"], ("DET_Sample_Steel Left",))):
+        shown, page, files, state = with_steel(answers, names)
+        assert shown[-1][0] == "Load the drawings first" and not files and not on_face(state), shown[-1]
+    assert not [o for o in press([None])[0][0][3] if o[0] in ("steel lines", "steel switch")]
+    print("STEEL LINES PASSED")
+
     # everything that has to stop it before anything is made
     def stops(title, answers, **more):
         shown, page, files, state = press(answers, **more)

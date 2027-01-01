@@ -736,7 +736,7 @@ def steps(r):
         u"If it is right, save the family. If not, press Ctrl+Z once and all of it is gone.", u"Send the report to Claude."]
 
 
-def page(done, headline=headline, more=()):
+def page(done, headline=headline, more=(), counted=u"Hidden in plan"):
     """the html afterwards: what to do now at the top, everything else in closed sections. more = [(title, lines)] of another tool, open."""
     import poche_family_page as pages
     r, esc = done["report"], pages.ui.esc
@@ -746,7 +746,7 @@ def page(done, headline=headline, more=()):
     return u'<div class="dt-page">%s</div>' % u"".join([
         pages.ui.header(u"Families", r["job"], headline(r)),
         pages.ui.stats([(u"%d of %d" % (len([c for c in r["cases"] if not c["faults"]]), len(r["cases"])), u"Tests passed", None)] + (
-            [(u"%d" % r["hidden"], u"Hidden in plan", None)] if r["hidden"] is not None else [])),
+            [(u"%d" % r["hidden"], counted, None)] if r["hidden"] is not None else [])),
         pages.card(u"Look at this", u"".join(pages.row(u"&bull;", esc(p)) for p in look)) if look else u"",
         pages.numbered(u"What to do now", done["steps"]),
         u"".join(pages.card(m[0], u"".join(pages.row(u"&bull;", esc(l)) for l in m[1])) for m in more if m),
